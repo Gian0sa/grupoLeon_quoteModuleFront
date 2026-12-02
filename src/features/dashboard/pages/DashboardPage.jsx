@@ -23,7 +23,7 @@ import {
 import { ChevronLeftIcon, ChevronRightIcon } from "@chakra-ui/icons";
 import { format } from "date-fns";
 import { es } from "date-fns/locale";
-import { Calendar, RotateCcw, UserCheck } from "lucide-react";
+import { Calendar, RotateCcw, UserCheck, X as CloseIcon, Info, AlertTriangle, BellRing } from "lucide-react";
 
 import { useAuthStore } from "../../../features/auth/stores/useAuthStore";
 import { useHeaderTheme } from "../../../hooks/useHeaderTheme";
@@ -32,7 +32,16 @@ import { useIsFetching } from "@tanstack/react-query";
 import {
   useQuotesSellers,
   useQuotesSellersAdmin,
+  useNotifications as useSystemAnnouncements,
+  useAnnouncementMeta,
 } from "../hooks/queries/dashboardQueries";
+import {
+  filterVisibleAnnouncements,
+  getDismissedAnnouncementIds,
+  dismissAnnouncementForUser,
+  getAnnouncementTypeMeta,
+  getAudienceMeta,
+} from "../utils/announcementUtils";
 import { QUERY_KEYS } from "../../../shared/utils/queryKeys";
 
 import { TopHeaderBanner } from "../../../components/TopHeaderBanner";
@@ -70,7 +79,7 @@ function getLastNMonths(n = 3) {
 export function DashboardPage() {
   const navigate = useNavigate();
 
-  const { salesEmployeeCode, username } = useAuthStore();
+  const { salesEmployeeCode, username, role } = useAuthStore();
   const { theme } = useHeaderTheme();
   const isGreen = !theme?.key || theme.key === "green";
   const carouselRef = useRef(null);
@@ -78,6 +87,28 @@ export function DashboardPage() {
 
   const hasAccess = useHasAccess();
   const isAdmin = useIsAdmin();
+
+  const { data: systemAnnouncements = [] } = useSystemAnnouncements();
+  const { data: announcementMetaMap = {} } = useAnnouncementMeta();
+  const [dismissedAnnouncementIds, setDismissedAnnouncementIds] = useState(() =>
+    getDismissedAnnouncementIds(username)
+  );
+
+  useEffect(() => {
+    setDismissedAnnouncementIds(getDismissedAnnouncementIds(username));
+    const syncDismissed = () => setDismissedAnnouncementIds(getDismissedAnnouncementIds(username));
+    window.addEventListener("localAnnouncementsUpdated", syncDismissed);
+    return () => window.removeEventListener("localAnnouncementsUpdated", syncDismissed);
+  }, [username]);
+
+  const visibleAnnouncements = filterVisibleAnnouncements({
+    announcements: systemAnnouncements,
+    metaById: announcementMetaMap,
+    role: role || localStorage.getItem("role") || "",
+    username,
+    isAdmin,
+    dismissedIds: dismissedAnnouncementIds,
+  });
 
   // Roles y Permisos Granulares
   const isVendedor = !isAdmin && !!(salesEmployeeCode && Number(salesEmployeeCode) > 0 && Number(salesEmployeeCode) !== 20);
@@ -560,6 +591,89 @@ export function DashboardPage() {
               )}
             </VStack>
           </Box>
+        )}
+
+        {/* Comunicados / Alertas vigentes enviadas por Gerencia o Admin */}
+        {visibleAnnouncements.length > 0 && (
+          <VStack align="stretch" spacing={2} mb={4}>
+            {visibleAnnouncements.slice(0, 3).map((ann) => {
+              const tMeta = getAnnouncementTypeMeta(ann.type);
+              const audMeta = getAudienceMeta(ann.targetAudience);
+              const AnnIcon = tMeta.iconKey === "alert" ? BellRing : tMeta.iconKey === "warn" ? AlertTriangle : Info;
+              return (
+                <Box
+                  key={ann.id}
+                  bg={tMeta.bgHex}
+                  border="1px solid"
+                  borderColor={tMeta.borderHex}
+                  borderLeft="4px solid"
+                  borderLeftColor={tMeta.accentHex}
+                  borderRadius="2xl"
+                  px={{ base: 3, md: 4 }}
+                  py={{ base: 2.5, md: 2.5 }}
+                  boxShadow="xs"
+                >
+                  <Flex justify="space-between" align="start" gap={2.5}>
+                    <HStack align="start" spacing={2.5} minW={0} flex={1}>
+                      <Flex
+                        w="28px"
+                        h="28px"
+                        borderRadius="lg"
+                        bg="white"
+                        border="1px solid"
+                        borderColor={tMeta.borderHex}
+                        color={tMeta.accentHex}
+                        align="center"
+                        justify="center"
+                        flexShrink={0}
+                        mt={0.5}
+                      >
+                        <AnnIcon size={15} />
+                      </Flex>
+                      <Box minW={0} flex={1}>
+                        <HStack spacing={1.5} wrap="wrap" mb={0.5}>
+                          <Text fontSize="xs" fontWeight="800" color="gray.900">
+                            {ann.title}
+                          </Text>
+                          <Badge colorScheme={tMeta.colorScheme} fontSize="9.5px" borderRadius="md" px={1.5} fontWeight="700">
+                            {tMeta.shortLabel.toUpperCase()}
+                          </Badge>
+                          <Badge colorScheme={audMeta.colorScheme} variant="subtle" fontSize="9.5px" borderRadius="md" px={1.5}>
+                            {audMeta.shortLabel}
+                          </Badge>
+                        </HStack>
+                        <Text fontSize="xs" color="gray.700" lineHeight="short" whiteSpace="pre-line">
+                          {ann.message}
+                        </Text>
+                        <Text fontSize="10px" color="gray.500" mt={0.5} fontWeight="600">
+                          {ann.createdBy ? `Por ${ann.createdBy} • ` : ""}
+                          {ann.createdAt
+                            ? new Date(ann.createdAt).toLocaleString("es-PE", {
+                                day: "2-digit",
+                                month: "short",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : ""}
+                        </Text>
+                      </Box>
+                    </HStack>
+                    <IconButton
+                      aria-label="Cerrar comunicado"
+                      icon={<CloseIcon size={14} />}
+                      size="xs"
+                      variant="ghost"
+                      color="gray.500"
+                      _hover={{ bg: "blackAlpha.100", color: "gray.800" }}
+                      onClick={() =>
+                        setDismissedAnnouncementIds(dismissAnnouncementForUser(username, ann.id))
+                      }
+                    />
+                  </Flex>
+                </Box>
+              );
+            })}
+          </VStack>
         )}
 
         {/* Banner Informativo si el inicio del mes está en $0.00 */}

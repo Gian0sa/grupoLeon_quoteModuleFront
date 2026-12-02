@@ -2,13 +2,15 @@ import React, { useState, useEffect } from "react";
 import {
   Box, Table, Thead, Tbody, Tr, Th, Td, TableContainer,
   IconButton, Input, Text, Button, Select,
-  HStack, Badge, Flex, VStack, Divider, Grid, Switch, Spinner
+  HStack, Badge, Flex, VStack, Divider, Grid, Switch, Spinner, useToast
 } from "@chakra-ui/react";
-import { Trash2, Package, Sparkles, Flame, Building2, Star, RefreshCw, AlertTriangle } from "lucide-react";
+import { Trash2, Package, Sparkles, Flame, Building2, Star, RefreshCw, AlertTriangle, ArrowLeftRight } from "lucide-react";
 import ItemAutocomplete from "./ItemAutocomplete";
 import { DiscountPopoverModal } from "./DiscountPopoverModal";
 import { ClientSpecialPricesModal } from "./ClientSpecialPricesModal";
 import { TaxOnlyConfirmModal } from "./TaxOnlyConfirmModal";
+import { KodoAlternativesModal } from "../../products/components/KodoAlternativesModal";
+import { buildQuoteItemFromSapMatch } from "../../catalog/services/kodoBridgeServices";
 import PackagingHelper from "./PackagingHelper";
 import { useIsAdmin } from "../../../shared/utils/permissions";
 import { useAuthStore } from "../../../features/auth/stores/useAuthStore";
@@ -53,6 +55,31 @@ export default function SapItemGrid({
   const [isSpecialPricesModalOpen, setIsSpecialPricesModalOpen] = useState(false);
   const [showTaxOnlyControls, setShowTaxOnlyControls] = useState(false);
   const [isTaxOnlyConfirmOpen, setIsTaxOnlyConfirmOpen] = useState(false);
+  const [alternativesTarget, setAlternativesTarget] = useState(null);
+  const toast = useToast();
+
+  const handleReplaceOutOfStockItem = (sapMatch, kodoAlt) => {
+    if (!alternativesTarget || !sapMatch) return;
+    const requestedQty = Math.max(1, Number(alternativesTarget.quantity) || 1);
+    const replacementItem = buildQuoteItemFromSapMatch(sapMatch, requestedQty, kodoAlt);
+    if (!replacementItem) return;
+
+    if (typeof onRemoveProduct === "function") {
+      onRemoveProduct(alternativesTarget.id);
+    }
+    if (typeof onAddProduct === "function") {
+      onAddProduct(replacementItem);
+    }
+    toast({
+      title: "Artículo sustituido por equivalente con stock",
+      description: `${replacementItem.sigla || replacementItem.code} • ${replacementItem.stock} UND disponibles (Cant: ${requestedQty})`,
+      status: "success",
+      duration: 3500,
+      isClosable: true,
+      position: "top-right",
+    });
+    setAlternativesTarget(null);
+  };
 
   const isAdmin = useIsAdmin();
   const { role: authRole } = useAuthStore();
@@ -1157,6 +1184,23 @@ export default function SapItemGrid({
                                 {item.stock > 0 ? `Stock: ${item.stock}` : "STK: 0 (Pendiente Importación)"}
                               </Badge>
                             )}
+                            {isOutOfStock && !isReadOnly && (
+                              <Button
+                                size="xs"
+                                h="20px"
+                                px={2}
+                                leftIcon={<ArrowLeftRight size={11} />}
+                                bg="#126C36"
+                                color="white"
+                                _hover={{ bg: "#0e572b" }}
+                                fontSize="10px"
+                                fontWeight="800"
+                                borderRadius="md"
+                                onClick={() => setAlternativesTarget(item)}
+                              >
+                                Sustituir con stock
+                              </Button>
+                            )}
                           </HStack>
                           {!isOutOfStock && isSpecial && (
                             <Box bg="#f0fdf4" border="1.5px solid #16a34a" p={1.5} borderRadius="md" mt={1} maxW="460px" boxShadow="xs">
@@ -1578,6 +1622,24 @@ export default function SapItemGrid({
                       </Badge>
 
                       {!isReadOnly && (
+                        <Button
+                          size="xs"
+                          h="28px"
+                          px={2.5}
+                          leftIcon={<ArrowLeftRight size={13} />}
+                          bg="#126C36"
+                          color="white"
+                          _hover={{ bg: "#0e572b" }}
+                          borderRadius="md"
+                          fontSize="10.5px"
+                          fontWeight="800"
+                          onClick={() => setAlternativesTarget(p)}
+                        >
+                          Sustituir con stock
+                        </Button>
+                      )}
+
+                      {!isReadOnly && (
                         <IconButton
                           aria-label="Quitar de Back Order"
                           icon={<Trash2 className="w-4 h-4 text-red-600" />}
@@ -1687,6 +1749,20 @@ export default function SapItemGrid({
           setIsTaxOnlyConfirmOpen(false);
         }}
       />
+      {/* Modal de equivalentes con stock (Kodo + SAP) para artículos agotados */}
+      {alternativesTarget && (
+        <KodoAlternativesModal
+          isOpen={Boolean(alternativesTarget)}
+          onClose={() => setAlternativesTarget(null)}
+          code={alternativesTarget.code || alternativesTarget.itemCode || alternativesTarget.id || ""}
+          sigla={alternativesTarget.sigla || alternativesTarget.Sigla || ""}
+          marca={alternativesTarget.marca || alternativesTarget.Marca || ""}
+          itemName={alternativesTarget.name || alternativesTarget.productName || alternativesTarget.description || ""}
+          stockDisponible={Number(alternativesTarget.stock || 0)}
+          actionLabel="Sustituir en cotización"
+          onSelectReplacement={handleReplaceOutOfStockItem}
+        />
+      )}
     </Box>
   );
 }

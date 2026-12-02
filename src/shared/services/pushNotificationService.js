@@ -192,10 +192,44 @@ export async function testPushNotification(username) {
 }
 
 /**
+ * Obtiene estadísticas de dispositivos suscritos y metadatos de comunicados
+ */
+export async function getPushStats() {
+  const response = await axiosInstance.get("/quoteModule/push/stats");
+  return response.data;
+}
+
+/**
+ * Obtiene metadatos de audiencia/alcance de comunicados
+ */
+export async function getAnnouncementMetaMap() {
+  const response = await axiosInstance.get("/quoteModule/push/announcements-meta");
+  return response.data?.metaById || {};
+}
+
+/**
+ * Difunde un comunicado / alerta tipo Yape por Web Push + Socket.io
+ */
+export async function broadcastAnnouncementPush(payload) {
+  const response = await axiosInstance.post("/quoteModule/push/broadcast", payload);
+  return response.data;
+}
+
+/**
+ * Elimina metadatos locales de un comunicado eliminado
+ */
+export async function deleteAnnouncementMeta(id) {
+  if (!id) return;
+  try {
+    await axiosInstance.delete(`/quoteModule/push/announcements-meta/${id}`);
+  } catch (_) {}
+}
+
+/**
  * Dispara una notificación nativa local inmediatamente en Windows / Móvil
  * (usada cuando la pestaña está en segundo plano o minimizada)
  */
-export async function showLocalNativeNotification({ title, body, quoteId, url }) {
+export async function showLocalNativeNotification({ title, body, quoteId, url, tag, vibrate }) {
   if (typeof window === "undefined" || !("Notification" in window)) return;
   if (Notification.permission !== "granted") return;
   // Respetar si el usuario desactivó explícitamente las alertas
@@ -205,6 +239,7 @@ export async function showLocalNativeNotification({ title, body, quoteId, url })
   playNotificationChime();
 
   const targetUrl = url || "/historyquotes";
+  const resolvedTag = tag || (quoteId ? `quote-${quoteId}` : `local-${Date.now()}`);
 
   try {
     // Si tenemos Service Worker listo, usar registration.showNotification (mejor integración en Android / Windows)
@@ -215,10 +250,10 @@ export async function showLocalNativeNotification({ title, body, quoteId, url })
           body,
           icon: "/icon-192.png",
           badge: "/icon-192.png",
-          vibrate: [200, 100, 200],
-          tag: quoteId ? `quote-${quoteId}` : `local-${Date.now()}`,
+          vibrate: Array.isArray(vibrate) ? vibrate : [200, 100, 200],
+          tag: resolvedTag,
           renotify: true,
-          data: { url: targetUrl, quoteId },
+          data: { url: targetUrl, quoteId: quoteId || null },
         });
       }
     }
@@ -227,8 +262,8 @@ export async function showLocalNativeNotification({ title, body, quoteId, url })
     const n = new Notification(title, {
       body,
       icon: "/icon-192.png",
-      tag: quoteId ? `quote-${quoteId}` : `local-${Date.now()}`,
-      data: { url: targetUrl, quoteId },
+      tag: resolvedTag,
+      data: { url: targetUrl, quoteId: quoteId || null },
     });
     n.onclick = () => {
       window.focus();

@@ -21,6 +21,7 @@ import {
   getNotifications,
   getNotificationById,
 } from "../../services/notificationService";
+import { getPushStats, getAnnouncementMetaMap } from "../../../../shared/services/pushNotificationService";
 
 // Limpieza de claves antiguas de cache local si existieran
 try {
@@ -92,11 +93,34 @@ export const useQuotesSellersAdmin = ({ slpCode, yearFrom, monthFrom, monthTo },
   });
 };
 
-// ✅ Obtener todas las notificaciones
+// ✅ Obtener todas las notificaciones / comunicados globales
 export const useNotifications = () => {
   return useQuery({
-    queryKey: ["notifications"],
+    queryKey: ["systemAnnouncements"],
     queryFn: getNotifications,
+    staleTime: 30 * 1000,
+    refetchOnWindowFocus: true,
+  });
+};
+
+// ✅ Estadísticas de dispositivos suscritos a Web Push (solo Admin)
+export const usePushStats = (enabled = true) => {
+  return useQuery({
+    queryKey: ["pushStats"],
+    queryFn: getPushStats,
+    enabled,
+    staleTime: 20 * 1000,
+    retry: false,
+  });
+};
+
+// ✅ Metadatos de audiencia de comunicados (para filtrar Dashboard/Campanita por rol)
+export const useAnnouncementMeta = () => {
+  return useQuery({
+    queryKey: ["announcementMeta"],
+    queryFn: getAnnouncementMetaMap,
+    staleTime: 30 * 1000,
+    retry: false,
   });
 };
 

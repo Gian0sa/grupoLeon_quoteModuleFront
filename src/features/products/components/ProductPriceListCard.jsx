@@ -4,12 +4,15 @@ import {
   HStack,
   VStack,
   Badge,
+  Button,
   useDisclosure,
   Icon,
   Flex
 } from "@chakra-ui/react";
 import { ProductPriceListModal } from "./ProductPriceListModal";
+import { KodoAlternativesModal } from "./KodoAlternativesModal";
 import { FiPackage, FiChevronRight } from "react-icons/fi";
+import { ArrowLeftRight } from "lucide-react";
 import { motion } from "framer-motion";
 import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
 
@@ -17,6 +20,11 @@ const MotionBox = motion(Box);
 
 export function ProductPriceListCard({ product, tipoPrecio }) {
   const { isOpen, onOpen, onClose } = useDisclosure();
+  const {
+    isOpen: isAltOpen,
+    onOpen: onAltOpen,
+    onClose: onAltClose,
+  } = useDisclosure();
   const { promotionsMap = {} } = useGetPromotions();
 
   const {
@@ -154,6 +162,29 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
                   🔥 PROMO
                 </Badge>
               )}
+              <Button
+                size="xs"
+                h="24px"
+                px={2.5}
+                leftIcon={<ArrowLeftRight size={12} />}
+                bg={!isAvailable ? "#126C36" : "green.50"}
+                color={!isAvailable ? "white" : "green.800"}
+                border="1px solid"
+                borderColor={!isAvailable ? "#126C36" : "green.300"}
+                _hover={{
+                  bg: !isAvailable ? "#0e572b" : "green.100",
+                  borderColor: "green.600",
+                }}
+                borderRadius="full"
+                fontSize="10.5px"
+                fontWeight="800"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAltOpen();
+                }}
+              >
+                {!isAvailable ? "Sin stock · Ver reemplazos y vehículos" : "Equivalentes y vehículos"}
+              </Button>
             </HStack>
           </VStack>
 
@@ -205,6 +236,18 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
       </MotionBox>
 
       {isOpen && <ProductPriceListModal product={product} isOpen={isOpen} onClose={onClose} />}
+      {isAltOpen && (
+        <KodoAlternativesModal
+          isOpen={isAltOpen}
+          onClose={onAltClose}
+          code={ITEM_CODE}
+          sigla={SIGLA}
+          marca={MARCA}
+          itemName={ITEM_NAME}
+          stockDisponible={STOCK_DISPONIBLE}
+          precioConIgv={selectedPrice}
+        />
+      )}
     </>
   );
 }

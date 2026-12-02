@@ -26,8 +26,19 @@ import { useNotifications } from "../features/quotes/hooks/queries/quotesQueries
 import { markNotificationAsRead, deleteNotification, clearNotifications, updateQuote, getQuoteById } from "../features/quotes/services/quoteService";
 import { checkQuoteLock, forceUnlockQuote } from "../features/quotes/services/quoteLockService";
 import { Modal, ModalOverlay, ModalContent, ModalHeader, ModalBody, ModalFooter, ModalCloseButton, Alert, AlertIcon } from "@chakra-ui/react";
-import { Lock, Eye } from "lucide-react";
+import { Lock, Eye, Megaphone, X as CloseIcon } from "lucide-react";
 import { useIsAdmin, useCanEmitTaxOnlyToSap, useCanForceUnlockQuote } from "../shared/utils/permissions";
+import {
+  useNotifications as useSystemAnnouncements,
+  useAnnouncementMeta,
+} from "../features/dashboard/hooks/queries/dashboardQueries";
+import {
+  filterVisibleAnnouncements,
+  getDismissedAnnouncementIds,
+  dismissAnnouncementForUser,
+  getAnnouncementTypeMeta,
+  getAudienceMeta,
+} from "../features/dashboard/utils/announcementUtils";
 import {
   getNotificationCanonicalKey,
   getNotificationTimestampMs,
@@ -98,6 +109,32 @@ export function NotificationDrawer({ isOpen, onClose, finalFocusRef }) {
   const isAdminHook = useIsAdmin();
   const canApproveGerencia = useCanEmitTaxOnlyToSap();
   const canForceUnlock = useCanForceUnlockQuote();
+
+  const { data: systemAnnouncements = [] } = useSystemAnnouncements();
+  const { data: announcementMetaMap = {} } = useAnnouncementMeta();
+  const [dismissedAnnouncementIds, setDismissedAnnouncementIds] = useState(() =>
+    getDismissedAnnouncementIds(username)
+  );
+
+  useEffect(() => {
+    setDismissedAnnouncementIds(getDismissedAnnouncementIds(username));
+    const syncDismissed = () => setDismissedAnnouncementIds(getDismissedAnnouncementIds(username));
+    window.addEventListener("localAnnouncementsUpdated", syncDismissed);
+    return () => window.removeEventListener("localAnnouncementsUpdated", syncDismissed);
+  }, [username]);
+
+  const visibleAnnouncements = React.useMemo(
+    () =>
+      filterVisibleAnnouncements({
+        announcements: systemAnnouncements,
+        metaById: announcementMetaMap,
+        role: role || localStorage.getItem("role") || "",
+        username,
+        isAdmin: Boolean(isAdminHook || canApproveGerencia),
+        dismissedIds: dismissedAnnouncementIds,
+      }),
+    [systemAnnouncements, announcementMetaMap, role, username, isAdminHook, canApproveGerencia, dismissedAnnouncementIds]
+  );
   const sessionRoleUpper = String(role || localStorage.getItem("role") || "").trim().toUpperCase();
   const isVerifierOrAdminRole =
     isAdminHook ||
@@ -559,6 +596,65 @@ export function NotificationDrawer({ isOpen, onClose, finalFocusRef }) {
           </DrawerHeader>
 
           <DrawerBody px={{ base: 3, md: 4 }} py={4} bg="gray.50" overflowX="hidden">
+            {visibleAnnouncements.length > 0 && (
+              <Box mb={4}>
+                <HStack spacing={1.5} mb={2}>
+                  <Icon as={Megaphone} boxSize={3.5} color="green.700" />
+                  <Text fontSize="11px" fontWeight="800" color="green.800" textTransform="uppercase" letterSpacing="wide">
+                    Comunicados del Equipo ({visibleAnnouncements.length})
+                  </Text>
+                </HStack>
+                <VStack spacing={2} align="stretch">
+                  {visibleAnnouncements.map((ann) => {
+                    const tMeta = getAnnouncementTypeMeta(ann.type);
+                    const audMeta = getAudienceMeta(ann.targetAudience);
+                    return (
+                      <Box
+                        key={`ann-${ann.id}`}
+                        p={3}
+                        borderRadius="xl"
+                        bg={tMeta.bgHex}
+                        border="1px solid"
+                        borderColor={tMeta.borderHex}
+                        borderLeft="4px solid"
+                        borderLeftColor={tMeta.accentHex}
+                        boxShadow="xs"
+                      >
+                        <Flex justify="space-between" align="start" gap={2}>
+                          <Box minW={0} flex={1}>
+                            <HStack spacing={1.5} wrap="wrap" mb={0.5}>
+                              <Badge colorScheme={tMeta.colorScheme} fontSize="9px" borderRadius="md" px={1.5}>
+                                {tMeta.shortLabel.toUpperCase()}
+                              </Badge>
+                              <Badge colorScheme={audMeta.colorScheme} variant="subtle" fontSize="9px" borderRadius="md" px={1.5}>
+                                {audMeta.shortLabel}
+                              </Badge>
+                            </HStack>
+                            <Text fontSize="xs" fontWeight="800" color="gray.900" lineHeight="short">
+                              {ann.title}
+                            </Text>
+                            <Text fontSize="11.5px" color="gray.700" mt={0.5} lineHeight="short" whiteSpace="pre-line">
+                              {ann.message}
+                            </Text>
+                          </Box>
+                          <IconButton
+                            aria-label="Ocultar comunicado"
+                            icon={<CloseIcon size={13} />}
+                            size="xs"
+                            variant="ghost"
+                            color="gray.500"
+                            onClick={() =>
+                              setDismissedAnnouncementIds(dismissAnnouncementForUser(username, ann.id))
+                            }
+                          />
+                        </Flex>
+                      </Box>
+                    );
+                  })}
+                </VStack>
+              </Box>
+            )}
+
             <Flex justify="space-between" align="center" mb={3.5} wrap="wrap" gap={2}>
               <HStack spacing={2} wrap="wrap">
                 <Text fontSize={{ base: "13px", md: "xs" }} fontWeight="800" color="gray.800" textTransform="uppercase" letterSpacing="wide">

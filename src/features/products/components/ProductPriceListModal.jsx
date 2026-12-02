@@ -12,14 +12,22 @@ import {
   Badge,
   Flex,
   Box,
+  Button,
   Divider,
-  Image
+  Image,
+  useDisclosure
 } from "@chakra-ui/react";
-import { Star, Check } from "lucide-react";
+import { Star, Check, AlertTriangle, ArrowLeftRight, Car } from "lucide-react";
 import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
+import { KodoAlternativesModal } from "./KodoAlternativesModal";
 
 export function ProductPriceListModal({ product, isOpen, onClose }) {
   const { promotionsMap = {} } = useGetPromotions();
+  const {
+    isOpen: isAltOpen,
+    onOpen: onAltOpen,
+    onClose: onAltClose,
+  } = useDisclosure();
 
   if (!isOpen || !product) return null;
   const {
@@ -399,48 +407,107 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
 
             <Divider borderColor="#e2e8f0" />
 
-            {/* Barra Inferior: Stock disponible */}
+            {/* Barra Inferior: Stock disponible + Acceso a Equivalentes/Vehículos Kodo */}
             <Box
-              bg="#eaf6ee"
+              bg={Number(STOCK_DISPONIBLE || 0) > 0 ? "#eaf6ee" : "#fef2f2"}
               borderRadius="xl"
-              py={{ base: 2, md: 2.5 }}
+              py={{ base: 2.5, md: 2.5 }}
               px={{ base: 3, sm: 3.5 }}
-              border="1px solid #d1fae5"
+              border="1px solid"
+              borderColor={Number(STOCK_DISPONIBLE || 0) > 0 ? "#d1fae5" : "#fecaca"}
             >
-              <HStack spacing={{ base: 2, sm: 3 }} align="center" wrap="wrap">
-                <Flex
-                  w="24px"
-                  h="24px"
-                  borderRadius="full"
-                  bg="#15803d"
-                  color="white"
-                  align="center"
-                  justify="center"
-                  flexShrink={0}
-                >
-                  <Check size={15} strokeWidth={3} />
-                </Flex>
-                <Text fontSize={{ base: "13.5px", sm: "15px" }} fontWeight="800" color="#0f291e" whiteSpace="nowrap">
-                  Stock disponible:
-                </Text>
-                <Badge
-                  bg="#14532d"
-                  color="white"
-                  fontSize={{ base: "12px", sm: "13px" }}
-                  fontWeight="900"
-                  px={3}
-                  py={0.5}
+              <Flex
+                direction={{ base: "column", sm: "row" }}
+                align={{ base: "stretch", sm: "center" }}
+                justify="space-between"
+                gap={2.5}
+              >
+                <HStack spacing={{ base: 2, sm: 3 }} align="center" wrap="wrap">
+                  <Flex
+                    w="24px"
+                    h="24px"
+                    borderRadius="full"
+                    bg={Number(STOCK_DISPONIBLE || 0) > 0 ? "#15803d" : "#dc2626"}
+                    color="white"
+                    align="center"
+                    justify="center"
+                    flexShrink={0}
+                  >
+                    {Number(STOCK_DISPONIBLE || 0) > 0 ? (
+                      <Check size={15} strokeWidth={3} />
+                    ) : (
+                      <AlertTriangle size={14} strokeWidth={2.5} />
+                    )}
+                  </Flex>
+                  <Text
+                    fontSize={{ base: "13.5px", sm: "15px" }}
+                    fontWeight="800"
+                    color={Number(STOCK_DISPONIBLE || 0) > 0 ? "#0f291e" : "#7f1d1d"}
+                    whiteSpace="nowrap"
+                  >
+                    Stock disponible:
+                  </Text>
+                  <Badge
+                    bg={Number(STOCK_DISPONIBLE || 0) > 0 ? "#14532d" : "#b91c1c"}
+                    color="white"
+                    fontSize={{ base: "12px", sm: "13px" }}
+                    fontWeight="900"
+                    px={3}
+                    py={0.5}
+                    borderRadius="lg"
+                    whiteSpace="nowrap"
+                    flexShrink={0}
+                  >
+                    {formatNumber(STOCK_DISPONIBLE)} UND.
+                  </Badge>
+                </HStack>
+
+                <Button
+                  size="sm"
+                  h="32px"
+                  px={3.5}
+                  leftIcon={
+                    Number(STOCK_DISPONIBLE || 0) > 0 ? (
+                      <Car size={15} />
+                    ) : (
+                      <ArrowLeftRight size={15} />
+                    )
+                  }
+                  bg={Number(STOCK_DISPONIBLE || 0) > 0 ? "white" : "#126C36"}
+                  color={Number(STOCK_DISPONIBLE || 0) > 0 ? "#0e572b" : "white"}
+                  border="1px solid"
+                  borderColor={Number(STOCK_DISPONIBLE || 0) > 0 ? "green.400" : "#126C36"}
+                  _hover={{
+                    bg: Number(STOCK_DISPONIBLE || 0) > 0 ? "green.50" : "#0e572b",
+                  }}
                   borderRadius="lg"
-                  whiteSpace="nowrap"
+                  fontSize="xs"
+                  fontWeight="800"
+                  onClick={onAltOpen}
                   flexShrink={0}
                 >
-                  {formatNumber(STOCK_DISPONIBLE)} UND.
-                </Badge>
-              </HStack>
+                  {Number(STOCK_DISPONIBLE || 0) > 0
+                    ? "Vehículos y equivalentes"
+                    : "Ver equivalentes con stock"}
+                </Button>
+              </Flex>
             </Box>
           </VStack>
         </ModalBody>
       </ModalContent>
+
+      {isAltOpen && (
+        <KodoAlternativesModal
+          isOpen={isAltOpen}
+          onClose={onAltClose}
+          code={ITEM_CODE}
+          sigla={SIGLA}
+          marca={MARCA}
+          itemName={ITEM_NAME}
+          stockDisponible={STOCK_DISPONIBLE}
+          precioConIgv={hasPromo ? promoPriceConIgv : regularPriceConIgv}
+        />
+      )}
     </Modal>
   );
 }
