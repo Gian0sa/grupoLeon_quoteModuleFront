@@ -256,6 +256,9 @@ const formatMoney = (val) => {
 
 function inferFilterVisualFallback(item) {
   const txt = `${item?.tipo || ""} ${item?.descripcion || ""} ${item?.codigo || ""}`.toUpperCase();
+  if (/BATER[IÍ]A|AGM|CCA|\b(LN\d|S5\d{3,4}|S70|S80)/.test(txt)) {
+    return { label: "BATERÍA", color: "purple.700", bg: "purple.50", Icon: Package };
+  }
   if (/ACEITE|LUBRIC|\b(SFO|DL|PSL|PH|OF)/.test(txt)) {
     return { label: "ACEITE", color: "amber.700", bg: "amber.50", Icon: Droplet };
   }
@@ -286,7 +289,18 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode }) {
   const [photoIdx, setPhotoIdx] = useState(0);
   const sm = item?.sapMatch || null;
   const inStock = Boolean(sm?.enStock);
-  const priceConIgv = Number(sm?.precioFinalConIgv || sm?.precioListaConIgv || 0);
+  const isPromo = Boolean(sm?.isPromo || (sm?.promoPriceConIgv && Number(sm.promoPriceConIgv) > 0));
+  const promoPriceConIgv = isPromo ? Number(sm?.promoPriceConIgv || 0) : 0;
+  const regularPriceConIgv = Number(sm?.precioListaConIgv || sm?.precioDescuentoConIgv || 0);
+  const priceConIgv = isPromo
+    ? promoPriceConIgv
+    : Number(sm?.precioFinalConIgv || sm?.precioListaConIgv || 0);
+  const promoPct = Number(
+    sm?.promoDiscountPct ||
+      (isPromo && regularPriceConIgv > promoPriceConIgv
+        ? (((regularPriceConIgv - promoPriceConIgv) / regularPriceConIgv) * 100).toFixed(1)
+        : 0)
+  );
   const displayCode = sm?.sigla || item.codigo;
   const photoSrc = photoIdx < photoCandidates.length ? photoCandidates[photoIdx] : null;
   const fallbackMeta = inferFilterVisualFallback(item);
@@ -390,6 +404,11 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode }) {
                   #{sm.itemCode}
                 </Badge>
               )}
+              {isPromo && (
+                <Badge bg="red.50" color="red.700" border="1px solid" borderColor="red.200" fontSize="9.5px" fontWeight="800">
+                  OFERTA SAP{promoPct > 0 ? ` -${promoPct.toFixed(0)}%` : ""}
+                </Badge>
+              )}
               {item.matchReason && (
                 <Badge bg="blue.50" color="blue.700" fontSize="9.5px" fontWeight="700">
                   {item.matchReason}
@@ -412,13 +431,18 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode }) {
 
         <Flex justify="space-between" align="center" gap={2} wrap="wrap">
           {sm && priceConIgv > 0 ? (
-            <HStack spacing={1.5} align="baseline">
-              <Text fontSize="sm" fontWeight="900" color="green.800">
+            <HStack spacing={1.5} align="baseline" wrap="wrap">
+              <Text fontSize="sm" fontWeight="900" color={isPromo ? "green.700" : "green.800"}>
                 $ {formatMoney(priceConIgv)}
               </Text>
               <Text fontSize="10px" color="gray.500" fontWeight="700">
                 c/IGV
               </Text>
+              {isPromo && regularPriceConIgv > priceConIgv && (
+                <Text fontSize="10.5px" color="gray.400" fontWeight="600" textDecoration="line-through">
+                  $ {formatMoney(regularPriceConIgv)}
+                </Text>
+              )}
             </HStack>
           ) : (
             <Text fontSize="11px" color="gray.500" fontWeight="600">
@@ -793,6 +817,24 @@ export default function KodoCatalogExplorer() {
             justifyContent="center"
             gap={2}
           >
+            <Search size={15} />
+            Por Código / OEM
+          </Tab>
+          <Tab
+            flex={{ base: "1 1 auto", sm: "1" }}
+            borderRadius="lg"
+            py={2}
+            px={3}
+            fontSize="xs"
+            fontWeight="800"
+            color="gray.600"
+            _selected={{ bg: "#126C36", color: "white", boxShadow: "sm" }}
+            _hover={{ bg: "green.50", color: "green.800" }}
+            display="flex"
+            alignItems="center"
+            justifyContent="center"
+            gap={2}
+          >
             <Car size={15} />
             Por Vehículo y Kits
           </Tab>
@@ -829,31 +871,203 @@ export default function KodoCatalogExplorer() {
             justifyContent="center"
             gap={2}
           >
-            <Search size={15} />
-            Por Código / OEM
-          </Tab>
-          <Tab
-            flex={{ base: "1 1 auto", sm: "1" }}
-            borderRadius="lg"
-            py={2}
-            px={3}
-            fontSize="xs"
-            fontWeight="800"
-            color="gray.600"
-            _selected={{ bg: "#126C36", color: "white", boxShadow: "sm" }}
-            _hover={{ bg: "green.50", color: "green.800" }}
-            display="flex"
-            alignItems="center"
-            justifyContent="center"
-            gap={2}
-          >
             <Ruler size={15} />
             Por Medidas (mm / Rosca)
           </Tab>
         </TabList>
 
         <TabPanels>
-          {/* ================= TAB 1: POR VEHÍCULO Y KITS ================= */}
+          {/* ================= TAB 1: POR CÓDIGO / OEM ================= */}
+          <TabPanel p={0}>
+            <VStack spacing={4} align="stretch">
+              <Box
+                as="form"
+                onSubmit={handleSubmitCode}
+                bg="white"
+                p={4}
+                borderRadius="xl"
+                border="1px solid"
+                borderColor="gray.200"
+                boxShadow="xs"
+              >
+                <Flex direction={{ base: "column", sm: "row" }} gap={2.5} align="stretch">
+                  <InputGroup size="sm" flex="1">
+                    <InputLeftElement pointerEvents="none" color="gray.400">
+                      <Search size={15} />
+                    </InputLeftElement>
+                    <Input
+                      value={codeInput}
+                      onChange={(e) => setCodeInput(e.target.value)}
+                      placeholder="Ingresa código OEM, Daruma, Tecfil, Wix, Mann, Fleetguard... (Ej: DA10087, 90915-YZZD2)"
+                      bg="gray.50"
+                      borderRadius="lg"
+                      fontWeight="600"
+                    />
+                  </InputGroup>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    px={5}
+                    bg="#126C36"
+                    color="white"
+                    _hover={{ bg: "#0e572b" }}
+                    borderRadius="lg"
+                    fontWeight="800"
+                    isLoading={loadingCode || fetchingCode}
+                  >
+                    Buscar equivalencias
+                  </Button>
+                </Flex>
+              </Box>
+
+              {submittedCode && (
+                <VStack spacing={3} align="stretch">
+                  {loadingCode ? (
+                    <VStack py={10} spacing={2}>
+                      <Spinner color="green.600" size="lg" />
+                      <Text fontSize="xs" color="gray.600" fontWeight="700">
+                        Buscando cruces para "{submittedCode}" y verificando stock SAP...
+                      </Text>
+                    </VStack>
+                  ) : (
+                    <>
+                      <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
+                        <HStack spacing={2}>
+                          <Text fontSize="sm" fontWeight="800" color="gray.800">
+                            Resultados para "{submittedCode}" ({codeProducts.length})
+                          </Text>
+                          <Badge colorScheme="green" variant="subtle" borderRadius="full" px={2} fontSize="11px">
+                            {codeRes?.inStockCount || 0} con stock SAP
+                          </Badge>
+                        </HStack>
+                        <HStack spacing={2}>
+                          <Switch
+                            size="sm"
+                            colorScheme="green"
+                            isChecked={codeOnlyInStock}
+                            onChange={(e) => setCodeOnlyInStock(e.target.checked)}
+                          />
+                          <Text fontSize="xs" fontWeight="700" color="gray.700">
+                            Solo con Stock SAP
+                          </Text>
+                        </HStack>
+                      </Flex>
+
+                      {codeProducts.length === 0 ? (
+                        <Box bg="white" p={6} borderRadius="xl" border="1px solid" borderColor="gray.200" textAlign="center">
+                          <Text fontSize="sm" fontWeight="700" color="gray.700">
+                            Sin coincidencias para "{submittedCode}".
+                          </Text>
+                        </Box>
+                      ) : (
+                        <SimpleGrid columns={{ base: 1, md: 2, lg: 3 }} spacing={3}>
+                          {codeProducts.map((item, idx) => (
+                            <KodoProductResultCard
+                              key={item.catalogo_id || item.sapMatch?.itemCode || `${item.codigo}-${idx}`}
+                              item={item}
+                              onOpenDetail={setDetailTarget}
+                              onCopyCode={handleCopyCode}
+                            />
+                          ))}
+                        </SimpleGrid>
+                      )}
+
+                      {/* TODAS LAS EQUIVALENCIAS CRUZADAS OEM / OTRAS MARCAS EN KODO (WIX, BOSCH, MANN, CARQUEST, ETC.) */}
+                      {codeCrossRefs.length > 0 && (
+                        <Box bg="white" p={4} borderRadius="xl" border="1px solid" borderColor="gray.200" boxShadow="xs" mt={2}>
+                          <Flex justify="space-between" align="center" mb={3} gap={2} wrap="wrap">
+                            <HStack spacing={2} wrap="wrap">
+                              <Box color="green.700">
+                                <ArrowLeftRight size={16} />
+                              </Box>
+                              <Text fontSize="sm" fontWeight="800" color="gray.800">
+                                Todas las equivalencias OEM y otras marcas
+                                {codeCrossRefsSource ? ` (${codeCrossRefsSource.marca} ${codeCrossRefsSource.codigo})` : ""}
+                              </Text>
+                              <Badge colorScheme="green" variant="subtle" borderRadius="full" px={2} fontSize="11px" fontWeight="800">
+                                {codeCrossRefsTotal}
+                              </Badge>
+                            </HStack>
+
+                            <InputGroup size="xs" maxW="260px">
+                              <InputLeftElement pointerEvents="none" color="gray.400">
+                                <Search size={13} />
+                              </InputLeftElement>
+                              <Input
+                                value={codeRefFilter}
+                                onChange={(e) => {
+                                  setCodeRefFilter(e.target.value);
+                                  setShowAllCodeRefs(false);
+                                }}
+                                placeholder="Filtrar marca o código (WIX, BOSCH, 51394...)"
+                                bg="gray.50"
+                                borderRadius="lg"
+                                fontSize="xs"
+                              />
+                            </InputGroup>
+                          </Flex>
+
+                          {filteredCodeCrossRefs.length === 0 ? (
+                            <Text fontSize="xs" color="gray.500">
+                              No se encontraron referencias que coincidan con "{codeRefFilter}".
+                            </Text>
+                          ) : (
+                            <>
+                              <SimpleGrid columns={{ base: 2, sm: 3, md: 4, lg: 5 }} spacing={2}>
+                                {(showAllCodeRefs ? filteredCodeCrossRefs : filteredCodeCrossRefs.slice(0, 60)).map((ref, idx) => (
+                                  <Box
+                                    key={`${ref.marca}-${ref.codigo}-${idx}`}
+                                    bg="gray.50"
+                                    border="1px solid"
+                                    borderColor="gray.200"
+                                    borderRadius="lg"
+                                    px={3}
+                                    py={2}
+                                    cursor="pointer"
+                                    transition="all 0.12s"
+                                    _hover={{ bg: "green.50", borderColor: "green.400" }}
+                                    onClick={() => handleCopyCode(ref.codigo)}
+                                    title="Clic para copiar código"
+                                  >
+                                    <Flex justify="space-between" align="center" gap={1}>
+                                      <Text fontSize="9.5px" fontWeight="800" color="gray.500" noOfLines={1} textTransform="uppercase">
+                                        {ref.marca}
+                                      </Text>
+                                      <Copy size={11} color="#64748b" />
+                                    </Flex>
+                                    <Text fontSize="xs" fontWeight="900" color="gray.900" noOfLines={1} mt={0.5}>
+                                      {ref.codigo}
+                                    </Text>
+                                  </Box>
+                                ))}
+                              </SimpleGrid>
+
+                              {filteredCodeCrossRefs.length > 60 && !showAllCodeRefs && (
+                                <Flex justify="center" mt={3}>
+                                  <Button
+                                    size="xs"
+                                    variant="outline"
+                                    borderColor="green.400"
+                                    color="green.800"
+                                    _hover={{ bg: "green.50" }}
+                                    onClick={() => setShowAllCodeRefs(true)}
+                                  >
+                                    Mostrar todas las {filteredCodeCrossRefs.length} equivalencias
+                                  </Button>
+                                </Flex>
+                              )}
+                            </>
+                          )}
+                        </Box>
+                      )}
+                    </>
+                  )}
+                </VStack>
+              )}
+            </VStack>
+          </TabPanel>
+
+          {/* ================= TAB 2: POR VEHÍCULO Y KITS ================= */}
           <TabPanel p={0}>
             <VStack spacing={4} align="stretch">
               <Box
@@ -1758,7 +1972,7 @@ export default function KodoCatalogExplorer() {
             </VStack>
           </TabPanel>
 
-          {/* ================= TAB 2: POR PLACA (CACHÉ BD + LECTURA IA TIVe/SUNARP + API) ================= */}
+          {/* ================= TAB 3: POR PLACA (CACHÉ BD + LECTURA IA TIVe/SUNARP + API) ================= */}
           <TabPanel p={0}>
             <PlateLookupTabPanel
               allMakes={KODO_VEHICLE_MAKES}
@@ -1766,7 +1980,7 @@ export default function KodoCatalogExplorer() {
               onSelectDetailProduct={setDetailTarget}
               renderProductCard={(item) => (
                 <KodoProductResultCard
-                  key={item.catalogo_id}
+                  key={item.catalogo_id || item.sapMatch?.itemCode || item.codigo}
                   item={item}
                   onOpenDetail={setDetailTarget}
                   onCopyCode={handleCopyCode}
@@ -1775,197 +1989,7 @@ export default function KodoCatalogExplorer() {
             />
           </TabPanel>
 
-          {/* ================= TAB 3: POR CÓDIGO / OEM ================= */}
-          <TabPanel p={0}>
-            <VStack spacing={4} align="stretch">
-              <Box
-                as="form"
-                onSubmit={handleSubmitCode}
-                bg="white"
-                p={4}
-                borderRadius="xl"
-                border="1px solid"
-                borderColor="gray.200"
-                boxShadow="xs"
-              >
-                <Flex direction={{ base: "column", sm: "row" }} gap={2.5} align="stretch">
-                  <InputGroup size="sm" flex="1">
-                    <InputLeftElement pointerEvents="none" color="gray.400">
-                      <Search size={15} />
-                    </InputLeftElement>
-                    <Input
-                      value={codeInput}
-                      onChange={(e) => setCodeInput(e.target.value)}
-                      placeholder="Ingresa código OEM, Daruma, Tecfil, Wix, Mann, Fleetguard... (Ej: DA10087, 90915-YZZD2)"
-                      bg="gray.50"
-                      borderRadius="lg"
-                      fontWeight="600"
-                    />
-                  </InputGroup>
-                  <Button
-                    type="submit"
-                    size="sm"
-                    px={5}
-                    bg="#126C36"
-                    color="white"
-                    _hover={{ bg: "#0e572b" }}
-                    borderRadius="lg"
-                    fontWeight="800"
-                    isLoading={loadingCode || fetchingCode}
-                  >
-                    Buscar equivalencias
-                  </Button>
-                </Flex>
-              </Box>
-
-              {submittedCode && (
-                <VStack spacing={3} align="stretch">
-                  {loadingCode ? (
-                    <VStack py={10} spacing={2}>
-                      <Spinner color="green.600" size="lg" />
-                      <Text fontSize="xs" color="gray.600" fontWeight="700">
-                        Buscando cruces para "{submittedCode}" y verificando stock SAP...
-                      </Text>
-                    </VStack>
-                  ) : (
-                    <>
-                      <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
-                        <HStack spacing={2}>
-                          <Text fontSize="sm" fontWeight="800" color="gray.800">
-                            Resultados para "{submittedCode}" ({codeProducts.length})
-                          </Text>
-                          <Badge colorScheme="green" variant="subtle" borderRadius="full" px={2} fontSize="11px">
-                            {codeRes?.inStockCount || 0} con stock SAP
-                          </Badge>
-                        </HStack>
-                        <HStack spacing={2}>
-                          <Switch
-                            size="sm"
-                            colorScheme="green"
-                            isChecked={codeOnlyInStock}
-                            onChange={(e) => setCodeOnlyInStock(e.target.checked)}
-                          />
-                          <Text fontSize="xs" fontWeight="700" color="gray.700">
-                            Solo con Stock SAP
-                          </Text>
-                        </HStack>
-                      </Flex>
-
-                      {codeProducts.length === 0 ? (
-                        <Box bg="white" p={6} borderRadius="xl" border="1px solid" borderColor="gray.200" textAlign="center">
-                          <Text fontSize="sm" fontWeight="700" color="gray.700">
-                            Sin coincidencias para "{submittedCode}".
-                          </Text>
-                        </Box>
-                      ) : (
-                        <SimpleGrid columns={{ base: 1, md: 2, lg: 3 }} spacing={3}>
-                          {codeProducts.map((item) => (
-                            <KodoProductResultCard
-                              key={item.catalogo_id}
-                              item={item}
-                              onOpenDetail={setDetailTarget}
-                              onCopyCode={handleCopyCode}
-                            />
-                          ))}
-                        </SimpleGrid>
-                      )}
-
-                      {/* TODAS LAS EQUIVALENCIAS CRUZADAS OEM / OTRAS MARCAS EN KODO (WIX, BOSCH, MANN, CARQUEST, ETC.) */}
-                      {codeCrossRefs.length > 0 && (
-                        <Box bg="white" p={4} borderRadius="xl" border="1px solid" borderColor="gray.200" boxShadow="xs" mt={2}>
-                          <Flex justify="space-between" align="center" mb={3} gap={2} wrap="wrap">
-                            <HStack spacing={2} wrap="wrap">
-                              <Box color="green.700">
-                                <ArrowLeftRight size={16} />
-                              </Box>
-                              <Text fontSize="sm" fontWeight="800" color="gray.800">
-                                Todas las equivalencias OEM y otras marcas
-                                {codeCrossRefsSource ? ` (${codeCrossRefsSource.marca} ${codeCrossRefsSource.codigo})` : ""}
-                              </Text>
-                              <Badge colorScheme="green" variant="subtle" borderRadius="full" px={2} fontSize="11px" fontWeight="800">
-                                {codeCrossRefsTotal}
-                              </Badge>
-                            </HStack>
-
-                            <InputGroup size="xs" maxW="260px">
-                              <InputLeftElement pointerEvents="none" color="gray.400">
-                                <Search size={13} />
-                              </InputLeftElement>
-                              <Input
-                                value={codeRefFilter}
-                                onChange={(e) => {
-                                  setCodeRefFilter(e.target.value);
-                                  setShowAllCodeRefs(false);
-                                }}
-                                placeholder="Filtrar marca o código (WIX, BOSCH, 51394...)"
-                                bg="gray.50"
-                                borderRadius="lg"
-                                fontSize="xs"
-                              />
-                            </InputGroup>
-                          </Flex>
-
-                          {filteredCodeCrossRefs.length === 0 ? (
-                            <Text fontSize="xs" color="gray.500">
-                              No se encontraron referencias que coincidan con "{codeRefFilter}".
-                            </Text>
-                          ) : (
-                            <>
-                              <SimpleGrid columns={{ base: 2, sm: 3, md: 4, lg: 5 }} spacing={2}>
-                                {(showAllCodeRefs ? filteredCodeCrossRefs : filteredCodeCrossRefs.slice(0, 60)).map((ref, idx) => (
-                                  <Box
-                                    key={`${ref.marca}-${ref.codigo}-${idx}`}
-                                    bg="gray.50"
-                                    border="1px solid"
-                                    borderColor="gray.200"
-                                    borderRadius="lg"
-                                    px={3}
-                                    py={2}
-                                    cursor="pointer"
-                                    transition="all 0.12s"
-                                    _hover={{ bg: "green.50", borderColor: "green.400" }}
-                                    onClick={() => handleCopyCode(ref.codigo)}
-                                    title="Clic para copiar código"
-                                  >
-                                    <Flex justify="space-between" align="center" gap={1}>
-                                      <Text fontSize="9.5px" fontWeight="800" color="gray.500" noOfLines={1} textTransform="uppercase">
-                                        {ref.marca}
-                                      </Text>
-                                      <Copy size={11} color="#64748b" />
-                                    </Flex>
-                                    <Text fontSize="xs" fontWeight="900" color="gray.900" noOfLines={1} mt={0.5}>
-                                      {ref.codigo}
-                                    </Text>
-                                  </Box>
-                                ))}
-                              </SimpleGrid>
-
-                              {filteredCodeCrossRefs.length > 60 && !showAllCodeRefs && (
-                                <Flex justify="center" mt={3}>
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    borderColor="green.400"
-                                    color="green.800"
-                                    _hover={{ bg: "green.50" }}
-                                    onClick={() => setShowAllCodeRefs(true)}
-                                  >
-                                    Mostrar todas las {filteredCodeCrossRefs.length} equivalencias
-                                  </Button>
-                                </Flex>
-                              )}
-                            </>
-                          )}
-                        </Box>
-                      )}
-                    </>
-                  )}
-                </VStack>
-              )}
-            </VStack>
-          </TabPanel>
-
-          {/* ================= TAB 3: POR MEDIDAS (MM / ROSCA) ================= */}
+          {/* ================= TAB 4: POR MEDIDAS (MM / ROSCA) ================= */}
           <TabPanel p={0}>
             <VStack spacing={4} align="stretch">
               <Box

@@ -22,6 +22,7 @@ import {
 } from "@chakra-ui/react";
 import {
   Camera,
+  ClipboardPaste,
   CreditCard,
   ExternalLink,
   Layers,
@@ -208,20 +209,66 @@ export default function PlateLookupTabPanel({
     return () => window.removeEventListener("paste", onPaste);
   }, [analyzeDocumentFile, loadingOcr]);
 
+  const handlePasteFromClipboard = async () => {
+    if (!navigator.clipboard?.read) {
+      toast({
+        title: "Presiona Ctrl + V",
+        description: "Tu navegador requiere presionar Ctrl + V directamente para pegar la captura.",
+        status: "info",
+        duration: 3000,
+        position: "top-right",
+      });
+      return;
+    }
+    try {
+      const clipboardItems = await navigator.clipboard.read();
+      for (const item of clipboardItems) {
+        const imageType = item.types.find((t) => t.startsWith("image/"));
+        if (imageType) {
+          const blob = await item.getType(imageType);
+          const ext = (imageType.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "");
+          const file = new File([blob], `captura-sunarp.${ext}`, { type: imageType });
+          await analyzeDocumentFile(file);
+          return;
+        }
+      }
+      toast({
+        title: "No hay captura en el portapapeles",
+        description: "Primero recorta el resultado de SUNARP con Win + Shift + S y vuelve a pulsar Pegar captura.",
+        status: "warning",
+        duration: 3500,
+        position: "top-right",
+      });
+    } catch {
+      toast({
+        title: "Pega con Ctrl + V",
+        description: "Permite el acceso al portapapeles o presiona Ctrl + V directamente en esta pantalla.",
+        status: "info",
+        duration: 3200,
+        position: "top-right",
+      });
+    }
+  };
+
   const handleOpenSunarp = () => {
     const plateToCopy = plateResult?.placaNorm || cleanPlate.replace(/-/g, "");
     if (plateToCopy) {
       navigator.clipboard?.writeText(plateToCopy).catch(() => {});
       toast({
         title: `Placa ${plateResult?.placaDisplay || plateToCopy} copiada`,
-        description: "Pégala en la Consulta Vehicular oficial de SUNARP y luego vincula el modelo o sube una captura.",
+        description: "Pégala en la ventana de SUNARP, resuelve el captcha, recorta con Win+Shift+S y pulsa Pegar captura (o Ctrl+V).",
         status: "info",
-        duration: 4000,
+        duration: 4500,
         isClosable: true,
         position: "top-right",
       });
     }
-    window.open(SUNARP_URL, "_blank", "noopener,noreferrer");
+    // Abre SUNARP en ventana flotante lateral para no tapar el catálogo
+    window.open(
+      SUNARP_URL,
+      "sunarp_consulta_oficial",
+      "popup=yes,width=980,height=760,left=120,top=80,noopener,noreferrer"
+    );
   };
 
   const handleSavePlateLink = async (e) => {
@@ -417,35 +464,51 @@ export default function PlateLookupTabPanel({
               <Button
                 type="button"
                 size="sm"
+                bg="#126C36"
+                color="white"
+                _hover={{ bg: "#0e572b" }}
+                borderRadius="xl"
+                fontWeight="800"
+                fontSize="xs"
+                rightIcon={<ExternalLink size={13} />}
+                onClick={handleOpenSunarp}
+              >
+                1. Abrir SUNARP Oficial
+              </Button>
+
+              <Button
+                type="button"
+                size="sm"
                 variant="outline"
-                borderColor="green.500"
+                borderColor="green.600"
                 color="green.800"
                 bg="green.50"
                 _hover={{ bg: "green.100", borderColor: "green.700" }}
                 borderRadius="xl"
                 fontWeight="800"
                 fontSize="xs"
-                leftIcon={<Camera size={15} />}
+                leftIcon={<ClipboardPaste size={15} />}
                 isLoading={loadingOcr}
-                loadingText="Leyendo con IA..."
-                onClick={() => fileInputRef.current?.click()}
+                loadingText="Mapeando con IA..."
+                onClick={handlePasteFromClipboard}
               >
-                Subir foto de Tarjeta de Propiedad / SUNARP
+                2. Pegar captura SUNARP (o Ctrl+V)
               </Button>
 
               <Button
                 type="button"
                 size="sm"
                 variant="ghost"
-                color="gray.600"
+                color="gray.700"
                 _hover={{ bg: "gray.100", color: "gray.900" }}
                 borderRadius="xl"
                 fontWeight="700"
                 fontSize="xs"
-                rightIcon={<ExternalLink size={13} />}
-                onClick={handleOpenSunarp}
+                leftIcon={<Camera size={14} />}
+                isDisabled={loadingOcr}
+                onClick={() => fileInputRef.current?.click()}
               >
-                Abrir SUNARP Oficial
+                Subir foto TIVe
               </Button>
             </HStack>
 
@@ -513,23 +576,37 @@ export default function PlateLookupTabPanel({
                       rightIcon={<ExternalLink size={12} />}
                       onClick={handleOpenSunarp}
                     >
-                      Consultar en SUNARP
+                      1. Abrir ventana SUNARP
                     </Button>
                     <Button
                       size="xs"
                       h="30px"
                       px={3}
                       variant="outline"
-                      borderColor="green.500"
+                      borderColor="green.600"
                       color="green.800"
                       bg="white"
                       _hover={{ bg: "green.50" }}
                       borderRadius="lg"
                       fontWeight="800"
+                      leftIcon={<ClipboardPaste size={12} />}
+                      onClick={handlePasteFromClipboard}
+                    >
+                      2. Pegar captura (Ctrl+V)
+                    </Button>
+                    <Button
+                      size="xs"
+                      h="30px"
+                      px={3}
+                      variant="ghost"
+                      color="gray.700"
+                      _hover={{ bg: "gray.200" }}
+                      borderRadius="lg"
+                      fontWeight="700"
                       leftIcon={<Sparkles size={12} />}
                       onClick={() => fileInputRef.current?.click()}
                     >
-                      Leer captura / TIVe con IA
+                      Subir TIVe
                     </Button>
                   </HStack>
                 </VStack>
