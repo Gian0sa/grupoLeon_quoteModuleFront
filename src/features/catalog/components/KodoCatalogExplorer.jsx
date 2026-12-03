@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   VStack,
@@ -107,31 +107,46 @@ const SHOWCASE_BRANDS = [
 ];
 
 const KODO_VEHICLE_MAKES = [
+  "Acco",
   "Acura",
+  "Adams",
   "Agco",
   "Agrale",
+  "Ahlmann",
   "Alfa Romeo",
+  "Amhoist",
+  "Arctic Cat / Dafra",
   "Asia Motors",
   "Atlas-Copco",
   "Audi",
+  "Austin Western",
+  "BAM Bozzi",
+  "Barber Green",
   "BMW",
   "Bobcat",
   "Bomag",
+  "Brastoft",
+  "Bucyrus Erie",
   "Buick",
   "BYD",
   "Cadillac",
   "Carrier Transicold",
   "Case",
   "Caterpillar",
+  "CBT",
   "Changan",
   "Chery",
   "Chevrolet",
+  "Chicago Pneumatic",
   "Chirey",
   "Chrysler",
+  "Ciber",
+  "Cifali",
   "Citroen",
   "Claas",
   "Clark",
   "Compair",
+  "Csi",
   "Cummins",
   "Cupra",
   "Daewoo",
@@ -142,30 +157,40 @@ const KODO_VEHICLE_MAKES = [
   "Dodge",
   "Doosan",
   "Dynapac",
+  "Eaton Yale",
   "Effa",
+  "Engesa",
   "FG Wilson",
   "Fiat",
   "Fiat Allis",
+  "Fiat Hitachi",
   "Ford",
   "Foton",
   "Freightliner",
   "Furukawa",
+  "Galion",
   "Gardner Denver",
   "Geely",
   "Gehl",
   "GMC",
   "Great Wall",
   "Grove",
+  "Gurgel",
   "GWM",
   "Harley Davidson",
   "Haval",
   "Hino",
   "Hitachi",
+  "Hobart",
+  "Holman",
   "Honda",
+  "Hoss Voegele",
   "Howo",
+  "Huber Wabco",
   "Hummer",
   "Hyster",
   "Hyundai",
+  "Ideal",
   "Infiniti",
   "Ingersoll Rand",
   "International",
@@ -184,44 +209,65 @@ const KODO_VEHICLE_MAKES = [
   "King Long",
   "Kobelco",
   "Komatsu",
+  "Krane KAR",
   "Lada",
   "Land Rover",
   "Lexus",
   "Liebherr",
   "Lifan",
+  "Lima",
   "Lincoln",
   "Link Belt",
   "Liugong",
   "Lombardini",
+  "Lorain",
+  "Macdon",
   "Mack",
+  "Madal",
   "Mahindra",
   "MAN",
   "Manitowoc",
+  "Mannesmann",
+  "Maraton",
   "Massey Ferguson",
   "Mazda",
   "Mercedes-Benz",
   "Mercury",
   "MG",
+  "Michigan",
   "Mini",
   "Mitsubishi",
+  "Muller",
   "Navistar",
   "New Holland",
   "Nissan",
   "Oldsmobile",
   "Omoda",
+  "Perlini",
   "Peterbilt",
+  "Pettibone",
   "Peugeot",
   "Poclain",
   "Pontiac",
   "Porsche",
+  "Powerlink",
+  "Powerscreen",
+  "PPM",
+  "PSA",
+  "Puma",
+  "Putzmeister",
   "RAM",
   "Randon",
   "Renault",
+  "Santa Matilde",
+  "Santal",
   "Sany",
   "Saturn",
   "Scania",
+  "Schwing Siwa",
   "Seat",
   "Setra",
+  "Simon Group",
   "Sinotruk",
   "Smart",
   "SsangYong",
@@ -229,19 +275,26 @@ const KODO_VEHICLE_MAKES = [
   "Sullair",
   "Suzuki",
   "Tadano",
+  "Taishan",
+  "Tema Terra",
   "Terex",
   "Thermo King",
+  "Torneau Wabco",
   "Toyota",
   "Troller",
   "Valmet",
+  "Villares",
   "Volare",
   "Volkswagen",
   "Volvo",
   "Wabco",
   "Wirtgen",
+  "Woodgate",
+  "Worthington",
   "XCMG",
   "Yamaha",
   "Yanmar",
+  "Yingtai",
   "Zoomlion",
 ];
 
@@ -524,13 +577,32 @@ export default function KodoCatalogExplorer() {
     return arr;
   }, []);
 
+  // Queries de marcas dinámicas (186+ marcas Kodo + DB visual)
+  const { data: brandsRes } = useKodoVehicleBrands();
+  const dynamicMakes = useMemo(() => {
+    const byUpper = new Map();
+    for (const m of KODO_VEHICLE_MAKES) {
+      byUpper.set(m.toUpperCase(), m);
+    }
+    for (const b of brandsRes?.marcas || []) {
+      const mk = String(b?.make || "").trim();
+      if (!mk) continue;
+      if (!byUpper.has(mk.toUpperCase())) {
+        byUpper.set(mk.toUpperCase(), mk);
+      } else {
+        byUpper.set(mk.toUpperCase(), mk);
+      }
+    }
+    return Array.from(byUpper.values()).sort((a, b) => a.localeCompare(b));
+  }, [brandsRes]);
+
   const filteredMakes = useMemo(() => {
     const q = vehMake.trim().toLowerCase();
     // Si el valor actual ya es una marca exacta seleccionada, mostrar todas al abrir para facilitar cambio
-    const isExactSelected = KODO_VEHICLE_MAKES.some((m) => m.toLowerCase() === q);
-    if (!q || isExactSelected) return KODO_VEHICLE_MAKES;
-    return KODO_VEHICLE_MAKES.filter((m) => m.toLowerCase().includes(q));
-  }, [vehMake]);
+    const isExactSelected = dynamicMakes.some((m) => m.toLowerCase() === q);
+    if (!q || isExactSelected) return dynamicMakes;
+    return dynamicMakes.filter((m) => m.toLowerCase().includes(q));
+  }, [vehMake, dynamicMakes]);
 
   // Tab 2: Por Código / OEM
   const [codeInput, setCodeInput] = useState("");
@@ -553,8 +625,6 @@ export default function KodoCatalogExplorer() {
   const [submittedDims, setSubmittedDims] = useState(null);
   const [dimOnlyInStock, setDimOnlyInStock] = useState(false);
 
-  // Queries
-  const { data: brandsRes } = useKodoVehicleBrands();
   const brandLogoMap = useMemo(() => {
     const map = new Map();
     for (const b of brandsRes?.marcas || []) {
@@ -582,10 +652,10 @@ export default function KodoCatalogExplorer() {
     const list =
       (brandsRes?.marcas?.length || 0) > 0
         ? brandsRes.marcas.map((b) => ({ make: b.make, logoUrl: b.logoUrl || getBrandLogoUrl(b.make) }))
-        : KODO_VEHICLE_MAKES.map((m) => ({ make: m, logoUrl: getBrandLogoUrl(m) }));
+        : dynamicMakes.map((m) => ({ make: m, logoUrl: getBrandLogoUrl(m) }));
     if (!q) return list;
     return list.filter((b) => b.make.toLowerCase().includes(q));
-  }, [brandsRes, allBrandsFilter]);
+  }, [brandsRes, dynamicMakes, allBrandsFilter]);
 
   const {
     data: modelsRes,
@@ -615,11 +685,34 @@ export default function KodoCatalogExplorer() {
     return RECENT_YEARS.filter((y) => y.includes(q));
   }, [RECENT_YEARS, vehYear]);
 
+  // Debounce visual lookup mientras se escribe el modelo para evitar peticiones por cada letra (ej. "Y", "YZ")
+  const [debouncedVisualModel, setDebouncedVisualModel] = useState("");
+  useEffect(() => {
+    const clean = vehModel.trim();
+    if (!clean) {
+      setDebouncedVisualModel("");
+      return undefined;
+    }
+    const isExactKnown = vehicleModels.some((m) => String(m).toLowerCase() === clean.toLowerCase());
+    const isSubmitted = vehSearchParams?.model?.trim().toLowerCase() === clean.toLowerCase();
+    if (isExactKnown || isSubmitted) {
+      setDebouncedVisualModel(clean);
+      return undefined;
+    }
+    if (clean.length < 2) {
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedVisualModel(clean);
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [vehModel, vehicleModels, vehSearchParams]);
+
   // Consulta en vivo de imagen/carrocería del modelo exacto desde PostgreSQL (auto-guarda la primera vez)
   const {
     data: liveVehicleVisual,
     isFetching: loadingLiveVisual,
-  } = useKodoVehicleVisual(vehMake, vehModel, Boolean(vehMake.trim().length >= 2));
+  } = useKodoVehicleVisual(vehMake, debouncedVisualModel, Boolean(vehMake.trim().length >= 2));
 
   const {
     data: vehRes,
@@ -1220,7 +1313,7 @@ export default function KodoCatalogExplorer() {
                   {/* PASO 1: Marca con buscador instantáneo + logo oficial + botón limpiar */}
                   <FormControl position="relative">
                     <FormLabel fontSize="xs" fontWeight="800" color="gray.700" mb={1}>
-                      Marca del vehículo ({KODO_VEHICLE_MAKES.length}+)
+                      Marca del vehículo ({dynamicMakes.length})
                     </FormLabel>
                     <InputGroup size="sm">
                       <InputLeftElement pointerEvents="none" w="36px">
@@ -1285,7 +1378,7 @@ export default function KodoCatalogExplorer() {
                         zIndex={300}
                         py={1}
                       >
-                        {filteredMakes.slice(0, 80).map((m) => (
+                        {filteredMakes.slice(0, 120).map((m) => (
                           <Flex
                             key={m}
                             px={3}
@@ -1407,7 +1500,7 @@ export default function KodoCatalogExplorer() {
                         >
                           Todos los modelos de {vehMake}
                         </Box>
-                        {filteredModels.slice(0, 90).map((mod) => (
+                        {filteredModels.slice(0, 150).map((mod) => (
                           <Flex
                             key={mod}
                             px={3}
@@ -1431,6 +1524,11 @@ export default function KodoCatalogExplorer() {
                             )}
                           </Flex>
                         ))}
+                        {filteredModels.length > 150 && (
+                          <Box px={3} py={1.5} fontSize="10.5px" fontWeight="700" bg="gray.50" color="gray.500" borderTop="1px solid" borderColor="gray.100">
+                            Mostrando 150 de {filteredModels.length} modelos · Escribe arriba para filtrar
+                          </Box>
+                        )}
                       </Box>
                     )}
                   </FormControl>
@@ -1658,7 +1756,7 @@ export default function KodoCatalogExplorer() {
                         Explora por marca de vehículo
                       </Text>
                       <Badge colorScheme="green" variant="subtle" borderRadius="full" px={2} fontSize="10.5px" fontWeight="800">
-                        {KODO_VEHICLE_MAKES.length}+ marcas disponibles
+                        {dynamicMakes.length} marcas disponibles
                       </Badge>
                     </HStack>
 
@@ -1698,7 +1796,7 @@ export default function KodoCatalogExplorer() {
                         fontWeight="800"
                         onClick={() => setBrandBrowseMode("all")}
                       >
-                        Ver todas ({KODO_VEHICLE_MAKES.length}+)
+                        Ver todas ({dynamicMakes.length})
                       </Button>
                     </HStack>
                   </Flex>
@@ -1987,7 +2085,7 @@ export default function KodoCatalogExplorer() {
           {/* ================= TAB 3: POR PLACA (CACHÉ BD + LECTURA IA TIVe/SUNARP + API) ================= */}
           <TabPanel p={0}>
             <PlateLookupTabPanel
-              allMakes={KODO_VEHICLE_MAKES}
+              allMakes={dynamicMakes}
               resolveLogo={resolveLogo}
               onSelectDetailProduct={setDetailTarget}
               renderProductCard={(item) => (

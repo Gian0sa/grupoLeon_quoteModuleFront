@@ -14,6 +14,12 @@ export const VEHICLE_BODY_META = {
   coupe: { label: "Coupé", imageUrl: `${DO_VEHICLES_3D_BASE}/coupe.png` },
   truck: { label: "Camión Comercial", imageUrl: `${DO_VEHICLES_3D_BASE}/truck.png` },
   machinery: { label: "Maquinaria Pesada", imageUrl: `${DO_VEHICLES_3D_BASE}/machinery.png` },
+  roller: { label: "Rodillo Compactador", imageUrl: `${DO_VEHICLES_3D_BASE}/roller.png` },
+  forklift: { label: "Montacargas", imageUrl: `${DO_VEHICLES_3D_BASE}/forklift.png` },
+  excavator: { label: "Excavadora", imageUrl: `${DO_VEHICLES_3D_BASE}/excavator.png` },
+  tractor: { label: "Tractor Agrícola", imageUrl: `${DO_VEHICLES_3D_BASE}/tractor.png` },
+  generator: { label: "Grupo Electrógeno", imageUrl: `${DO_VEHICLES_3D_BASE}/generator.png` },
+  crane: { label: "Grúa / Construcción", imageUrl: `${DO_VEHICLES_3D_BASE}/crane.png` },
 };
 
 const BRAND_LOGO_SLUGS = {
@@ -92,56 +98,103 @@ const BRAND_LOGO_SLUGS = {
 };
 
 const MACHINERY_BRANDS = new Set([
+  "ADAMS",
   "AGCO",
+  "AHLMANN",
+  "AMHOIST",
   "ATLAS-COPCO",
+  "AUSTIN WESTERN",
+  "BAM BOZZI",
+  "BARBER GREEN",
   "BOBCAT",
   "BOMAG",
+  "BRASTOFT",
+  "BUCYRUS ERIE",
   "CARRIER TRANSICOLD",
   "CASE",
   "CATERPILLAR",
+  "CBT",
+  "CHICAGO PNEUMATIC",
+  "CIBER",
+  "CIFALI",
   "CLAAS",
   "CLARK",
   "COMPAIR",
+  "CSI",
   "CUMMINS",
   "DEUTZ",
   "DOOSAN",
   "DYNAPAC",
+  "EATON YALE",
+  "ENGESA",
   "FG WILSON",
   "FIAT ALLIS",
+  "FIAT HITACHI",
   "FURUKAWA",
+  "GALION",
   "GARDNER DENVER",
   "GEHL",
   "GROVE",
   "HITACHI",
+  "HOBART",
+  "HOLMAN",
+  "HOSS VOEGELE",
+  "HUBER WABCO",
   "HYSTER",
+  "IDEAL",
   "INGERSOLL RAND",
   "JACTO",
   "JCB",
   "JOHN DEERE",
   "KOBELCO",
   "KOMATSU",
+  "KRANE KAR",
   "LIEBHERR",
+  "LIMA",
   "LINK BELT",
   "LIUGONG",
   "LOMBARDINI",
+  "LORAIN",
+  "MACDON",
+  "MADAL",
   "MANITOWOC",
+  "MARATON",
   "MASSEY FERGUSON",
+  "MICHIGAN",
+  "MULLER",
   "NEW HOLLAND",
+  "PETTIBONE",
   "POCLAIN",
+  "POWERLINK",
+  "POWERSCREEN",
+  "PPM",
+  "PUTZMEISTER",
+  "SANTA MATILDE",
+  "SANTAL",
   "SANY",
+  "SCHWING SIWA",
+  "SIMON GROUP",
   "SULLAIR",
   "TADANO",
+  "TAISHAN",
+  "TEMA TERRA",
   "TEREX",
   "THERMO KING",
+  "TORNEAU WABCO",
   "VALMET",
+  "VILLARES",
   "WABCO",
   "WIRTGEN",
+  "WOODGATE",
+  "WORTHINGTON",
   "XCMG",
   "YANMAR",
+  "YINGTAI",
   "ZOOMLION",
 ]);
 
 const TRUCK_BRANDS = new Set([
+  "ACCO",
   "AGRALE",
   "DAF",
   "FOTON",
@@ -155,7 +208,9 @@ const TRUCK_BRANDS = new Set([
   "KING LONG",
   "MACK",
   "MAN",
+  "MANNESMANN",
   "NAVISTAR",
+  "PERLINI",
   "PETERBILT",
   "RANDON",
   "SCANIA",
@@ -220,6 +275,8 @@ const BRAND_OFFICIAL_DOMAINS = {
   "NEW HOLLAND": "newholland.com",
   OMODA: "omodaglobal.com",
   POCLAIN: "poclain-hydraulics.com",
+  POWERLINK: "powerlinkenergy.com",
+  PUTZMEISTER: "putzmeister.com",
   RANDON: "randon.com.br",
   SANY: "sanyglobal.com",
   SETRA: "setra-bus.com",
@@ -236,7 +293,90 @@ const BRAND_OFFICIAL_DOMAINS = {
   XCMG: "xcmg.com",
   YAMAHA: "yamaha-motor.com",
   YANMAR: "yanmar.com",
+  YINGTAI: "yingtaigenerator.com",
   ZOOMLION: "zoomlion.com",
+};
+
+const classifyMachinerySubType = (mk = "", md = "") => {
+  const full = `${mk} ${md}`.trim();
+  if (
+    /\b(EMPILHADEIRA|MONTACARGA|MONTACARGAS|FORKLIFT|FD\d|FG\d|FGC\d|7FGU|42-5FG|02-5FD|8FN|MX3000)/i.test(full) ||
+    mk === "HYSTER" ||
+    mk === "CLARK" ||
+    mk === "YALE"
+  ) {
+    return "forklift";
+  }
+  if (
+    /\b(YZ\d+[A-Z]*|Y718\w*|Y220\w*|RODILLO\w*|COMPACT\w*|CA\d{2}\w*|BW\d{2}\w*|CS\d{2}\w*|CP\d{2}\w*)\b/i.test(full) ||
+    mk === "BOMAG" ||
+    mk === "DYNAPAC" ||
+    mk === "TEMA TERRA" ||
+    mk === "MULLER"
+  ) {
+    return "roller";
+  }
+  if (
+    /\b(\d+GF|GEN\w*|GENERADOR\w*|KVA\b|COMPRESSOR|XA\/XAS|XAS\w*|COMPRESOR\w*|NTA855\w*)/i.test(full) ||
+    mk === "YINGTAI" ||
+    mk === "POWERLINK" ||
+    mk === "FG WILSON" ||
+    mk === "SULLAIR" ||
+    mk === "COMPAIR" ||
+    mk === "INGERSOLL RAND" ||
+    mk === "GARDNER DENVER" ||
+    mk === "CHICAGO PNEUMATIC" ||
+    mk === "HOBART" ||
+    mk === "HOLMAN" ||
+    mk === "WORTHINGTON" ||
+    mk === "MARATON" ||
+    mk === "CUMMINS" ||
+    mk === "LOMBARDINI"
+  ) {
+    return "generator";
+  }
+  if (
+    mk === "JOHN DEERE" ||
+    mk === "MASSEY FERGUSON" ||
+    mk === "NEW HOLLAND" ||
+    mk === "VALMET" ||
+    mk === "CLAAS" ||
+    mk === "AGCO" ||
+    mk === "JACTO" ||
+    mk === "CBT" ||
+    mk === "IDEAL" ||
+    mk === "SANTAL" ||
+    mk === "SANTA MATILDE" ||
+    mk === "TAISHAN" ||
+    mk === "MACDON" ||
+    /\b(TRACTOR|MAGNUM|MF\d|BH\s?\d|TM\d|TL\d|TS\d)/i.test(full)
+  ) {
+    return "tractor";
+  }
+  if (
+    mk === "GROVE" ||
+    mk === "TADANO" ||
+    mk === "MANITOWOC" ||
+    mk === "LINK BELT" ||
+    mk === "PUTZMEISTER" ||
+    mk === "SCHWING SIWA" ||
+    mk === "KRANE KAR" ||
+    mk === "LORAIN" ||
+    mk === "PPM" ||
+    /\b(CRANE|GRUA|PPM|A340|A400|TFC\d*|RT\d{3}|GMK\d*)/i.test(full)
+  ) {
+    return "crane";
+  }
+  if (
+    mk === "HITACHI" ||
+    mk === "FIAT HITACHI" ||
+    mk === "KOBELCO" ||
+    mk === "POCLAIN" ||
+    /\b(320|330|336|PC\d{3}|EC\d{3}|EX\d{3}|ZX\d{3}|SK\d{3}|SY\d{3}|XE\d{3}|JS\d{3}|SH\d{3})/i.test(full)
+  ) {
+    return "excavator";
+  }
+  return "machinery";
 };
 
 export const getBrandLogoUrl = (make) => {
@@ -254,7 +394,7 @@ export const classifyVehicleBodyType = (make = "", model = "") => {
   const md = norm(model);
   const full = `${mk} ${md}`.trim();
 
-  if (MACHINERY_BRANDS.has(mk)) return "machinery";
+  if (MACHINERY_BRANDS.has(mk)) return classifyMachinerySubType(mk, md);
 
   if (
     /\b(HINO|NKR|NPR|NQR|FTR|FVR|FRR|ELF|FORWARD|CANTER|FUSO|ACTROS|ATEGO|ACCELO|AXOR|AROCS|HD65|HD72|HD78|HD45|HD35|HD120|MIGHTY|XCIENT|COUNTY|K2700|K3000|BONGO|FH|FM|FMX|VM|CARGO|CONSTELLATION|DELIVERY|WORKER|AUMARK|OLLIN|TGL|TGM|TGS|TGX|DAILY|STRALIS|EUROCARGO|COASTER|ROSA)\b/.test(
