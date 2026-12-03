@@ -1,8 +1,29 @@
 const LOGO_CDN_BASE =
   "https://cdn.jsdelivr.net/gh/filippofilip95/car-logos-dataset@master/logos/thumb";
 
-const DO_VEHICLES_3D_BASE =
-  "https://autopartesappbucket.nyc3.cdn.digitaloceanspaces.com/vehicles_3d";
+const DO_CDN_BASE =
+  "https://autopartesappbucket.nyc3.cdn.digitaloceanspaces.com";
+
+const DO_VEHICLES_3D_BASE = `${DO_CDN_BASE}/vehicles_3d`;
+
+const DO_BRAND_LOGO_SLUGS = new Set([
+  "acco", "adams", "agco", "agrale", "ahlmann", "amhoist", "arctic-cat-dafra", "asia-motors",
+  "atlas-copco", "austin-western", "bam-bozzi", "barber-green", "bobcat", "bomag", "brastoft",
+  "bucyrus-erie", "carrier-transicold", "case", "caterpillar", "cbt", "chicago-pneumatic", "ciber",
+  "cifali", "claas", "clark", "compair", "csi", "cummins", "deutz", "dfsk", "doosan", "dynapac",
+  "eaton-yale", "effa", "engesa", "fg-wilson", "fiat-allis", "fiat-hitachi", "furukawa", "galion",
+  "gardner-denver", "gehl", "grove", "gurgel", "harley-davidson", "hino", "hitachi", "hobart",
+  "holman", "hoss-voegele", "howo", "huber-wabco", "hyster", "ideal", "ingersoll-rand",
+  "international", "jacto", "jaecoo", "jcb", "jmc", "john-deere", "kawasaki", "king-long",
+  "kobelco", "komatsu", "krane-kar", "liebherr", "lima", "link-belt", "liugong", "lombardini",
+  "lorain", "macdon", "madal", "manitowoc", "mannesmann", "maraton", "massey-ferguson",
+  "michigan", "muller", "navistar", "new-holland", "omoda", "perlini", "pettibone", "poclain",
+  "powerlink", "powerscreen", "ppm", "psa", "puma", "putzmeister", "randon", "santa-matilde",
+  "santal", "sany", "schwing-siwa", "setra", "simon-group", "sinotruk", "sullair", "tadano",
+  "taishan", "tema-terra", "terex", "thermo-king", "torneau-wabco", "troller", "valmet",
+  "villares", "volare", "wabco", "wirtgen", "woodgate", "worthington", "xcmg", "yamaha",
+  "yanmar", "yingtai", "zoomlion",
+]);
 
 export const VEHICLE_BODY_META = {
   sedan: { label: "Sedán", imageUrl: `${DO_VEHICLES_3D_BASE}/sedan.png` },
@@ -39,7 +60,6 @@ const BRAND_LOGO_SLUGS = {
   DAEWOO: "daewoo",
   DAF: "daf",
   DAIHATSU: "daihatsu",
-  DFSK: "dfsk",
   DODGE: "dodge",
   FIAT: "fiat",
   FORD: "ford",
@@ -277,7 +297,7 @@ const BRAND_OFFICIAL_DOMAINS = {
   POCLAIN: "poclain-hydraulics.com",
   POWERLINK: "powerlinkenergy.com",
   PUTZMEISTER: "putzmeister.com",
-  RANDON: "randon.com.br",
+  RANDON: "randoncorp.com",
   SANY: "sanyglobal.com",
   SETRA: "setra-bus.com",
   SINOTRUK: "sinotruk.com",
@@ -382,6 +402,8 @@ const classifyMachinerySubType = (mk = "", md = "") => {
 export const getBrandLogoUrl = (make) => {
   const key = norm(make);
   if (!key) return null;
+  const doSlug = key.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (DO_BRAND_LOGO_SLUGS.has(doSlug)) return `${DO_CDN_BASE}/brand_logos/${doSlug}.png`;
   const slug = BRAND_LOGO_SLUGS[key];
   if (slug) return `${LOGO_CDN_BASE}/${slug}.png`;
   const domain = BRAND_OFFICIAL_DOMAINS[key];

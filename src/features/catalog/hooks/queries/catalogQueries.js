@@ -122,11 +122,11 @@ export const useKodoVehicleModels = (make, enabled = true) => {
   });
 };
 
-export const useKodoVehicleSearch = ({ make = "", model = "", year = "", withStock = true } = {}, enabled = false) => {
+export const useKodoVehicleSearch = ({ make = "", model = "", year = "", motor = "", withStock = true } = {}, enabled = false) => {
   const hasMake = String(make || "").trim().length >= 2;
   return useQuery({
-    queryKey: ["kodoVehicleSearch", make, model, year, withStock],
-    queryFn: () => searchKodoByVehicle({ make, model, year, withStock }),
+    queryKey: ["kodoVehicleSearch", make, model, year, motor, withStock],
+    queryFn: () => searchKodoByVehicle({ make, model, year, motor, withStock }),
     enabled: Boolean(enabled && hasMake),
     staleTime: 1000 * 60 * 2,
     retry: 1,

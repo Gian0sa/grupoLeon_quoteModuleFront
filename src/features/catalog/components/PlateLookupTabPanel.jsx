@@ -68,7 +68,19 @@ export default function PlateLookupTabPanel({
   const [savingLink, setSavingLink] = useState(false);
   const [plateResult, setPlateResult] = useState(null);
   const [onlyInStock, setOnlyInStock] = useState(false);
+  const [plateViewFilter, setPlateViewFilter] = useState("all");
+  const [showAllPlateKits, setShowAllPlateKits] = useState(false);
   const [editingLink, setEditingLink] = useState(false);
+
+  const handleSelectHeroFilter = useCallback(
+    (filterKey) => {
+      const nextFilter =
+        filterKey === "all" || plateViewFilter === filterKey ? "all" : filterKey;
+      setPlateViewFilter(nextFilter);
+      setOnlyInStock(nextFilter === "in_stock");
+    },
+    [plateViewFilter]
+  );
 
   // Estado del enlace rápido (Marca -> Modelo -> Año) para guardar placa en BD
   const [linkMake, setLinkMake] = useState("");
@@ -103,6 +115,9 @@ export default function PlateLookupTabPanel({
 
     setLoadingLookup(true);
     setEditingLink(false);
+    setPlateViewFilter("all");
+    setOnlyInStock(false);
+    setShowAllPlateKits(false);
     try {
       const res = await lookupKodoPlate(norm);
       setPlateResult(res);
@@ -135,6 +150,9 @@ export default function PlateLookupTabPanel({
       if (!file) return;
       setLoadingOcr(true);
       setEditingLink(false);
+      setPlateViewFilter("all");
+      setOnlyInStock(false);
+      setShowAllPlateKits(false);
       try {
         const res = await ocrKodoPlateDocument(file);
         if (res?.placaDisplay) {
@@ -294,6 +312,9 @@ export default function PlateLookupTabPanel({
       });
       setPlateResult(res);
       setEditingLink(false);
+      setPlateViewFilter("all");
+      setOnlyInStock(false);
+      setShowAllPlateKits(false);
       toast({
         title: `Placa ${res.placaDisplay} guardada en catálogo`,
         description: `${res.vehicle.marca} ${res.vehicle.modelo || ""} quedará disponible al instante para todo el equipo.`,
@@ -320,6 +341,8 @@ export default function PlateLookupTabPanel({
     setPlateResult(null);
     setEditingLink(false);
     setOnlyInStock(false);
+    setPlateViewFilter("all");
+    setShowAllPlateKits(false);
     setLinkMake("");
     setLinkModel("");
     setLinkYear("");
@@ -334,6 +357,8 @@ export default function PlateLookupTabPanel({
   const matchedKits = plateResult?.kits || [];
   const matchedMap = plateResult?.productosMap || {};
   const vehicle = plateResult?.vehicle || null;
+  const visiblePlateKits =
+    plateViewFilter === "kits" || showAllPlateKits ? matchedKits : matchedKits.slice(0, 6);
 
   const resolvedVisual = useMemo(() => {
     if (!vehicle?.marca) return null;
@@ -819,26 +844,42 @@ export default function PlateLookupTabPanel({
               make={vehicle.marca}
               model={vehicle.modelo}
               year={vehicle.anio}
+              motor={plateResult?.appliedMotor || vehicle.motor || ""}
               hasSearched={true}
               totalProducts={plateResult.total || 0}
               inStockCount={plateResult.inStockCount || 0}
               kitsCount={matchedKits.length}
+              activeFilter={plateViewFilter}
+              onSelectFilter={handleSelectHeroFilter}
             />
           )}
 
           {/* Kits de mantenimiento compatibles */}
-          {matchedKits.length > 0 && (
+          {(plateViewFilter === "all" || plateViewFilter === "kits") && matchedKits.length > 0 && (
             <Box bg="white" p={4} borderRadius="xl" border="1px solid" borderColor="green.200">
-              <HStack spacing={2} mb={3}>
-                <Box color="green.700">
-                  <Layers size={16} />
-                </Box>
-                <Text fontSize="sm" fontWeight="800" color="gray.800">
-                  Kits de mantenimiento compatibles ({matchedKits.length})
-                </Text>
-              </HStack>
+              <Flex justify="space-between" align="center" mb={3} gap={2} wrap="wrap">
+                <HStack spacing={2}>
+                  <Box color="green.700">
+                    <Layers size={16} />
+                  </Box>
+                  <Text fontSize="sm" fontWeight="800" color="gray.800">
+                    Kits de mantenimiento compatibles ({matchedKits.length})
+                  </Text>
+                </HStack>
+                {plateViewFilter !== "kits" && matchedKits.length > 6 && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    color="green.700"
+                    fontWeight="800"
+                    onClick={() => setShowAllPlateKits((prev) => !prev)}
+                  >
+                    {showAllPlateKits ? "Mostrar menos" : `Ver todos (${matchedKits.length})`}
+                  </Button>
+                )}
+              </Flex>
               <SimpleGrid columns={{ base: 1, lg: 2 }} spacing={3}>
-                {matchedKits.slice(0, 6).map((kit, idx) => {
+                {visiblePlateKits.map((kit, idx) => {
                   let itemsList = [];
                   if (Array.isArray(kit.items)) itemsList = kit.items;
                   else {
@@ -885,7 +926,7 @@ export default function PlateLookupTabPanel({
                                   </Text>
                                 )}
                               </HStack>
-                              {mappedProducts.length > 0 && (
+                              {mappedProducts.length > 0 ? (
                                 <HStack spacing={1.5} flexWrap="wrap">
                                   {mappedProducts.map((mp) => {
                                     const sm = mp.sapMatch || null;
@@ -914,6 +955,10 @@ export default function PlateLookupTabPanel({
                                     );
                                   })}
                                 </HStack>
+                              ) : (
+                                <Text fontSize="10.5px" color="gray.500">
+                                  Sin equivalentes directos vinculados
+                                </Text>
                               )}
                             </Box>
                           );
@@ -926,30 +971,63 @@ export default function PlateLookupTabPanel({
             </Box>
           )}
 
-          {/* Lista de repuestos compatibles */}
-          <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
-            <HStack spacing={2}>
-              <Text fontSize="sm" fontWeight="800" color="gray.800">
-                Repuestos compatibles ({matchedProducts.length})
+          {plateViewFilter === "kits" && matchedKits.length === 0 && (
+            <Box
+              p={5}
+              borderRadius="xl"
+              bg="gray.50"
+              border="1px dashed"
+              borderColor="gray.300"
+              textAlign="center"
+            >
+              <Text fontSize="sm" fontWeight="700" color="gray.700" mb={1}>
+                No hay kits de mantenimiento armados para este vehículo
               </Text>
-              <Badge colorScheme="green" variant="subtle" borderRadius="full" px={2} fontSize="11px">
-                {plateResult.inStockCount || 0} con stock SAP
-              </Badge>
-            </HStack>
-            <HStack spacing={2}>
-              <Switch
-                size="sm"
+              <Text fontSize="xs" color="gray.500" mb={3}>
+                Puedes revisar todos los filtros individuales disponibles en la pestaña de repuestos compatibles.
+              </Text>
+              <Button
+                size="xs"
                 colorScheme="green"
-                isChecked={onlyInStock}
-                onChange={(e) => setOnlyInStock(e.target.checked)}
-              />
-              <Text fontSize="xs" fontWeight="700" color="gray.700">
-                Solo con Stock SAP
-              </Text>
-            </HStack>
-          </Flex>
+                variant="outline"
+                borderRadius="lg"
+                onClick={() => handleSelectHeroFilter("all")}
+              >
+                Ver todo
+              </Button>
+            </Box>
+          )}
 
-          {matchedProducts.length === 0 ? (
+          {/* Lista de repuestos compatibles */}
+          {plateViewFilter !== "kits" && (
+            <>
+              <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
+                <HStack spacing={2}>
+                  <Text fontSize="sm" fontWeight="800" color="gray.800">
+                    Repuestos compatibles ({matchedProducts.length})
+                  </Text>
+                  <Badge colorScheme="green" variant="subtle" borderRadius="full" px={2} fontSize="11px">
+                    {plateResult.inStockCount || 0} con stock SAP
+                  </Badge>
+                </HStack>
+                <HStack spacing={2}>
+                  <Switch
+                    size="sm"
+                    colorScheme="green"
+                    isChecked={onlyInStock}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setOnlyInStock(checked);
+                      setPlateViewFilter(checked ? "in_stock" : "all");
+                    }}
+                  />
+                  <Text fontSize="xs" fontWeight="700" color="gray.700">
+                    Solo con Stock SAP
+                  </Text>
+                </HStack>
+              </Flex>
+
+              {matchedProducts.length === 0 ? (
             <Box bg="white" p={6} borderRadius="xl" border="1px solid" borderColor="gray.200" textAlign="center">
               <Text fontSize="sm" fontWeight="700" color="gray.700">
                 No se encontraron repuestos con el filtro actual.
@@ -958,10 +1036,12 @@ export default function PlateLookupTabPanel({
                 Prueba desactivando "Solo con Stock SAP" o ajusta el modelo con "Corregir modelo".
               </Text>
             </Box>
-          ) : (
-            <SimpleGrid columns={{ base: 1, md: 2, lg: 3 }} spacing={3}>
-              {matchedProducts.map((item) => renderProductCard(item))}
-            </SimpleGrid>
+              ) : (
+                <SimpleGrid columns={{ base: 1, md: 2, lg: 3 }} spacing={3}>
+                  {matchedProducts.map((item) => renderProductCard(item))}
+                </SimpleGrid>
+              )}
+            </>
           )}
         </VStack>
       )}

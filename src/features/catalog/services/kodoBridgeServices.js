@@ -74,14 +74,17 @@ export const getKodoVehicleModels = async (make) => {
   return data;
 };
 
-export const searchKodoByVehicle = async ({ make = "", model = "", year = "", withStock = true }) => {
+export const searchKodoByVehicle = async ({ make = "", model = "", year = "", motor = "", withStock = true }) => {
+  const params = {
+    make: String(make || "").trim(),
+    model: String(model || "").trim(),
+    year: String(year || "").trim(),
+    withStock: withStock ? "1" : "0",
+  };
+  const cleanMotor = String(motor || "").trim();
+  if (cleanMotor) params.motor = cleanMotor;
   const { data } = await axiosInstance.get("/catalogModule/kodo/vehiculos/buscar", {
-    params: {
-      make: String(make || "").trim(),
-      model: String(model || "").trim(),
-      year: String(year || "").trim(),
-      withStock: withStock ? "1" : "0",
-    },
+    params,
   });
   return data;
 };

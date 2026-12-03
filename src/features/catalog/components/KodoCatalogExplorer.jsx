@@ -564,6 +564,9 @@ export default function KodoCatalogExplorer() {
   const [yearDropdownOpen, setYearDropdownOpen] = useState(false);
   const [vehSearchParams, setVehSearchParams] = useState(null);
   const [vehOnlyInStock, setVehOnlyInStock] = useState(false);
+  const [vehViewFilter, setVehViewFilter] = useState("all"); // "all" | "in_stock" | "all_parts" | "kits"
+  const [vehMotor, setVehMotor] = useState("");
+  const [showAllVehKits, setShowAllVehKits] = useState(false);
   const [brandBrowseMode, setBrandBrowseMode] = useState("orbital"); // "orbital" | "all"
   const [allBrandsFilter, setAllBrandsFilter] = useState("");
 
@@ -752,6 +755,10 @@ export default function KodoCatalogExplorer() {
 
   const vehKits = vehRes?.kits || [];
   const vehProductsMap = vehRes?.productosMap || {};
+  const vehAvailableMotors = vehRes?.availableMotors || [];
+  const vehAppliedMotor = vehRes?.appliedMotor || vehMotor;
+  const vehMotorFallbackUsed = Boolean(vehRes?.motorFallbackUsed);
+  const visibleVehKits = vehViewFilter === "kits" || showAllVehKits ? vehKits : vehKits.slice(0, 8);
 
   const activeVehicleVisual = useMemo(() => {
     const serverVis =
@@ -769,15 +776,48 @@ export default function KodoCatalogExplorer() {
     };
   }, [vehMake, vehModel, liveVehicleVisual, vehSearchParams, vehRes?.vehicleVisual, brandLogoMap]);
 
+  const handleSelectHeroFilter = (nextKey) => {
+    const resolved = nextKey === "all" || vehViewFilter === nextKey ? "all" : nextKey;
+    setVehViewFilter(resolved);
+    if (resolved === "in_stock") {
+      setVehOnlyInStock(true);
+    } else if (resolved === "all_parts" || resolved === "all") {
+      setVehOnlyInStock(false);
+    }
+  };
+
+  const handleSelectMotorFilter = (nextMotor) => {
+    const cleanMotor = String(nextMotor || "").trim();
+    const resolved = cleanMotor && cleanMotor === vehMotor ? "" : cleanMotor;
+    setVehMotor(resolved);
+    setShowAllVehKits(false);
+    setVehViewFilter("all");
+    setVehOnlyInStock(false);
+    if (vehMake.trim()) {
+      setVehSearchParams({
+        make: vehMake.trim(),
+        model: vehModel.trim(),
+        year: vehYear.trim(),
+        motor: resolved,
+        withStock: true,
+      });
+    }
+  };
+
   const handleSelectShowcaseBrand = (make) => {
     setVehMake(make);
     setVehModel("");
     setVehYear("");
+    setVehMotor("");
+    setShowAllVehKits(false);
     setMakeDropdownOpen(false);
+    setVehViewFilter("all");
+    setVehOnlyInStock(false);
     setVehSearchParams({
       make,
       model: "",
       year: "",
+      motor: "",
       withStock: true,
     });
     // Enfocar automáticamente el paso 2 (Modelo) para un flujo dinámico en cascada
@@ -790,12 +830,17 @@ export default function KodoCatalogExplorer() {
   const handleSelectModelDynamic = (selectedModel) => {
     const cleanModel = String(selectedModel || "").trim();
     setVehModel(cleanModel);
+    setVehMotor("");
+    setShowAllVehKits(false);
     setModelDropdownOpen(false);
+    setVehViewFilter("all");
+    setVehOnlyInStock(false);
     if (vehMake.trim()) {
       setVehSearchParams({
         make: vehMake.trim(),
         model: cleanModel,
         year: vehYear.trim(),
+        motor: "",
         withStock: true,
       });
     }
@@ -809,12 +854,16 @@ export default function KodoCatalogExplorer() {
   const handleSelectYearDynamic = (selectedYear) => {
     const cleanYear = String(selectedYear || "").replace(/\D/g, "").slice(0, 4);
     setVehYear(cleanYear);
+    setShowAllVehKits(false);
     setYearDropdownOpen(false);
+    setVehViewFilter("all");
+    setVehOnlyInStock(false);
     if (vehMake.trim()) {
       setVehSearchParams({
         make: vehMake.trim(),
         model: vehModel.trim(),
         year: cleanYear,
+        motor: vehMotor.trim(),
         withStock: true,
       });
     }
@@ -824,11 +873,14 @@ export default function KodoCatalogExplorer() {
     setVehMake("");
     setVehModel("");
     setVehYear("");
+    setVehMotor("");
+    setShowAllVehKits(false);
     setMakeDropdownOpen(false);
     setModelDropdownOpen(false);
     setYearDropdownOpen(false);
     setVehSearchParams(null);
     setVehOnlyInStock(false);
+    setVehViewFilter("all");
   };
 
   const codeProducts = useMemo(() => {
@@ -858,10 +910,14 @@ export default function KodoCatalogExplorer() {
   const handleSubmitVehicle = (e) => {
     e?.preventDefault();
     if (!vehMake.trim()) return;
+    setVehViewFilter("all");
+    setVehOnlyInStock(false);
+    setShowAllVehKits(false);
     setVehSearchParams({
       make: vehMake.trim(),
       model: vehModel.trim(),
       year: vehYear.trim(),
+      motor: vehMotor.trim(),
       withStock: true,
     });
   };
@@ -1443,6 +1499,7 @@ export default function KodoCatalogExplorer() {
                         onBlur={() => setTimeout(() => setModelDropdownOpen(false), 160)}
                         onChange={(e) => {
                           setVehModel(e.target.value);
+                          setVehMotor("");
                           setModelDropdownOpen(true);
                         }}
                       />
@@ -1736,11 +1793,14 @@ export default function KodoCatalogExplorer() {
                   make={vehMake}
                   model={vehModel}
                   year={vehYear}
+                  motor={vehAppliedMotor}
                   isLoadingVisual={loadingLiveVisual}
                   hasSearched={Boolean(vehSearchParams) && !loadingVeh}
                   totalProducts={vehRes?.total || 0}
                   inStockCount={vehRes?.inStockCount || 0}
                   kitsCount={vehKits.length}
+                  activeFilter={vehViewFilter}
+                  onSelectFilter={handleSelectHeroFilter}
                 />
               )}
 
@@ -1898,19 +1958,110 @@ export default function KodoCatalogExplorer() {
                     </VStack>
                   ) : (
                     <>
-                      {/* KITS COMPLETOS DEL VEHÍCULO */}
-                      {vehKits.length > 0 && (
-                        <Box bg="white" p={4} borderRadius="xl" border="1px solid" borderColor="green.200">
-                          <HStack spacing={2} mb={3}>
-                            <Box color="green.700">
-                              <Layers size={16} />
-                            </Box>
-                            <Text fontSize="sm" fontWeight="800" color="gray.800">
-                              Kits de mantenimiento encontrados ({vehKits.length})
+                      {/* SELECTOR DINÁMICO DE MOTOR / VERSIÓN */}
+                      {(vehAvailableMotors.length > 0 || vehAppliedMotor) && (
+                        <Box bg="white" p={3} borderRadius="xl" border="1px solid" borderColor="gray.200">
+                          <Flex align="center" gap={2} wrap="wrap">
+                            <Text fontSize="11px" fontWeight="800" color="gray.600" textTransform="uppercase" letterSpacing="wide" mr={1}>
+                              Motor / Versión:
                             </Text>
-                          </HStack>
+                            <Button
+                              size="xs"
+                              h="26px"
+                              px={2.5}
+                              borderRadius="full"
+                              bg={!vehAppliedMotor ? "#126C36" : "gray.50"}
+                              color={!vehAppliedMotor ? "white" : "gray.700"}
+                              border="1px solid"
+                              borderColor={!vehAppliedMotor ? "#126C36" : "gray.200"}
+                              _hover={{ bg: !vehAppliedMotor ? "#0e572b" : "green.50", borderColor: "green.400" }}
+                              fontSize="11px"
+                              fontWeight="800"
+                              onClick={() => handleSelectMotorFilter("")}
+                            >
+                              Todos ({vehAvailableMotors.length || 1})
+                            </Button>
+                            {vehAvailableMotors.map((m) => {
+                              const isActiveMotor =
+                                Boolean(vehAppliedMotor) &&
+                                (vehAppliedMotor.toLowerCase() === m.value.toLowerCase() ||
+                                  vehAppliedMotor.toLowerCase().includes(m.value.toLowerCase()));
+                              return (
+                                <Button
+                                  key={m.value}
+                                  size="xs"
+                                  h="26px"
+                                  px={2.5}
+                                  borderRadius="full"
+                                  bg={isActiveMotor ? "#126C36" : "white"}
+                                  color={isActiveMotor ? "white" : "gray.700"}
+                                  border="1px solid"
+                                  borderColor={isActiveMotor ? "#126C36" : "gray.200"}
+                                  _hover={{ bg: isActiveMotor ? "#0e572b" : "green.50", borderColor: "green.400" }}
+                                  fontSize="11px"
+                                  fontWeight="700"
+                                  onClick={() => handleSelectMotorFilter(m.value)}
+                                >
+                                  {m.label} ({m.count})
+                                </Button>
+                              );
+                            })}
+                            {vehAppliedMotor &&
+                              !vehAvailableMotors.some(
+                                (m) =>
+                                  vehAppliedMotor.toLowerCase() === m.value.toLowerCase() ||
+                                  vehAppliedMotor.toLowerCase().includes(m.value.toLowerCase())
+                              ) && (
+                                <Button
+                                  size="xs"
+                                  h="26px"
+                                  px={2.5}
+                                  borderRadius="full"
+                                  bg="#126C36"
+                                  color="white"
+                                  rightIcon={<X size={11} />}
+                                  fontSize="11px"
+                                  fontWeight="800"
+                                  onClick={() => handleSelectMotorFilter("")}
+                                >
+                                  Motor: {vehAppliedMotor}
+                                </Button>
+                              )}
+                          </Flex>
+                          {vehMotorFallbackUsed && (
+                            <Text fontSize="11px" color="orange.700" fontWeight="600" mt={2}>
+                              No encontramos un kit exacto solo para "{vehAppliedMotor}"; mostrando las aplicaciones compatibles del modelo base para validar cruce.
+                            </Text>
+                          )}
+                        </Box>
+                      )}
+
+                      {/* KITS COMPLETOS DEL VEHÍCULO */}
+                      {vehKits.length > 0 && (vehViewFilter === "all" || vehViewFilter === "kits") && (
+                        <Box bg="white" p={4} borderRadius="xl" border="1px solid" borderColor="green.200">
+                          <Flex justify="space-between" align="center" mb={3} gap={2} wrap="wrap">
+                            <HStack spacing={2}>
+                              <Box color="green.700">
+                                <Layers size={16} />
+                              </Box>
+                              <Text fontSize="sm" fontWeight="800" color="gray.800">
+                                Kits de mantenimiento encontrados ({vehKits.length})
+                              </Text>
+                            </HStack>
+                            {vehViewFilter !== "kits" && vehKits.length > 8 && (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                color="green.700"
+                                fontWeight="800"
+                                onClick={() => setShowAllVehKits((prev) => !prev)}
+                              >
+                                {showAllVehKits ? "Mostrar menos" : `Ver todos (${vehKits.length})`}
+                              </Button>
+                            )}
+                          </Flex>
                           <SimpleGrid columns={{ base: 1, lg: 2 }} spacing={3}>
-                            {vehKits.slice(0, 8).map((kit, idx) => {
+                            {visibleVehKits.map((kit, idx) => {
                               let itemsList = [];
                               if (Array.isArray(kit.items)) {
                                 itemsList = kit.items;
@@ -2031,7 +2182,36 @@ export default function KodoCatalogExplorer() {
                         </Box>
                       )}
 
+                      {vehViewFilter === "kits" && vehKits.length === 0 && (
+                        <Box
+                          p={5}
+                          borderRadius="xl"
+                          bg="gray.50"
+                          border="1px dashed"
+                          borderColor="gray.300"
+                          textAlign="center"
+                        >
+                          <Text fontSize="sm" fontWeight="700" color="gray.700" mb={1}>
+                            No hay kits de mantenimiento armados para este vehículo
+                          </Text>
+                          <Text fontSize="xs" color="gray.500" mb={3}>
+                            Puedes revisar todos los filtros individuales disponibles en la sección de repuestos compatibles.
+                          </Text>
+                          <Button
+                            size="xs"
+                            colorScheme="green"
+                            variant="outline"
+                            borderRadius="lg"
+                            onClick={() => handleSelectHeroFilter("all")}
+                          >
+                            Ver todo
+                          </Button>
+                        </Box>
+                      )}
+
                       {/* BARRA DE RESULTADOS DE PRODUCTOS */}
+                      {vehViewFilter !== "kits" && (
+                        <>
                       <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
                         <HStack spacing={2}>
                           <Text fontSize="sm" fontWeight="800" color="gray.800">
@@ -2046,7 +2226,11 @@ export default function KodoCatalogExplorer() {
                             size="sm"
                             colorScheme="green"
                             isChecked={vehOnlyInStock}
-                            onChange={(e) => setVehOnlyInStock(e.target.checked)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setVehOnlyInStock(checked);
+                              setVehViewFilter(checked ? "in_stock" : "all");
+                            }}
                           />
                           <Text fontSize="xs" fontWeight="700" color="gray.700">
                             Solo con Stock SAP
@@ -2074,6 +2258,8 @@ export default function KodoCatalogExplorer() {
                             />
                           ))}
                         </SimpleGrid>
+                      )}
+                        </>
                       )}
                     </>
                   )}

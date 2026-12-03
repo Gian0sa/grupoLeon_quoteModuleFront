@@ -67,11 +67,14 @@ export default function VehicleHeroCard({
   make = "",
   model = "",
   year = "",
+  motor = "",
   isLoadingVisual = false,
   hasSearched = false,
   totalProducts = 0,
   inStockCount = 0,
   kitsCount = 0,
+  activeFilter = "all",
+  onSelectFilter = null,
 }) {
   const [primaryFailed, setPrimaryFailed] = useState(false);
   const [fallbackFailed, setFallbackFailed] = useState(false);
@@ -245,6 +248,21 @@ export default function VehicleHeroCard({
                       Año {year}
                     </Badge>
                   )}
+                  {motor && (
+                    <Badge
+                      bg="green.50"
+                      color="green.800"
+                      border="1px solid"
+                      borderColor="green.300"
+                      px={2.5}
+                      py={0.5}
+                      borderRadius="full"
+                      fontSize="11px"
+                      fontWeight="800"
+                    >
+                      Motor {motor}
+                    </Badge>
+                  )}
                 </HStack>
                 <Text fontSize="xs" color="gray.500" fontWeight="600">
                   {displayModel
@@ -258,72 +276,116 @@ export default function VehicleHeroCard({
           <Divider borderColor="gray.200" />
 
           {hasSearched ? (
-            <HStack spacing={{ base: 2, sm: 3 }} wrap="wrap">
-              <HStack
-                bg="green.50"
-                border="1px solid"
-                borderColor="green.200"
-                px={3}
-                py={1.5}
-                borderRadius="xl"
-                spacing={2}
-              >
-                <Box color="green.700">
-                  <CheckCircle2 size={15} />
+            <HStack spacing={{ base: 2, sm: 3 }} wrap="wrap" align="center">
+              {[
+                {
+                  key: "in_stock",
+                  count: inStockCount,
+                  label: "Con stock SAP",
+                  icon: <CheckCircle2 size={15} />,
+                  idleBg: "green.50",
+                  idleBorder: "green.200",
+                  idleIconColor: "green.700",
+                  idleNumColor: "green.900",
+                  idleLabelColor: "green.700",
+                  activeBg: "#126C36",
+                  activeBorder: "#0e572b",
+                },
+                {
+                  key: "all_parts",
+                  count: totalProducts,
+                  label: "Repuestos compatibles",
+                  icon: <Package size={15} />,
+                  idleBg: "white",
+                  idleBorder: "gray.200",
+                  idleIconColor: "gray.600",
+                  idleNumColor: "gray.900",
+                  idleLabelColor: "gray.600",
+                  activeBg: "gray.800",
+                  activeBorder: "gray.900",
+                },
+                {
+                  key: "kits",
+                  count: kitsCount,
+                  label: "Kits de mantenimiento",
+                  icon: <Layers size={15} />,
+                  idleBg: "white",
+                  idleBorder: "gray.200",
+                  idleIconColor: "green.700",
+                  idleNumColor: "gray.900",
+                  idleLabelColor: "gray.600",
+                  activeBg: "#126C36",
+                  activeBorder: "#0e572b",
+                },
+              ].map((pill) => {
+                const isClickable = typeof onSelectFilter === "function";
+                const isActive = isClickable && activeFilter === pill.key;
+                return (
+                  <HStack
+                    key={pill.key}
+                    as={isClickable ? "button" : "div"}
+                    type={isClickable ? "button" : undefined}
+                    onClick={isClickable ? () => onSelectFilter(pill.key) : undefined}
+                    aria-pressed={isClickable ? isActive : undefined}
+                    bg={isActive ? pill.activeBg : pill.idleBg}
+                    border="1.5px solid"
+                    borderColor={isActive ? pill.activeBorder : pill.idleBorder}
+                    px={3}
+                    py={1.5}
+                    borderRadius="xl"
+                    spacing={2}
+                    cursor={isClickable ? "pointer" : "default"}
+                    transition="all 0.15s ease"
+                    boxShadow={isActive ? "sm" : "none"}
+                    _hover={
+                      isClickable
+                        ? {
+                            borderColor: isActive ? pill.activeBorder : "green.500",
+                            boxShadow: "sm",
+                            transform: "translateY(-1px)",
+                          }
+                        : undefined
+                    }
+                  >
+                    <Box color={isActive ? "white" : pill.idleIconColor}>
+                      {pill.icon}
+                    </Box>
+                    <VStack align="start" spacing={0}>
+                      <Text
+                        fontSize="sm"
+                        fontWeight="900"
+                        color={isActive ? "white" : pill.idleNumColor}
+                        lineHeight="1"
+                      >
+                        {pill.count}
+                      </Text>
+                      <Text
+                        fontSize="10px"
+                        fontWeight="700"
+                        color={isActive ? "whiteAlpha.900" : pill.idleLabelColor}
+                      >
+                        {pill.label}
+                      </Text>
+                    </VStack>
+                  </HStack>
+                );
+              })}
+              {typeof onSelectFilter === "function" && activeFilter !== "all" && (
+                <Box
+                  as="button"
+                  type="button"
+                  onClick={() => onSelectFilter("all")}
+                  fontSize="11px"
+                  fontWeight="800"
+                  color="green.700"
+                  px={2}
+                  py={1}
+                  borderRadius="lg"
+                  _hover={{ bg: "green.50", textDecoration: "underline" }}
+                >
+                  Ver todo
                 </Box>
-                <VStack align="start" spacing={0}>
-                  <Text fontSize="sm" fontWeight="900" color="green.900" lineHeight="1">
-                    {inStockCount}
-                  </Text>
-                  <Text fontSize="10px" fontWeight="700" color="green.700">
-                    Con stock SAP
-                  </Text>
-                </VStack>
-              </HStack>
-
-              <HStack
-                bg="white"
-                border="1px solid"
-                borderColor="gray.200"
-                px={3}
-                py={1.5}
-                borderRadius="xl"
-                spacing={2}
-              >
-                <Box color="gray.600">
-                  <Package size={15} />
-                </Box>
-                <VStack align="start" spacing={0}>
-                  <Text fontSize="sm" fontWeight="900" color="gray.900" lineHeight="1">
-                    {totalProducts}
-                  </Text>
-                  <Text fontSize="10px" fontWeight="700" color="gray.600">
-                    Repuestos compatibles
-                  </Text>
-                </VStack>
-              </HStack>
-
-              <HStack
-                bg="white"
-                border="1px solid"
-                borderColor="gray.200"
-                px={3}
-                py={1.5}
-                borderRadius="xl"
-                spacing={2}
-              >
-                <Box color="green.700">
-                  <Layers size={15} />
-                </Box>
-                <VStack align="start" spacing={0}>
-                  <Text fontSize="sm" fontWeight="900" color="gray.900" lineHeight="1">
-                    {kitsCount}
-                  </Text>
-                  <Text fontSize="10px" fontWeight="700" color="gray.600">
-                    Kits de mantenimiento
-                  </Text>
-                </VStack>
-              </HStack>
+              )}
             </HStack>
           ) : (
             <HStack spacing={2} color="gray.600">
