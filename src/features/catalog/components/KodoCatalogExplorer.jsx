@@ -414,6 +414,18 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode }) {
                   {item.matchReason}
                 </Badge>
               )}
+              {item.dimensionWarning && (
+                <Badge
+                  bg="orange.50"
+                  color="orange.800"
+                  border="1px solid"
+                  borderColor="orange.200"
+                  fontSize="9.5px"
+                  fontWeight="700"
+                >
+                  {item.dimensionWarning}
+                </Badge>
+              )}
             </HStack>
 
             {item.medidas && (
@@ -2224,6 +2236,7 @@ export default function KodoCatalogExplorer() {
           sigla={detailTarget.sapMatch?.sigla || detailTarget.codigo || ""}
           marca={detailTarget.sapMatch?.marca || detailTarget.marca || ""}
           itemName={detailTarget.sapMatch?.itemName || detailTarget.descripcion || ""}
+          catalogoId={detailTarget.catalogo_id || ""}
           stockDisponible={
             detailTarget.sapMatch ? Number(detailTarget.sapMatch.stockDisponible || 0) : null
           }

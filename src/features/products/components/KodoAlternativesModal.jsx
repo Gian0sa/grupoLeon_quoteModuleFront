@@ -54,6 +54,7 @@ export function KodoAlternativesModal({
   sigla = "",
   marca = "",
   itemName = "",
+  catalogoId = "",
   stockDisponible = 0,
   precioConIgv = null,
   onSelectReplacement = null,
@@ -79,7 +80,7 @@ export function KodoAlternativesModal({
   };
 
   const { data, isLoading, isError, refetch } = useKodoAlternatives(
-    { code, sigla, marca, itemName },
+    { code, sigla, marca, itemName, catalogoId },
     isOpen
   );
 
@@ -462,6 +463,18 @@ export function KodoAlternativesModal({
                                 {alt.matchReason && (
                                   <Badge bg="blue.50" color="blue.700" fontSize="10px" fontWeight="700">
                                     {alt.matchReason}
+                                  </Badge>
+                                )}
+                                {alt.dimensionWarning && (
+                                  <Badge
+                                    bg="orange.50"
+                                    color="orange.800"
+                                    border="1px solid"
+                                    borderColor="orange.200"
+                                    fontSize="10px"
+                                    fontWeight="700"
+                                  >
+                                    {alt.dimensionWarning}
                                   </Badge>
                                 )}
                               </HStack>

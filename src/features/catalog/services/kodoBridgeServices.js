@@ -27,9 +27,17 @@ export const searchKodoByCode = async ({ q, onlyActive = false, withStock = true
   return data;
 };
 
-export const getKodoAlternatives = async ({ code = "", sigla = "", marca = "", itemName = "" }) => {
+export const getKodoAlternatives = async ({
+  code = "",
+  sigla = "",
+  marca = "",
+  itemName = "",
+  catalogoId = "",
+}) => {
+  const params = { code, sigla, marca, itemName };
+  if (catalogoId) params.catalogoId = catalogoId;
   const { data } = await axiosInstance.get("/catalogModule/kodo/alternatives", {
-    params: { code, sigla, marca, itemName },
+    params,
   });
   return data;
 };

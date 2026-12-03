@@ -65,11 +65,14 @@ export const useProductById = () => {
 };
 
 // ===== PUENTE KODO EQUIVALENCIAS + STOCK SAP =====
-export const useKodoAlternatives = ({ code = "", sigla = "", marca = "", itemName = "" } = {}, enabled = false) => {
-  const hasTarget = Boolean(String(sigla || code || "").trim());
+export const useKodoAlternatives = (
+  { code = "", sigla = "", marca = "", itemName = "", catalogoId = "" } = {},
+  enabled = false
+) => {
+  const hasTarget = Boolean(String(sigla || code || catalogoId || "").trim());
   return useQuery({
-    queryKey: ["kodoAlternatives", code, sigla, marca],
-    queryFn: () => getKodoAlternatives({ code, sigla, marca, itemName }),
+    queryKey: ["kodoAlternatives", code, sigla, marca, catalogoId],
+    queryFn: () => getKodoAlternatives({ code, sigla, marca, itemName, catalogoId }),
     enabled: Boolean(enabled && hasTarget),
     staleTime: 1000 * 60 * 3,
     retry: 1,
