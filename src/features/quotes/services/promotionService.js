@@ -19,6 +19,16 @@ export function getCachedPromotions() {
   return undefined;
 }
 
+export function clearCachedPromotions() {
+  try {
+    if (typeof window !== "undefined") {
+      localStorage.removeItem(PROMOTIONS_CACHE_KEY);
+    }
+  } catch (e) {
+    console.warn("Error limpiando caché de promociones:", e);
+  }
+}
+
 /**
  * Guarda en localStorage las promociones obtenidas del backend.
  */

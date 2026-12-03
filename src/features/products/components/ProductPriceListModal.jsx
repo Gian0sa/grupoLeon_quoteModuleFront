@@ -22,7 +22,7 @@ import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
 import { KodoAlternativesModal } from "./KodoAlternativesModal";
 
 export function ProductPriceListModal({ product, isOpen, onClose }) {
-  const { promotionsMap = {} } = useGetPromotions();
+  const { promotionsMap = {}, promotionsSapDb = null } = useGetPromotions();
   const {
     isOpen: isAltOpen,
     onOpen: onAltOpen,
@@ -48,9 +48,17 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
   } = product;
 
   const siglaKey = String(SIGLA || "").trim().toUpperCase();
-  const promo = promotionsMap[ITEM_CODE] || 
-    (siglaKey ? promotionsMap[siglaKey] : null) || 
-    promotionsMap[product.productCode] || 
+  const isSamePromoDb =
+    !promotionsSapDb ||
+    !product?.SAP_COMPANYDB ||
+    promotionsSapDb === product.SAP_COMPANYDB;
+  const promoFromMap = isSamePromoDb
+    ? promotionsMap[ITEM_CODE] ||
+      (siglaKey ? promotionsMap[siglaKey] : null) ||
+      promotionsMap[product.productCode]
+    : null;
+  const promo =
+    promoFromMap ||
     (product.U_US_PROMO ? {
       promoPriceConIGV: Number(product.U_US_PROMO),
       U_US_PROMO: Number(product.U_US_PROMO),

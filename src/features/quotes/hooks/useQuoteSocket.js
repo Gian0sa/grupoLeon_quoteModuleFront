@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { socket } from "../../../shared/lib/socket";
+import { clearCachedPromotions } from "../services/promotionService";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { useQuoteStore } from "../stores/quoteStore";
 import { checkIsAdmin, canEmitTaxOnlyToSap, isDraftOwnedByUser, isDraftMasterAdmin } from "../../../shared/utils/permissions";
@@ -605,7 +606,9 @@ export function useQuoteSocket() {
 
     const handlePromotionsUpdated = (data) => {
       console.log("⚡ [WS] Evento promotions:updated recibido:", data);
+      clearCachedPromotions();
       queryClient.invalidateQueries({ queryKey: ["productPromotions"] });
+      queryClient.invalidateQueries({ queryKey: ["productsPriceList"] });
 
       if (!data) return;
 
