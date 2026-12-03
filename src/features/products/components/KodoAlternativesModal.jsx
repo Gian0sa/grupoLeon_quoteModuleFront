@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Modal,
   ModalOverlay,
@@ -141,10 +141,37 @@ export function KodoAlternativesModal({
   const effectiveItemCode = sourceSap?.itemCode || (code && code !== sigla ? code : null);
   const isOutOfStock = effectiveStock !== null && effectiveStock <= 0;
 
+  // Bloquear scroll del fondo sin react-remove-scroll para que la rueda del mouse funcione libremente dentro del modal
+  useEffect(() => {
+    if (!isOpen || typeof document === "undefined") return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="3xl" scrollBehavior="inside" isCentered>
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      size={{ base: "full", md: "3xl" }}
+      scrollBehavior="inside"
+      blockScrollOnMount={false}
+      isCentered
+    >
       <ModalOverlay bg="blackAlpha.600" backdropFilter="blur(3px)" />
-      <ModalContent borderRadius="2xl" overflow="hidden" mx={{ base: 2, md: 4 }} bg="gray.50">
+      <ModalContent
+        borderRadius={{ base: "none", md: "2xl" }}
+        overflow="hidden"
+        mx={{ base: 0, md: 4 }}
+        my={{ base: 0, md: 6 }}
+        maxH={{ base: "100dvh", md: "90vh" }}
+        h={{ base: "100dvh", md: "auto" }}
+        display="flex"
+        flexDirection="column"
+        bg="gray.50"
+      >
         {/* Header Institucional */}
         <ModalHeader
           bg="#0e572b"
@@ -154,6 +181,7 @@ export function KodoAlternativesModal({
           pr={12}
           borderBottom="1px solid"
           borderColor="green.800"
+          flexShrink={0}
         >
           <Flex align="center" justify="space-between" gap={3} wrap="wrap">
             <HStack spacing={2.5} minW={0}>
@@ -196,7 +224,21 @@ export function KodoAlternativesModal({
         </ModalHeader>
         <ModalCloseButton color="white" top={3.5} right={3.5} />
 
-        <ModalBody p={{ base: 3.5, md: 5 }}>
+        <ModalBody
+          p={{ base: 3.5, md: 5 }}
+          overflowY="auto"
+          flex="1"
+          minH={0}
+          maxH={{ base: "calc(100dvh - 72px)", md: "calc(90vh - 76px)" }}
+          overscrollBehavior="contain"
+          sx={{
+            WebkitOverflowScrolling: "touch",
+            "&::-webkit-scrollbar": { width: "7px" },
+            "&::-webkit-scrollbar-track": { background: "#f1f5f9" },
+            "&::-webkit-scrollbar-thumb": { background: "#94a3b8", borderRadius: "4px" },
+            "&::-webkit-scrollbar-thumb:hover": { background: "#64748b" },
+          }}
+        >
           {isLoading ? (
             <VStack py={12} spacing={3}>
               <Spinner size="lg" color="green.600" thickness="3px" />
@@ -465,6 +507,11 @@ export function KodoAlternativesModal({
                                     {alt.matchReason}
                                   </Badge>
                                 )}
+                                {sm?.isPromo && (
+                                  <Badge bg="red.50" color="red.700" border="1px solid" borderColor="red.200" fontSize="10px" fontWeight="800">
+                                    OFERTA SAP{Number(sm?.promoDiscountPct || 0) > 0 ? ` -${Number(sm.promoDiscountPct).toFixed(0)}%` : ""}
+                                  </Badge>
+                                )}
                                 {alt.dimensionWarning && (
                                   <Badge
                                     bg="orange.50"
@@ -566,6 +613,36 @@ export function KodoAlternativesModal({
                       );
                     })}
                   </VStack>
+                )}
+
+                {outOfStockAlternatives.length > 0 && (
+                  <Box mt={3} pt={2.5} borderTop="1px dashed" borderColor="gray.200">
+                    <Text fontSize="11px" fontWeight="700" color="gray.600" mb={1.5}>
+                      También en Kodo sin stock / no registrados en SAP ({outOfStockAlternatives.length}):
+                    </Text>
+                    <HStack spacing={1.5} wrap="wrap">
+                      {outOfStockAlternatives.slice(0, 8).map((alt) => (
+                        <Badge
+                          key={alt.catalogo_id || `${alt.marca}-${alt.codigo}`}
+                          bg="gray.100"
+                          color="gray.700"
+                          border="1px solid"
+                          borderColor="gray.200"
+                          borderRadius="md"
+                          px={2}
+                          py={0.5}
+                          fontSize="10px"
+                          fontWeight="700"
+                          cursor="pointer"
+                          _hover={{ bg: "gray.200" }}
+                          onClick={() => handleCopy(alt.codigo)}
+                          title="Clic para copiar código referencial"
+                        >
+                          {alt.codigo} · {alt.marca} ({alt.sapMatch ? "SAP: 0 UND" : "No en SAP"})
+                        </Badge>
+                      ))}
+                    </HStack>
+                  </Box>
                 )}
               </Box>
 

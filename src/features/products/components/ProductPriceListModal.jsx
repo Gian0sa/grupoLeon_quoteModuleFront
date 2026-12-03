@@ -116,13 +116,14 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
   };
 
   return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      size={{ base: "md", sm: "lg", md: "2xl", lg: "3xl" }}
-      isCentered
-      scrollBehavior="inside"
-    >
+    <>
+      <Modal
+        isOpen={isOpen && !isAltOpen}
+        onClose={onClose}
+        size={{ base: "md", sm: "lg", md: "2xl", lg: "3xl" }}
+        isCentered
+        scrollBehavior="inside"
+      >
       <ModalOverlay bg="blackAlpha.600" backdropFilter="blur(3px)" />
       <ModalContent
         w={{ base: "calc(100vw - 16px)", sm: "90vw", md: "700px" }}
@@ -495,20 +496,21 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
           </VStack>
         </ModalBody>
       </ModalContent>
-
-      {isAltOpen && (
-        <KodoAlternativesModal
-          isOpen={isAltOpen}
-          onClose={onAltClose}
-          code={ITEM_CODE}
-          sigla={SIGLA}
-          marca={MARCA}
-          itemName={ITEM_NAME}
-          stockDisponible={STOCK_DISPONIBLE}
-          precioConIgv={hasPromo ? promoPriceConIgv : regularPriceConIgv}
-        />
-      )}
     </Modal>
+
+    {isAltOpen && (
+      <KodoAlternativesModal
+        isOpen={isAltOpen}
+        onClose={onAltClose}
+        code={ITEM_CODE}
+        sigla={SIGLA}
+        marca={MARCA}
+        itemName={ITEM_NAME}
+        stockDisponible={STOCK_DISPONIBLE}
+        precioConIgv={hasPromo ? promoPriceConIgv : regularPriceConIgv}
+      />
+    )}
+    </>
   );
 }
 
