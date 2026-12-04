@@ -14,14 +14,11 @@ import { KodoAlternativesModal } from "./KodoAlternativesModal";
 import { FiPackage, FiChevronRight } from "react-icons/fi";
 import { ArrowLeftRight } from "lucide-react";
 import { motion } from "framer-motion";
-import { useQueryClient } from "@tanstack/react-query";
 import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
-import { prefetchKodoAlternatives } from "../../catalog/hooks/queries/catalogQueries";
 
 const MotionBox = motion(Box);
 
 export function ProductPriceListCard({ product, tipoPrecio }) {
-  const queryClient = useQueryClient();
   const { isOpen, onOpen, onClose } = useDisclosure();
   const {
     isOpen: isAltOpen,
@@ -120,13 +117,6 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
 
   const selectedPrice = getPriceByType();
   const isAvailable = Number(STOCK_DISPONIBLE || 0) > 0;
-  const handlePrefetchAlt = () =>
-    prefetchKodoAlternatives(queryClient, {
-      code: ITEM_CODE,
-      sigla: SIGLA,
-      marca: MARCA,
-      itemName: ITEM_NAME,
-    });
 
   return (
     <>
@@ -196,8 +186,6 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
                 borderRadius="full"
                 fontSize="10.5px"
                 fontWeight="800"
-                onMouseEnter={handlePrefetchAlt}
-                onFocus={handlePrefetchAlt}
                 onClick={(e) => {
                   e.stopPropagation();
                   onAltOpen();
