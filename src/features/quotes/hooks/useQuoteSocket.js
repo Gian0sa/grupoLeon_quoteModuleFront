@@ -1,11 +1,13 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { socket } from "../../../shared/lib/socket";
+import { clearCachedPromotions } from "../services/promotionService";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { useQuoteStore } from "../stores/quoteStore";
 import { checkIsAdmin, canEmitTaxOnlyToSap, isDraftOwnedByUser, isDraftMasterAdmin } from "../../../shared/utils/permissions";
 import { useToast } from "@chakra-ui/react";
-import { showLocalNativeNotification, subscribeToPush } from "../../../shared/services/pushNotificationService";
+import { showLocalNativeNotification, subscribeToPush, playNotificationChime } from "../../../shared/services/pushNotificationService";
+import { isAnnouncementForCurrentUser } from "../../dashboard/utils/announcementUtils";
 
 export function useQuoteSocket() {
   const queryClient = useQueryClient();
@@ -604,7 +606,9 @@ export function useQuoteSocket() {
 
     const handlePromotionsUpdated = (data) => {
       console.log("⚡ [WS] Evento promotions:updated recibido:", data);
+      clearCachedPromotions();
       queryClient.invalidateQueries({ queryKey: ["productPromotions"] });
+      queryClient.invalidateQueries({ queryKey: ["productsPriceList"] });
 
       if (!data) return;
 
@@ -645,6 +649,65 @@ export function useQuoteSocket() {
       queryClient.invalidateQueries({ queryKey: ["headerTheme"] });
     };
 
+    const handleSystemAnnouncement = (data) => {
+      console.log("📢 [WS EVENT] system:announcement recibido:", data);
+      if (!data) return;
+
+      queryClient.invalidateQueries({ queryKey: ["systemAnnouncements"] });
+      queryClient.invalidateQueries({ queryKey: ["announcementMeta"] });
+      window.dispatchEvent(new Event("localAnnouncementsUpdated"));
+
+      const state = useAuthStore.getState();
+      const activeUser = (state?.username || localStorage.getItem("username") || "").trim();
+      const activeRole = (state?.role || localStorage.getItem("role") || "").trim();
+      const roleUpper = activeRole.toUpperCase();
+      const isAdminSession =
+        roleUpper === "ADMIN" ||
+        roleUpper === "ADMINISTRADOR" ||
+        roleUpper.startsWith("ADMIN") ||
+        roleUpper.includes("GERENC") ||
+        roleUpper.includes("SISTEM") ||
+        roleUpper === "MASTER";
+
+      const isForMe = isAnnouncementForCurrentUser({
+        targetAudience: data.targetAudience || "ALL",
+        targetUsername: data.targetUsername || null,
+        role: activeRole,
+        username: activeUser,
+        isAdmin: isAdminSession,
+      });
+
+      if (!isForMe) return;
+
+      const toastId = `ws-announcement-${data.announcementId || data.tag || data.title}`;
+      if (displayedToastIdsRef.current.has(toastId) || toast.isActive(toastId)) {
+        return;
+      }
+      displayedToastIdsRef.current.add(toastId);
+      setTimeout(() => {
+        displayedToastIdsRef.current.delete(toastId);
+      }, 10000);
+
+      playNotificationChime();
+      showLocalNativeNotification({
+        title: data.pushTitle || data.title || "Nuevo Comunicado",
+        body: data.message || "",
+        url: "/dashboard",
+        tag: data.tag || `announcement-${data.announcementId || Date.now()}`,
+      });
+
+      const cleanType = String(data.type || "info").toLowerCase();
+      toast({
+        id: toastId,
+        title: data.pushTitle || data.title || "Nuevo Comunicado",
+        description: data.message || "",
+        status: cleanType === "alert" ? "error" : cleanType === "warn" ? "warning" : "info",
+        duration: 9000,
+        isClosable: true,
+        position: "top-right",
+      });
+    };
+
     socket.on("quote:created", handleQuoteCreated);
     socket.on("quote:updated", handleQuoteUpdated);
     socket.on("quote:deleted", handleQuoteDeleted);
@@ -656,6 +719,7 @@ export function useQuoteSocket() {
     socket.on("promotions:updated", handlePromotionsUpdated);
     socket.on("promotions:changed", handlePromotionsUpdated);
     socket.on("ui:header_theme_updated", handleHeaderThemeUpdated);
+    socket.on("system:announcement", handleSystemAnnouncement);
 
     return () => {
       window.removeEventListener("click", handleNativePermission);
@@ -672,6 +736,7 @@ export function useQuoteSocket() {
       socket.off("promotions:updated", handlePromotionsUpdated);
       socket.off("promotions:changed", handlePromotionsUpdated);
       socket.off("ui:header_theme_updated", handleHeaderThemeUpdated);
+      socket.off("system:announcement", handleSystemAnnouncement);
     };
   }, [queryClient, toast]);
 }

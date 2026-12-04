@@ -50,7 +50,7 @@ export const useProductsPriceList = ({
       }),
     enabled,
     refetchOnWindowFocus: false,
-    staleTime: 60 * 1000,
+    staleTime: 10 * 1000,
     gcTime: 5 * 60 * 1000,
   });
 };

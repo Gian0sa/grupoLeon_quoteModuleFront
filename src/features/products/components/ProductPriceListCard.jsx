@@ -4,20 +4,31 @@ import {
   HStack,
   VStack,
   Badge,
+  Button,
   useDisclosure,
   Icon,
   Flex
 } from "@chakra-ui/react";
 import { ProductPriceListModal } from "./ProductPriceListModal";
+import { KodoAlternativesModal } from "./KodoAlternativesModal";
 import { FiPackage, FiChevronRight } from "react-icons/fi";
+import { ArrowLeftRight } from "lucide-react";
 import { motion } from "framer-motion";
+import { useQueryClient } from "@tanstack/react-query";
 import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
+import { prefetchKodoAlternatives } from "../../catalog/hooks/queries/catalogQueries";
 
 const MotionBox = motion(Box);
 
 export function ProductPriceListCard({ product, tipoPrecio }) {
+  const queryClient = useQueryClient();
   const { isOpen, onOpen, onClose } = useDisclosure();
-  const { promotionsMap = {} } = useGetPromotions();
+  const {
+    isOpen: isAltOpen,
+    onOpen: onAltOpen,
+    onClose: onAltClose,
+  } = useDisclosure();
+  const { promotionsMap = {}, promotionsSapDb = null } = useGetPromotions();
 
   const {
     SIGLA,
@@ -36,9 +47,17 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
   } = product;
 
   const siglaKey = String(SIGLA || "").trim().toUpperCase();
-  const promo = promotionsMap[ITEM_CODE] || 
-    (siglaKey ? promotionsMap[siglaKey] : null) || 
-    promotionsMap[product.productCode] || 
+  const isSamePromoDb =
+    !promotionsSapDb ||
+    !product?.SAP_COMPANYDB ||
+    promotionsSapDb === product.SAP_COMPANYDB;
+  const promoFromMap = isSamePromoDb
+    ? promotionsMap[ITEM_CODE] ||
+      (siglaKey ? promotionsMap[siglaKey] : null) ||
+      promotionsMap[product.productCode]
+    : null;
+  const promo =
+    promoFromMap ||
     (product.U_US_PROMO ? {
       promoPriceConIGV: Number(product.U_US_PROMO),
       U_US_PROMO: Number(product.U_US_PROMO),
@@ -101,6 +120,13 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
 
   const selectedPrice = getPriceByType();
   const isAvailable = Number(STOCK_DISPONIBLE || 0) > 0;
+  const handlePrefetchAlt = () =>
+    prefetchKodoAlternatives(queryClient, {
+      code: ITEM_CODE,
+      sigla: SIGLA,
+      marca: MARCA,
+      itemName: ITEM_NAME,
+    });
 
   return (
     <>
@@ -154,6 +180,31 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
                   🔥 PROMO
                 </Badge>
               )}
+              <Button
+                size="xs"
+                h="24px"
+                px={2.5}
+                leftIcon={<ArrowLeftRight size={12} />}
+                bg={!isAvailable ? "#126C36" : "green.50"}
+                color={!isAvailable ? "white" : "green.800"}
+                border="1px solid"
+                borderColor={!isAvailable ? "#126C36" : "green.300"}
+                _hover={{
+                  bg: !isAvailable ? "#0e572b" : "green.100",
+                  borderColor: "green.600",
+                }}
+                borderRadius="full"
+                fontSize="10.5px"
+                fontWeight="800"
+                onMouseEnter={handlePrefetchAlt}
+                onFocus={handlePrefetchAlt}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAltOpen();
+                }}
+              >
+                {!isAvailable ? "Sin stock · Ver reemplazos y vehículos" : "Equivalentes y vehículos"}
+              </Button>
             </HStack>
           </VStack>
 
@@ -205,6 +256,18 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
       </MotionBox>
 
       {isOpen && <ProductPriceListModal product={product} isOpen={isOpen} onClose={onClose} />}
+      {isAltOpen && (
+        <KodoAlternativesModal
+          isOpen={isAltOpen}
+          onClose={onAltClose}
+          code={ITEM_CODE}
+          sigla={SIGLA}
+          marca={MARCA}
+          itemName={ITEM_NAME}
+          stockDisponible={STOCK_DISPONIBLE}
+          precioConIgv={selectedPrice}
+        />
+      )}
     </>
   );
 }

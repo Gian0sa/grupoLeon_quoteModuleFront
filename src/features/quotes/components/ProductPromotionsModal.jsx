@@ -40,10 +40,12 @@ import {
 } from "lucide-react";
 import { useGetPromotions } from "../hooks/queries/quotesQueries";
 import { fetchActivePromotions } from "../services/promotionService";
+import { useQueryClient } from "@tanstack/react-query";
 import { formatThousands } from "../../../shared/utils/quoteCalculator";
 
 export function ProductPromotionsModal({ isOpen, onClose }) {
   const toast = useToast();
+  const queryClient = useQueryClient();
   const { promotions = [], isLoading, isFetching, refetch } = useGetPromotions();
   const [searchTerm, setSearchTerm] = useState("");
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -106,8 +108,13 @@ export function ProductPromotionsModal({ isOpen, onClose }) {
   const handleRefreshFromSap = async () => {
     try {
       setIsRefreshing(true);
-      await fetchActivePromotions(true);
-      await refetch();
+      const fresh = await fetchActivePromotions(true);
+      if (fresh) {
+        queryClient.setQueryData(["productPromotions"], fresh);
+      } else {
+        await refetch();
+      }
+      queryClient.invalidateQueries({ queryKey: ["productsPriceList"] });
       toast({
         title: "Sincronizado con SAP",
         description: "Se han actualizado las ofertas y promociones oficiales.",

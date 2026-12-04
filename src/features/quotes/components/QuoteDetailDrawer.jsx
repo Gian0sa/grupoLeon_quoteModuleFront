@@ -3818,6 +3818,10 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 let addDisc = Number(Number(item.lineDiscount ?? 0).toFixed(2));
                 const maxAllowedCeiling = Math.max(80.0, sapDisc);
                 let totalDisc = Number(item.discountPercent ?? Math.min(maxAllowedCeiling, Math.max(0, sapDisc + promoDisc + addDisc)));
+                if (!isSapDirect && !isSpecial && item.customPriceConIGV && Number(item.customPriceConIGV) > 0 && Number(item.price || 0) > 0) {
+                  const netFromCustom = Number(item.customPriceConIGV) / 1.18;
+                  totalDisc = Math.min(100, Math.max(0, Number((((Number(item.price) - netFromCustom) / Number(item.price)) * 100).toFixed(2))));
+                }
                 if (addDisc === 0 && totalDisc < sapDisc && sapDisc > 0) {
                   totalDisc = sapDisc;
                 }
@@ -3841,13 +3845,27 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 const reqAppr = isTaxOnly || ((isSpecial || sapDisc >= totalDisc)
                   ? (addDisc > 0 || isVolume)
                   : (totalDisc > 50.009 || isVolume));
-                const isHigherMargin = !isTaxOnly && addDisc < 0;
+                const isSoldAboveRegular = !isTaxOnly && !isSpecial && sapDisc > 0 && totalDisc < sapDisc - 0.01;
+                const isHigherMargin = !isTaxOnly && (addDisc < 0 || isSoldAboveRegular);
+                const displayPromoDisc = isSoldAboveRegular ? 0 : promoDisc;
+                const displayAddDisc = isSoldAboveRegular
+                  ? Number((totalDisc - sapDisc).toFixed(2))
+                  : addDisc;
+                const regularPriceConIGV = Number((Number(item.price || 0) * (1 - sapDisc / 100) * 1.18).toFixed(2));
 
                 const calculatedNetUnitPrice = Number((item.price * (1 - totalDisc / 100)).toFixed(2));
                 const discountedUnitPrice = (item.discountedUnitPrice && Math.abs(Number(item.discountedUnitPrice) - calculatedNetUnitPrice) <= 0.05)
                   ? Number(item.discountedUnitPrice)
                   : calculatedNetUnitPrice;
                 const rawLineTotal = isTaxOnly ? 0 : (qty * discountedUnitPrice);
+                const listPriceConIGV = Number((Number(item.price || 0) * 1.18).toFixed(2));
+                const fallbackUnitConIGV = Number((Number(discountedUnitPrice.toFixed(2)) + Number((Number(discountedUnitPrice.toFixed(2)) * 0.18).toFixed(2))).toFixed(2));
+                const unitPriceConIGV = (item.unitPriceConIGV && Number(item.unitPriceConIGV) > 0)
+                  ? Number(Number(item.unitPriceConIGV).toFixed(2))
+                  : fallbackUnitConIGV;
+                const referentialNetLine = (item.referentialNetTotal !== undefined && Number(item.referentialNetTotal) >= 0)
+                  ? Number(Number(item.referentialNetTotal).toFixed(2))
+                  : Number((qty * discountedUnitPrice).toFixed(2));
                 const descText = item.description || item.ItemDescription || item.name || "Artículo";
 
                 return {
@@ -3857,22 +3875,71 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                   isTaxOnly,
                   sapDisc,
                   promoDisc,
+                  displayPromoDisc,
                   addDisc,
+                  displayAddDisc,
                   totalDisc,
                   isVolume,
                   reqAppr,
                   isHigherMargin,
+                  isSoldAboveRegular,
+                  regularPriceConIGV,
                   discountedUnitPrice,
+                  listPriceConIGV,
+                  unitPriceConIGV,
+                  referentialNetLine,
                   rawLineTotal,
                   descText,
                 };
               });
 
               const reconciledTotals = reconcileLineTotalsWithSap(preparedInStock, subtotalUSD);
-              const computedInStockProducts = preparedInStock.map((entry, idx) => ({
-                ...entry,
-                lineTotalNum: entry.isTaxOnly ? 0 : (reconciledTotals[idx] ?? Number(entry.rawLineTotal.toFixed(2))),
-              }));
+              const preparedConIGV = preparedInStock.map((entry, idx) => {
+                const lineTotalNum = entry.isTaxOnly ? 0 : (reconciledTotals[idx] ?? Number(entry.rawLineTotal.toFixed(2)));
+                const rawLineConIGV = entry.isTaxOnly
+                  ? Number((entry.item.taxTotal ?? (entry.referentialNetLine * 0.18)).toFixed(2))
+                  : ((entry.item.lineTotalConIGV !== undefined && Number(entry.item.lineTotalConIGV) > 0 && Math.abs(Number(entry.item.lineTotalConIGV) - lineTotalNum * 1.18) <= 0.15)
+                      ? Number(entry.item.lineTotalConIGV)
+                      : (lineTotalNum * 1.18));
+                return { entry, lineTotalNum, rawLineConIGV };
+              });
+              const taxOnlyConIGVSum = preparedConIGV.reduce(
+                (acc, row) => acc + (row.entry.isTaxOnly ? row.rawLineConIGV : 0),
+                0
+              );
+              const targetTaxableConIGV = Math.max(0, Number((grandTotalUSD - taxOnlyConIGVSum).toFixed(2)));
+              const taxableConIGVEntries = [];
+              const taxableConIGVIndexMap = [];
+              preparedConIGV.forEach((row, idx) => {
+                if (!row.entry.isTaxOnly) {
+                  taxableConIGVEntries.push({ rawLineTotal: row.rawLineConIGV });
+                  taxableConIGVIndexMap.push(idx);
+                }
+              });
+              const reconciledTaxableConIGV = reconcileLineTotalsWithSap(taxableConIGVEntries, targetTaxableConIGV);
+              const reconciledConIGVByIdx = {};
+              taxableConIGVIndexMap.forEach((origIdx, k) => {
+                reconciledConIGVByIdx[origIdx] = reconciledTaxableConIGV[k];
+              });
+
+              const computedInStockProducts = preparedConIGV.map(({ entry, lineTotalNum, rawLineConIGV }, idx) => {
+                const lineTotalConIGV = entry.isTaxOnly
+                  ? Number(rawLineConIGV.toFixed(2))
+                  : (reconciledConIGVByIdx[idx] ?? Number(rawLineConIGV.toFixed(2)));
+                const lineSavingsConIGV = entry.isTaxOnly
+                  ? 0
+                  : Math.max(0, Number(((entry.qty * entry.listPriceConIGV) - lineTotalConIGV).toFixed(2)));
+                const lineMarginGainConIGV = (entry.isTaxOnly || !entry.isSoldAboveRegular)
+                  ? 0
+                  : Math.max(0, Number((lineTotalConIGV - (entry.qty * entry.regularPriceConIGV)).toFixed(2)));
+                return {
+                  ...entry,
+                  lineTotalNum,
+                  lineTotalConIGV,
+                  lineSavingsConIGV,
+                  lineMarginGainConIGV,
+                };
+              });
 
               const hasAnyTaxOnly = displayProducts.some((it) => isItemTaxOnly(it));
               const isTaxOnlyDrawerMode = Boolean(canToggleTaxOnly && (showTaxOnlyControls || hasAnyTaxOnly));
@@ -3939,18 +4006,35 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                           {computedInStockProducts.map((entry, idx) => {
                             const {
                               item,
+                              qty,
                               isSpecial,
+                              isTaxOnly,
                               sapDisc,
                               promoDisc,
+                              displayPromoDisc,
                               addDisc,
+                              displayAddDisc,
                               totalDisc,
                               isVolume,
                               reqAppr,
                               isHigherMargin,
+                              isSoldAboveRegular,
                               discountedUnitPrice,
+                              listPriceConIGV,
+                              unitPriceConIGV,
+                              referentialNetLine,
                               lineTotalNum,
+                              lineTotalConIGV,
+                              lineSavingsConIGV,
+                              lineMarginGainConIGV,
                               descText,
                             } = entry;
+
+                            const hasEffectivePromoBadge = Boolean(
+                              !isSpecial &&
+                              !isSoldAboveRegular &&
+                              (displayPromoDisc > 0 || item.promoPriceConIGV || item.U_US_PROMO)
+                            );
 
                             return (
                               <Box
@@ -3959,24 +4043,43 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                 bg="gray.50"
                                 borderRadius="xl"
                                 border="1px solid"
-                                borderColor={isVolume ? "orange.300" : promoDisc > 0 ? "amber.300" : "gray.200"}
+                                borderColor={isVolume ? "orange.300" : isSoldAboveRegular ? "emerald.300" : hasEffectivePromoBadge ? "amber.300" : "gray.200"}
                               >
                                 <Flex justify="space-between" align="start" gap={2} mb={1}>
                                   <Badge colorScheme="blue" variant="solid" fontSize="11.5px" borderRadius="md" px={1.5} fontFamily="mono">
                                     {item.itemCode || item.code || item.id || "ART"}
                                   </Badge>
-                                  <Text fontSize="xs" fontWeight="900" color="emerald.900" fontFamily="mono">
-                                    ${formatThousands(lineTotalNum)}
-                                  </Text>
+                                  <VStack align="end" spacing={0}>
+                                    <Text fontSize="xs" fontWeight="900" color={isTaxOnly ? "purple.700" : "emerald.900"} fontFamily="mono">
+                                      ${formatThousands(lineTotalConIGV)}
+                                    </Text>
+                                    <Text fontSize="10px" color="gray.500" fontWeight="700" fontFamily="mono">
+                                      {isTaxOnly ? `Solo IGV (Ref. $${formatThousands(referentialNetLine)})` : `c/IGV • Neto: $${formatThousands(lineTotalNum)}`}
+                                    </Text>
+                                    {!isTaxOnly && isSoldAboveRegular && lineMarginGainConIGV > 0.01 ? (
+                                      <Badge colorScheme="green" bg="#dcfce7" color="#166534" fontSize="9.5px" px={1.5} py={0} borderRadius="full" fontWeight="800">
+                                        Mayor margen +${formatThousands(lineMarginGainConIGV)}
+                                      </Badge>
+                                    ) : !isTaxOnly && lineSavingsConIGV > 0.01 && (
+                                      <Badge colorScheme="red" bg="#fee2e2" color="#b91c1c" fontSize="9.5px" px={1.5} py={0} borderRadius="full" fontWeight="800">
+                                        Dto. ${formatThousands(lineSavingsConIGV)}
+                                      </Badge>
+                                    )}
+                                  </VStack>
                                 </Flex>
 
                                 <VStack align="start" spacing={1} mb={1.5}>
                                   <Text fontSize="11.5px" fontWeight="700" color="gray.900" noOfLines={2} lineHeight="1.3" title={descText}>
                                     {descText}
                                   </Text>
-                                  {(promoDisc > 0 || item.promoPriceConIGV || item.U_US_PROMO) && (
+                                  {isSoldAboveRegular && (
+                                    <Badge bg="emerald.600" color="white" fontSize="11px" px={1.5} py={0.2} borderRadius="md" fontWeight="900">
+                                      ✨ MAYOR MARGEN (+{Math.abs(displayAddDisc).toFixed(2)}% vs SAP)
+                                    </Badge>
+                                  )}
+                                  {hasEffectivePromoBadge && (
                                     <Badge bg="amber.400" color="amber.950" fontSize="11px" px={1.5} py={0.2} borderRadius="md" fontWeight="900">
-                                      🏷️ {(item.campaignName || "OFERTA DEL MES").toUpperCase()}: -{totalDisc}% DTO
+                                      🏷️ {(item.campaignName || "OFERTA DEL MES").toUpperCase()}: -{totalDisc}% DTO • ${formatThousands(unitPriceConIGV)} c/IGV
                                     </Badge>
                                   )}
                                   {isVolume && (
@@ -4016,28 +4119,28 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                   )}
                                 </VStack>
 
-                                <Grid templateColumns={promoDisc > 0 ? "repeat(4, 1fr)" : "repeat(3, 1fr)"} gap={1} fontSize="11.5px" bg="white" p={2} borderRadius="lg" border="1px solid" borderColor="gray.200" mb={1.5}>
+                                <Grid templateColumns={displayPromoDisc > 0 ? "repeat(4, 1fr)" : "repeat(3, 1fr)"} gap={1} fontSize="11.5px" bg="white" p={2} borderRadius="lg" border="1px solid" borderColor="gray.200" mb={1.5}>
                                   <Box textAlign="center">
                                     <Text color="gray.500" fontWeight="700" fontSize="11px">Desc. SAP</Text>
                                     <Badge colorScheme="green" fontSize="11px">{sapDisc}%</Badge>
                                   </Box>
-                                  {promoDisc > 0 && (
+                                  {displayPromoDisc > 0 && (
                                     <Box textAlign="center" borderLeft="1px solid" borderColor="gray.200">
                                       <Text color="gray.500" fontWeight="700" fontSize="11px">Promo</Text>
-                                      <Badge colorScheme="amber" bg="amber.100" color="amber.900" fontSize="11px">-{promoDisc}%</Badge>
+                                      <Badge colorScheme="amber" bg="amber.100" color="amber.900" fontSize="11px">-{displayPromoDisc}%</Badge>
                                     </Box>
                                   )}
                                   <Box textAlign="center" borderLeft="1px solid" borderRight="1px solid" borderColor="gray.200">
                                     <Text color="gray.500" fontWeight="700" fontSize="11px">
-                                      {addDisc < 0 ? "Margen" : "Desc. Adic."}
+                                      {displayAddDisc < 0 ? "Margen" : "Desc. Adic."}
                                     </Text>
                                     <Badge
-                                      colorScheme={addDisc > 0 ? "purple" : addDisc < 0 ? "green" : "gray"}
-                                      bg={addDisc < 0 ? "emerald.100" : undefined}
-                                      color={addDisc < 0 ? "emerald.900" : undefined}
+                                      colorScheme={displayAddDisc > 0 ? "purple" : displayAddDisc < 0 ? "green" : "gray"}
+                                      bg={displayAddDisc < 0 ? "emerald.100" : undefined}
+                                      color={displayAddDisc < 0 ? "emerald.900" : undefined}
                                       fontSize="11px"
                                     >
-                                      {addDisc > 0 ? `+${Number(addDisc).toFixed(2)}%` : addDisc < 0 ? `${Number(addDisc).toFixed(2)}%` : "0%"}
+                                      {displayAddDisc > 0 ? `+${Number(displayAddDisc).toFixed(2)}%` : displayAddDisc < 0 ? `${Number(displayAddDisc).toFixed(2)}%` : "0%"}
                                     </Badge>
                                   </Box>
                                   <Box textAlign="center">
@@ -4049,17 +4152,21 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                 <Flex justify="space-between" align="center" fontSize="11px" color="gray.600" pt={1.5} borderTop="1px dashed" borderColor="gray.200" wrap="wrap" gap={1}>
                                   <Text>Cant: <Text as="span" fontWeight="800" color="gray.900">{item.quantity} uds</Text></Text>
                                   <Text>
-                                    P. Unit:{" "}
+                                    P. Unit (c/IGV):{" "}
                                     {totalDisc > 0 ? (
                                       <Text as="span">
-                                        <Text as="s" color="gray.400" fontSize="11.5px" mr={1}>${formatThousands(item.price)}</Text>
+                                        <Text as="s" color="gray.400" fontSize="11.5px" mr={1}>${formatThousands(listPriceConIGV)}</Text>
                                         <Text as="span" fontWeight="950" color="#047857">
-                                          ${formatThousands(discountedUnitPrice)}
+                                          ${formatThousands(unitPriceConIGV)}
                                         </Text>
                                         <Text as="span" fontSize="11px" color="gray.500" fontWeight="700"> /u</Text>
+                                        <Text as="span" fontSize="10px" color="gray.400" fontWeight="600" ml={1}>(Neto: ${formatThousands(discountedUnitPrice)})</Text>
                                       </Text>
                                     ) : (
-                                      <Text as="span" fontWeight="800" color="gray.900">${formatThousands(item.price)} /u</Text>
+                                      <Text as="span">
+                                        <Text as="span" fontWeight="800" color="gray.900">${formatThousands(unitPriceConIGV)} /u</Text>
+                                        <Text as="span" fontSize="10px" color="gray.400" fontWeight="600" ml={1}>(Neto: ${formatThousands(item.price)})</Text>
+                                      </Text>
                                     )}
                                   </Text>
                                   <Badge
@@ -4111,29 +4218,46 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                 <Th fontSize="11.5px" color="gray.600" px={2.5} py={2} whiteSpace="nowrap">Código</Th>
                                 <Th fontSize="11.5px" color="gray.600" px={2.5} py={2} minW="160px" maxW="280px">Descripción</Th>
                                 <Th fontSize="11.5px" textAlign="right" color="gray.600" px={2} py={2} whiteSpace="nowrap">Cant.</Th>
-                                <Th fontSize="11.5px" textAlign="right" color="gray.600" px={2.5} py={2} whiteSpace="nowrap">Precio Unitario</Th>
+                                <Th fontSize="11.5px" textAlign="right" color="gray.600" px={2.5} py={2} whiteSpace="nowrap">Precio Unit. (c/IGV)</Th>
                                 <Th fontSize="11.5px" textAlign="center" color="gray.600" px={2} py={2} whiteSpace="nowrap">Desc. SAP</Th>
                                 <Th fontSize="11.5px" textAlign="center" color="gray.600" px={2} py={2} whiteSpace="nowrap">Desc. Adic.</Th>
                                 <Th fontSize="11.5px" textAlign="center" color="gray.600" px={2} py={2} whiteSpace="nowrap">Desc. Total</Th>
                                 <Th fontSize="11.5px" textAlign="center" color="gray.600" px={2} py={2} whiteSpace="nowrap">¿Aprobación?</Th>
-                                <Th fontSize="11.5px" textAlign="right" color="gray.600" px={2.5} py={2} whiteSpace="nowrap">Total (USD)</Th>
+                                <Th fontSize="11.5px" textAlign="right" color="gray.600" px={2.5} py={2} whiteSpace="nowrap">Total doc. (c/IGV)</Th>
                               </Tr>
                             </Thead>
                             <Tbody fontSize="xs">
                               {computedInStockProducts.map((entry, idx) => {
                                 const {
                                   item,
+                                  qty,
                                   isSpecial,
+                                  isTaxOnly,
                                   sapDisc,
                                   promoDisc,
+                                  displayPromoDisc,
                                   addDisc,
+                                  displayAddDisc,
                                   totalDisc,
                                   isVolume,
                                   reqAppr,
+                                  isSoldAboveRegular,
                                   discountedUnitPrice,
+                                  listPriceConIGV,
+                                  unitPriceConIGV,
+                                  referentialNetLine,
                                   lineTotalNum,
+                                  lineTotalConIGV,
+                                  lineSavingsConIGV,
+                                  lineMarginGainConIGV,
                                   descText,
                                 } = entry;
+
+                                const hasEffectivePromoBadge = Boolean(
+                                  !isSpecial &&
+                                  !isSoldAboveRegular &&
+                                  (displayPromoDisc > 0 || item.promoPriceConIGV || item.U_US_PROMO)
+                                );
 
                                 return (
                                   <Tr key={`in-${idx}`} _hover={{ bg: "gray.50" }}>
@@ -4150,9 +4274,14 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                             🏢 CONVENIO CLIENTE: -{totalDisc}% DTO
                                           </Badge>
                                         )}
-                                        {(!isSpecial && (promoDisc > 0 || item.promoPriceConIGV || item.U_US_PROMO)) && (
+                                        {isSoldAboveRegular && (
+                                          <Badge bg="emerald.600" color="white" fontSize="11px" px={1.5} py={0} borderRadius="sm" fontWeight="900">
+                                            ✨ MAYOR MARGEN (+{Math.abs(displayAddDisc).toFixed(2)}% vs SAP)
+                                          </Badge>
+                                        )}
+                                        {hasEffectivePromoBadge && (
                                           <Badge bg="amber.400" color="amber.950" fontSize="11px" px={1.5} py={0} borderRadius="sm" fontWeight="900">
-                                            🏷️ {(item.campaignName || "OFERTA DEL MES").toUpperCase()}: -{totalDisc}% DTO
+                                            🏷️ {(item.campaignName || "OFERTA DEL MES").toUpperCase()}: -{totalDisc}% DTO • ${formatThousands(unitPriceConIGV)} c/IGV
                                           </Badge>
                                         )}
                                         {isVolume && (
@@ -4195,26 +4324,39 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                     <Td textAlign="right" fontWeight="800" px={1.5} fontSize="11px">{item.quantity}</Td>
                                     <Td textAlign="right" px={2} whiteSpace="nowrap">
                                       {totalDisc > 0 ? (
-                                        <HStack spacing={1} justify="flex-end" align="baseline">
-                                          <Text as="s" fontSize="11px" color="gray.400" fontWeight="600" title="Precio original de lista SAP">
-                                            ${formatThousands(item.price)}
+                                        <VStack align="flex-end" spacing={0}>
+                                          <HStack spacing={1} justify="flex-end" align="baseline">
+                                            <Text fontSize="9.5px" color="gray.400" fontWeight="600">Antes:</Text>
+                                            <Text as="s" fontSize="10.5px" color="gray.400" fontWeight="600" title="Precio original de lista con IGV">
+                                              ${formatThousands(listPriceConIGV)}
+                                            </Text>
+                                          </HStack>
+                                          <HStack spacing={0.5} justify="flex-end" align="baseline">
+                                            <Text fontWeight="950" fontSize="12px" color="#047857" title="Precio unitario con IGV">
+                                              ${formatThousands(unitPriceConIGV)}
+                                            </Text>
+                                            <Text fontSize="10px" color="gray.500" fontWeight="700">
+                                              /u
+                                            </Text>
+                                          </HStack>
+                                          <Text fontSize="9.5px" color="gray.400" fontWeight="600" title="Base unitaria sin IGV (SAP)">
+                                            Neto: ${formatThousands(discountedUnitPrice)}
                                           </Text>
-                                          <Text fontWeight="950" fontSize="11px" color="#047857" title="Precio neto unitario con descuento">
-                                            ${formatThousands(discountedUnitPrice)}
-                                          </Text>
-                                          <Text fontSize="11px" color="gray.500" fontWeight="700">
-                                            /u
-                                          </Text>
-                                        </HStack>
+                                        </VStack>
                                       ) : (
-                                        <HStack spacing={0.5} justify="flex-end" align="baseline">
-                                          <Text fontWeight="800" fontSize="11px" color="gray.800">
-                                            ${formatThousands(item.price)}
+                                        <VStack align="flex-end" spacing={0}>
+                                          <HStack spacing={0.5} justify="flex-end" align="baseline">
+                                            <Text fontWeight="800" fontSize="12px" color="gray.800" title="Precio unitario con IGV">
+                                              ${formatThousands(unitPriceConIGV)}
+                                            </Text>
+                                            <Text fontSize="10px" color="gray.500" fontWeight="700">
+                                              /u
+                                            </Text>
+                                          </HStack>
+                                          <Text fontSize="9.5px" color="gray.400" fontWeight="600" title="Base unitaria sin IGV (SAP)">
+                                            Neto: ${formatThousands(item.price)}
                                           </Text>
-                                          <Text fontSize="11px" color="gray.500" fontWeight="700">
-                                            /u
-                                          </Text>
-                                        </HStack>
+                                        </VStack>
                                       )}
                                     </Td>
                                     <Td textAlign="center" px={2}>
@@ -4222,21 +4364,21 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                     </Td>
                                     <Td textAlign="center" px={2}>
                                       <VStack spacing={0.5}>
-                                        {promoDisc > 0 && (
+                                        {displayPromoDisc > 0 && (
                                           <Badge colorScheme="amber" bg="amber.100" color="amber.900" fontSize="11.5px" px={2} py={0.5} borderRadius="md" fontWeight="800">
-                                            Promo -{promoDisc}%
+                                            Promo -{displayPromoDisc}%
                                           </Badge>
                                         )}
                                         <Badge
-                                          colorScheme={addDisc > 0 ? "purple" : addDisc < 0 ? "green" : "gray"}
+                                          colorScheme={displayAddDisc > 0 ? "purple" : displayAddDisc < 0 ? "green" : "gray"}
                                           fontSize="11px"
                                           px={2.5}
                                           py={0.5}
                                           borderRadius="md"
                                           fontWeight="800"
-                                          title={addDisc < 0 ? `Mayor margen comercial (${addDisc}%).` : undefined}
+                                          title={displayAddDisc < 0 ? `Mayor margen comercial (${displayAddDisc}%).` : undefined}
                                         >
-                                          {addDisc > 0 ? `+${Number(addDisc).toFixed(2)}%` : addDisc < 0 ? `${Number(addDisc).toFixed(2)}%` : "0%"}
+                                          {displayAddDisc > 0 ? `+${Number(displayAddDisc).toFixed(2)}%` : displayAddDisc < 0 ? `${Number(displayAddDisc).toFixed(2)}%` : "0%"}
                                         </Badge>
                                       </VStack>
                                     </Td>
@@ -4279,8 +4421,38 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                           : "🟢 NO"}
                                       </Badge>
                                     </Td>
-                                    <Td textAlign="right" fontWeight="850" color="emerald.900" fontFamily="mono" fontSize="11px" px={2} whiteSpace="nowrap">
-                                      ${formatThousands(lineTotalNum)}
+                                    <Td textAlign="right" px={2} whiteSpace="nowrap">
+                                      {isTaxOnly ? (
+                                        <VStack align="flex-end" spacing={0}>
+                                          <Text fontWeight="950" color="purple.700" fontFamily="mono" fontSize="12px" title="Solo se cobra el IGV (18%)">
+                                            ${formatThousands(lineTotalConIGV)}
+                                          </Text>
+                                          <Text fontSize="9.5px" color="purple.600" fontWeight="700">
+                                            Solo IGV (Ref. ${formatThousands(referentialNetLine)})
+                                          </Text>
+                                        </VStack>
+                                      ) : (
+                                        <VStack align="flex-end" spacing={0}>
+                                          <Text fontWeight="950" color="emerald.900" fontFamily="mono" fontSize="12px" title="Total de línea con IGV incluido">
+                                            ${formatThousands(lineTotalConIGV)}
+                                          </Text>
+                                          <Text fontSize="9.5px" color="gray.500" fontWeight="700">
+                                            {qty} {qty === 1 ? "ud" : "uds"} × ${formatThousands(unitPriceConIGV)}
+                                          </Text>
+                                          <Text fontSize="9.5px" color="gray.400" fontWeight="600" fontFamily="mono">
+                                            Neto: ${formatThousands(lineTotalNum)}
+                                          </Text>
+                                          {isSoldAboveRegular && lineMarginGainConIGV > 0.01 ? (
+                                            <Badge colorScheme="green" bg="#dcfce7" color="#166534" fontSize="9px" px={1.5} py={0} borderRadius="full" fontWeight="800" mt={0.5}>
+                                              Mayor margen +${formatThousands(lineMarginGainConIGV)}
+                                            </Badge>
+                                          ) : lineSavingsConIGV > 0.01 && (
+                                            <Badge colorScheme="red" bg="#fee2e2" color="#b91c1c" fontSize="9px" px={1.5} py={0} borderRadius="full" fontWeight="800" mt={0.5}>
+                                              Descuento ${formatThousands(lineSavingsConIGV)}
+                                            </Badge>
+                                          )}
+                                        </VStack>
+                                      )}
                                     </Td>
                                   </Tr>
                                 );

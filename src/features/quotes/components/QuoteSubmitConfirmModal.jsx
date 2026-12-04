@@ -4,7 +4,7 @@ import {
   Box, Text, Flex, VStack, HStack, Badge, Button, Divider, Alert, AlertIcon
 } from "@chakra-ui/react";
 import { CheckCircle2, AlertTriangle, Send, Zap } from "lucide-react";
-import { calculateQuoteTotals, isItemTaxOnly } from "../../../shared/utils/quoteCalculator";
+import { calculateQuoteTotals, formatThousands, isItemTaxOnly } from "../../../shared/utils/quoteCalculator";
 import {
   formatDeliveryForm,
   formatTransportName,
@@ -42,7 +42,14 @@ export default function QuoteSubmitConfirmModal({
   const rucLabel = cleanRuc.length === 8 ? "DNI" : "RUC";
   const address = formatClientFullAddress(client) || client?.Address || client?.raw?.Address || client?.address || "-";
 
-  const totals = quote.totals || calculateQuoteTotals(products, 3.76);
+  const calcPreview = calculateQuoteTotals(products, Number(quote.totals?.tc || quote.DocRate || 3.76));
+  const totals = quote.totals || calcPreview;
+  const displayProducts =
+    Array.isArray(quote.totals?.normalizedProducts) && quote.totals.normalizedProducts.length === products.length
+      ? quote.totals.normalizedProducts
+      : Array.isArray(calcPreview.normalizedProducts) && calcPreview.normalizedProducts.length === products.length
+        ? calcPreview.normalizedProducts
+        : products;
   const itemCount = products.length;
   const totalQty = products.reduce((s, p) => s + Number(p.quantity || p.Quantity || 1), 0);
 
@@ -168,9 +175,51 @@ export default function QuoteSubmitConfirmModal({
                             </Badge>
                           )}
                         </HStack>
-                        <Text fontWeight="800" whiteSpace="nowrap">
-                          {Number(p.quantity || p.Quantity || 1)} x ${Number(p.unitPrice ?? p.price ?? p.Price ?? 0).toFixed(2)}
-                        </Text>
+                        {(() => {
+                          const dp = displayProducts[i] || p;
+                          const qty = Number(dp.quantity || dp.Quantity || p.quantity || p.Quantity || 1);
+                          if (isOutOfStock) {
+                            return (
+                              <Text fontWeight="700" color="red.600" whiteSpace="nowrap">
+                                {qty} × Sin Stock
+                              </Text>
+                            );
+                          }
+                          const isGratuita = isItemTaxOnly(dp);
+                          const unitConIGV =
+                            dp.unitPriceConIGV !== undefined && dp.unitPriceConIGV !== null
+                              ? Number(dp.unitPriceConIGV)
+                              : Number((Number(dp.price ?? dp.unitPrice ?? dp.Price ?? 0) * 1.18).toFixed(2));
+                          const lineConIGV =
+                            dp.lineTotalConIGV !== undefined && dp.lineTotalConIGV !== null
+                              ? Number(dp.lineTotalConIGV)
+                              : Number((unitConIGV * qty).toFixed(2));
+                          const discPct = Number(dp.discountPercent ?? 0);
+                          if (isGratuita) {
+                            return (
+                              <VStack spacing={0} align="flex-end" flexShrink={0}>
+                                <Text fontWeight="800" color="purple.700" whiteSpace="nowrap">
+                                  {qty} {qty === 1 ? "ud" : "uds"} = ${formatThousands(lineConIGV)}
+                                </Text>
+                                <Text fontSize="10px" color="purple.600" fontWeight="700" whiteSpace="nowrap">
+                                  Solo IGV (18%)
+                                </Text>
+                              </VStack>
+                            );
+                          }
+                          return (
+                            <VStack spacing={0} align="flex-end" flexShrink={0}>
+                              <Text fontWeight="800" color="#0f172a" whiteSpace="nowrap">
+                                {qty} × ${formatThousands(unitConIGV)} = ${formatThousands(lineConIGV)}
+                              </Text>
+                              <Text fontSize="10px" color="#64748b" fontWeight="700" whiteSpace="nowrap">
+                                {discPct > 0
+                                  ? `c/IGV • -${discPct % 1 === 0 ? discPct.toFixed(0) : Number(discPct.toFixed(2))}%`
+                                  : "c/IGV"}
+                              </Text>
+                            </VStack>
+                          );
+                        })()}
                       </Flex>
                     );
                   })}

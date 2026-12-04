@@ -478,27 +478,38 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
 
             {/* 3. CAJA DE DESGLOSE / PREVIEW TRADUCIDO EN TIEMPO REAL */}
             <Box bg="white" p={3} borderRadius="xl" border="1px solid" borderColor="gray.200" boxShadow="xs">
-              <Text fontSize="10.5px" fontWeight="800" color="gray.700" textTransform="uppercase" letterSpacing="wide" mb={1.5}>
-                💡 Desglose Oficial SAP / Facturación
-              </Text>
+              <Flex justify="space-between" align="center" wrap="wrap" gap={1.5} mb={1.5}>
+                <Text fontSize="10.5px" fontWeight="800" color="gray.700" textTransform="uppercase" letterSpacing="wide">
+                  💡 Desglose de Venta (c/IGV) vs SAP (Neto)
+                </Text>
+                {qty > 1 && (
+                  <Badge colorScheme="emerald" bg="#ecfdf5" color="#065f46" border="1px solid #a7f3d0" fontSize="10px" fontWeight="800" px={2} py={0.5} borderRadius="full">
+                    Total {qty} uds c/IGV: ${formatThousands(finalLineTotalConIGV)}
+                  </Badge>
+                )}
+              </Flex>
 
               <Flex justify="space-between" align="center" wrap="wrap" gap={2} fontSize="11px">
+                <Text color="gray.700">
+                  Precio c/IGV: <Text as="strong" color="#047857" fontFamily="mono">${formatThousands(finalUnitPriceConIGV)}</Text>
+                </Text>
+                <Text color="gray.300">•</Text>
                 <Text color="gray.600">
-                  Neto (SAP): <Text as="strong" color="#0f172a" fontFamily="mono">${formatThousands(finalUnitPriceSinIGV)}</Text>
+                  Base sin IGV (SAP): <Text as="strong" color="#0f172a" fontFamily="mono">${formatThousands(finalUnitPriceSinIGV)}</Text>
                 </Text>
                 <Text color="gray.300">•</Text>
                 <Text color="gray.600">
                   IGV (18%): <Text as="strong" color="#0f172a" fontFamily="mono">+${formatThousands(calculatedTax)}</Text>
                 </Text>
-                <Text color="gray.300">•</Text>
-                <Text color="gray.600">
-                  Total c/IGV: <Text as="strong" color="#047857" fontFamily="mono">${formatThousands(finalUnitPriceConIGV)}</Text>
-                </Text>
               </Flex>
 
               <Text fontSize="10.5px" color="gray.500" mt={2} pt={1.5} borderTop="1px dashed" borderColor="gray.200">
-                Descuento total equivalente: <Text as="strong" color="gray.800">{effectiveTotalDiscPct}%</Text> sobre lista (${formatThousands(basePrice)} neto / ${formatThousands(basePriceConIGV)} c/IGV)
-                {currentDisc !== 0 && (
+                Descuento total equivalente: <Text as="strong" color="gray.800">{effectiveTotalDiscPct}%</Text> sobre lista (${formatThousands(basePriceConIGV)} c/IGV / ${formatThousands(basePrice)} sin IGV)
+                {!isSpecial && sapDisc > 0 && effectiveTotalDiscPct < sapDisc - 0.01 ? (
+                  <Text as="span" color="emerald.700" fontWeight="700">
+                    {" "}(Lista SAP: {sapDisc}% • Mayor margen: +{(sapDisc - effectiveTotalDiscPct).toFixed(2)}%)
+                  </Text>
+                ) : currentDisc !== 0 && (
                   <Text as="span" color={currentDisc > 0 ? "orange.700" : "blue.700"} fontWeight="700">
                     {" "}(Base: {baseFixedDisc}% {currentDisc > 0 ? `+ Ajuste: ${currentDisc.toFixed(2)}%` : `- Aumento: ${Math.abs(currentDisc).toFixed(2)}%`})
                   </Text>

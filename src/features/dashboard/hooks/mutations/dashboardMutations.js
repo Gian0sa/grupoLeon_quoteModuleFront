@@ -6,7 +6,7 @@ import {
 } from "../../services/notificationService";
 import { useToast } from "@chakra-ui/react";
 
-// ✅ Crear notificación
+// ✅ Crear comunicado / notificación
 export const useCreateNotification = () => {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -14,10 +14,12 @@ export const useCreateNotification = () => {
   return useMutation({
     mutationFn: createNotification,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      queryClient.invalidateQueries({ queryKey: ["systemAnnouncements"] });
+      queryClient.invalidateQueries({ queryKey: ["pushStats"] });
+      queryClient.invalidateQueries({ queryKey: ["announcementMeta"] });
       toast({
-        title: "Notificación creada",
-        description: "La notificación se creó correctamente.",
+        title: "Comunicado publicado",
+        description: "El comunicado se guardó correctamente.",
         status: "success",
         duration: 4000,
         isClosable: true,
@@ -27,7 +29,7 @@ export const useCreateNotification = () => {
     onError: (error) => {
       toast({
         title: "Error al crear",
-        description: error?.response?.data?.message || "No se pudo crear la notificación.",
+        description: error?.response?.data?.message || "No se pudo crear el comunicado.",
         status: "error",
         duration: 4000,
         isClosable: true,
@@ -37,7 +39,7 @@ export const useCreateNotification = () => {
   });
 };
 
-// ✅ Actualizar notificación
+// ✅ Actualizar comunicado / notificación
 export const useUpdateNotification = () => {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -45,11 +47,13 @@ export const useUpdateNotification = () => {
   return useMutation({
     mutationFn: ({ id, data }) => updateNotification(id, data),
     onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      queryClient.invalidateQueries({ queryKey: ["systemAnnouncements"] });
+      queryClient.invalidateQueries({ queryKey: ["pushStats"] });
+      queryClient.invalidateQueries({ queryKey: ["announcementMeta"] });
       queryClient.invalidateQueries({ queryKey: ["notification", variables.id] });
       toast({
-        title: "Notificación actualizada",
-        description: "La notificación se actualizó correctamente.",
+        title: "Comunicado actualizado",
+        description: "Los cambios se guardaron correctamente.",
         status: "success",
         duration: 4000,
         isClosable: true,
@@ -59,7 +63,7 @@ export const useUpdateNotification = () => {
     onError: (error) => {
       toast({
         title: "Error al actualizar",
-        description: error?.response?.data?.message || "No se pudo actualizar la notificación.",
+        description: error?.response?.data?.message || "No se pudo actualizar el comunicado.",
         status: "error",
         duration: 4000,
         isClosable: true,
@@ -69,7 +73,7 @@ export const useUpdateNotification = () => {
   });
 };
 
-// ✅ Eliminar notificación
+// ✅ Eliminar comunicado / notificación
 export const useDeleteNotification = () => {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -77,10 +81,12 @@ export const useDeleteNotification = () => {
   return useMutation({
     mutationFn: deleteNotification,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      queryClient.invalidateQueries({ queryKey: ["systemAnnouncements"] });
+      queryClient.invalidateQueries({ queryKey: ["pushStats"] });
+      queryClient.invalidateQueries({ queryKey: ["announcementMeta"] });
       toast({
-        title: "Notificación eliminada",
-        description: "La notificación se eliminó correctamente.",
+        title: "Comunicado eliminado",
+        description: "El comunicado se retiró correctamente.",
         status: "success",
         duration: 4000,
         isClosable: true,
@@ -90,7 +96,7 @@ export const useDeleteNotification = () => {
     onError: (error) => {
       toast({
         title: "Error al eliminar",
-        description: error?.response?.data?.message || "No se pudo eliminar la notificación.",
+        description: error?.response?.data?.message || "No se pudo eliminar el comunicado.",
         status: "error",
         duration: 4000,
         isClosable: true,

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'autopartes-pwa-v14';
+const CACHE_NAME = 'autopartes-pwa-v15';
 const MAX_STATIC_CACHE_ENTRIES = 30;
 
 async function trimCache(cacheName, maxItems) {
@@ -205,7 +205,8 @@ self.addEventListener('notificationclick', (event) => {
   }
 
   const notifData = event.notification.data || {};
-  const targetUrl = '/historyquotes';
+  const targetUrl = notifData.url || '/historyquotes';
+  const quoteId = notifData.quoteId || null;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
