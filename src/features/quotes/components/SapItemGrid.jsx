@@ -41,6 +41,35 @@ const isItemOutOfStock = (item) => Boolean(
 );
 const isQtyExceedingStock = (item, qty) => Boolean(item && item.stockChecked && typeof item.stock === "number" && item.stock > 0 && Number(qty) > item.stock);
 
+const computeGridDisplayFlags = ({
+  isOutOfStock,
+  isTaxOnly,
+  isSpecial,
+  hasPromo,
+  sapDisc,
+  totalDisc,
+  addDisc,
+  price,
+  qty,
+  unitPriceConIGV,
+  rateMultiplier,
+}) => {
+  const isSoldAboveRegular = !isOutOfStock && !isTaxOnly && !isSpecial && sapDisc > 0 && totalDisc < sapDisc - 0.01;
+  const displayAddDisc = isSoldAboveRegular ? Number((totalDisc - sapDisc).toFixed(2)) : addDisc;
+  const showPromoBanner = Boolean(!isOutOfStock && !isSpecial && hasPromo && !isSoldAboveRegular);
+  const regularPriceConIGV = Number((price * (1 - sapDisc / 100) * 1.18 * rateMultiplier).toFixed(2));
+  const displayMarginGainConIGV = isSoldAboveRegular
+    ? Math.max(0, Number((((unitPriceConIGV * rateMultiplier) - regularPriceConIGV) * qty).toFixed(2)))
+    : 0;
+  return {
+    isSoldAboveRegular,
+    displayAddDisc,
+    showPromoBanner,
+    regularPriceConIGV,
+    displayMarginGainConIGV,
+  };
+};
+
 export default function SapItemGrid({
   client,
   products = [],
@@ -714,9 +743,28 @@ export default function SapItemGrid({
             const displayLineTotalConIGV = Number((lineTotalConIGV * rateMultiplier).toFixed(2));
             const displayLineRefNet = Number((lineTotal * rateMultiplier).toFixed(2));
             const displayLineSavings = Number((lineSavings * rateMultiplier).toFixed(2));
+            const {
+              isSoldAboveRegular,
+              displayAddDisc,
+              showPromoBanner,
+              regularPriceConIGV,
+              displayMarginGainConIGV,
+            } = computeGridDisplayFlags({
+              isOutOfStock,
+              isTaxOnly,
+              isSpecial,
+              hasPromo,
+              sapDisc,
+              totalDisc,
+              addDisc,
+              price,
+              qty,
+              unitPriceConIGV,
+              rateMultiplier,
+            });
 
             return (
-              <Box key={item.id || index} p={3.5} bg="white" borderRadius="xl" border="1px solid" borderColor={isOutOfStock ? "red.300" : isSpecial ? "teal.400" : isVolume ? "orange.300" : promoDisc > 0 ? "amber.300" : "gray.200"} boxShadow="xs">
+              <Box key={item.id || index} p={3.5} bg="white" borderRadius="xl" border="1px solid" borderColor={isOutOfStock ? "red.300" : isSpecial ? "teal.400" : isVolume ? "orange.300" : isSoldAboveRegular ? "emerald.400" : showPromoBanner ? "amber.300" : "gray.200"} boxShadow="xs">
                 <Flex align="start" justify="space-between" gap={2} mb={2}>
                   <Box flex="1" minW={0}>
                     <Flex align="center" wrap="wrap" gap={1.5}>
@@ -761,7 +809,19 @@ export default function SapItemGrid({
                         </Flex>
                       </Box>
                     )}
-                    {!isOutOfStock && !isSpecial && hasPromo && (
+                    {isSoldAboveRegular && (
+                      <Box w="full" bg="#f0fdf4" border="1px dashed #16a34a" p={1.5} borderRadius="md" mt={1.5}>
+                        <Flex justify="space-between" align="center" wrap="wrap" gap={1}>
+                          <Badge bg="emerald.600" color="white" fontSize="10px" px={1.5} py={0.2} borderRadius="md" fontWeight="900">
+                            ✨ MAYOR MARGEN (+{Math.abs(displayAddDisc).toFixed(2)}% vs SAP)
+                          </Badge>
+                          <Text fontSize="10px" color="gray.600">
+                            P. Reg: <Text as="s">${formatThousands(regularPriceConIGV)}</Text> ➔ Venta: <strong style={{ color: "#166534" }}>${formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">(${formatThousands(displayFinalUnitPrice)} neto)</Text>
+                          </Text>
+                        </Flex>
+                      </Box>
+                    )}
+                    {showPromoBanner && (
                       <Box w="full" bg="#fffbeb" border="1px dashed #f59e0b" p={1.5} borderRadius="md" mt={1.5}>
                         <Flex justify="space-between" align="center" wrap="wrap" gap={1}>
                           <Badge bg="amber.400" color="amber.950" fontSize="10px" px={1.5} py={0.2} borderRadius="md" fontWeight="900">
@@ -920,11 +980,11 @@ export default function SapItemGrid({
                         px={1.5}
                         py={0.5}
                         borderRadius="md"
-                        colorScheme={isVolume ? "orange" : addDisc > 0 ? "red" : addDisc < 0 ? "green" : "gray"}
+                        colorScheme={isVolume ? "orange" : displayAddDisc > 0 ? "red" : displayAddDisc < 0 ? "green" : "gray"}
                         cursor="not-allowed"
                         title="Descuento bloqueado en modo revisión"
                       >
-                        {addDisc > 0 ? `+${addDisc.toFixed(2)}%` : addDisc < 0 ? `${addDisc.toFixed(2)}%` : "0%"}
+                        {displayAddDisc > 0 ? `+${displayAddDisc.toFixed(2)}%` : displayAddDisc < 0 ? `${displayAddDisc.toFixed(2)}%` : "0%"}
                       </Badge>
                     ) : (
                       <Button
@@ -936,15 +996,15 @@ export default function SapItemGrid({
                         borderRadius="md"
                         fontWeight="800"
                         fontSize="0.65rem"
-                        bg={isSpecial ? "teal.100" : isVolume ? "orange.100" : addDisc > 0 ? "red.100" : addDisc < 0 ? "green.100" : "gray.100"}
-                        color={isSpecial ? "teal.900" : isVolume ? "orange.800" : addDisc > 0 ? "red.800" : addDisc < 0 ? "green.800" : "gray.600"}
+                        bg={isSpecial ? "teal.100" : isVolume ? "orange.100" : displayAddDisc > 0 ? "red.100" : displayAddDisc < 0 ? "green.100" : "gray.100"}
+                        color={isSpecial ? "teal.900" : isVolume ? "orange.800" : displayAddDisc > 0 ? "red.800" : displayAddDisc < 0 ? "green.800" : "gray.600"}
                         _hover={{
-                          bg: isSpecial ? "teal.200" : isVolume ? "orange.200" : addDisc > 0 ? "red.200" : addDisc < 0 ? "green.200" : "gray.200",
+                          bg: isSpecial ? "teal.200" : isVolume ? "orange.200" : displayAddDisc > 0 ? "red.200" : displayAddDisc < 0 ? "green.200" : "gray.200",
                         }}
                         onClick={() => handleOpenDiscountModal(item)}
-                        title={isSpecial ? `Convenio Cliente (-${totalDisc}% pactado). Toca para ajustar.` : addDisc > 0 ? `Se bajó de precio (+${addDisc.toFixed(2)}%).` : addDisc < 0 ? `Mayor margen (${addDisc.toFixed(2)}%).` : "Ajuste de precio"}
+                        title={isSpecial ? `Convenio Cliente (-${totalDisc}% pactado). Toca para ajustar.` : displayAddDisc > 0 ? `Se bajó de precio (+${displayAddDisc.toFixed(2)}%).` : displayAddDisc < 0 ? `Mayor margen (${displayAddDisc.toFixed(2)}%).` : "Ajuste de precio"}
                       >
-                        {addDisc > 0 ? `+${addDisc.toFixed(2)}%` : addDisc < 0 ? `${addDisc.toFixed(2)}%` : "0%"}
+                        {displayAddDisc > 0 ? `+${displayAddDisc.toFixed(2)}%` : displayAddDisc < 0 ? `${displayAddDisc.toFixed(2)}%` : "0%"}
                       </Button>
                     )}
                   </Box>
@@ -975,7 +1035,11 @@ export default function SapItemGrid({
                           ({qty > 1 ? `${qty} uds × ${money(displayUnitPriceConIGV, currency)}` : `1 ud × ${money(displayUnitPriceConIGV, currency)}`})
                         </Text>
                       </HStack>
-                      {lineSavings > 0.009 && (
+                      {isSoldAboveRegular && displayMarginGainConIGV > 0.009 ? (
+                        <Badge colorScheme="green" bg="#dcfce7" color="#166534" fontSize="9px" px={1.5} py={0.2} borderRadius="full" fontWeight="800">
+                          Mayor margen +{money(displayMarginGainConIGV, currency)}
+                        </Badge>
+                      ) : lineSavings > 0.009 && (
                         <Badge colorScheme="red" bg="#fee2e2" color="#b91c1c" fontSize="9px" px={1.5} py={0.2} borderRadius="full" fontWeight="800">
                           Descuento {money(displayLineSavings * 1.18, currency)}
                         </Badge>
@@ -1163,6 +1227,25 @@ export default function SapItemGrid({
                   const displayLineTotalConIGV = Number((lineTotalConIGV * rateMultiplier).toFixed(2));
                   const displayLineRefNet = Number((lineTotal * rateMultiplier).toFixed(2));
                   const displayLineSavings = Number((lineSavings * rateMultiplier).toFixed(2));
+                  const {
+                    isSoldAboveRegular,
+                    displayAddDisc,
+                    showPromoBanner,
+                    regularPriceConIGV,
+                    displayMarginGainConIGV,
+                  } = computeGridDisplayFlags({
+                    isOutOfStock,
+                    isTaxOnly,
+                    isSpecial,
+                    hasPromo,
+                    sapDisc,
+                    totalDisc,
+                    addDisc,
+                    price,
+                    qty,
+                    unitPriceConIGV,
+                    rateMultiplier,
+                  });
 
                   return (
                     <Tr key={item.id || index} bg={isOutOfStock ? "#fff8f8" : isSpecial ? "#f0fdf4" : "transparent"} _hover={{ bg: isOutOfStock ? "#fee2e2" : isSpecial ? "#dcfce7" : "gray.50" }} transition="background 0.2s">
@@ -1229,7 +1312,19 @@ export default function SapItemGrid({
                               </Flex>
                             </Box>
                           )}
-                          {!isOutOfStock && !isSpecial && hasPromo && (
+                          {isSoldAboveRegular && (
+                            <Box bg="#f0fdf4" border="1px dashed #16a34a" p={1.5} borderRadius="md" mt={1} maxW="440px">
+                              <Flex justify="space-between" align="center" gap={1.5}>
+                                <Badge bg="emerald.600" color="white" fontSize="9px" px={1.5} py={0.2} borderRadius="md" fontWeight="900">
+                                  ✨ MAYOR MARGEN (+{Math.abs(displayAddDisc).toFixed(2)}% vs SAP)
+                                </Badge>
+                                <Text fontSize="10px" color="gray.600">
+                                  P. Reg: <Text as="s">${formatThousands(regularPriceConIGV)}</Text> ➔ Venta: <strong style={{ color: "#166534" }}>${formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">(${formatThousands(displayFinalUnitPrice)} neto)</Text>
+                                </Text>
+                              </Flex>
+                            </Box>
+                          )}
+                          {showPromoBanner && (
                             <Box bg="#fffbeb" border="1px dashed #f59e0b" p={1.5} borderRadius="md" mt={1} maxW="440px">
                               <Flex justify="space-between" align="center" gap={1.5}>
                                 <Badge bg="amber.400" color="amber.950" fontSize="9px" px={1.5} py={0.2} borderRadius="md" fontWeight="900">
@@ -1389,7 +1484,7 @@ export default function SapItemGrid({
                           <Text color="gray.400" fontSize="xs" fontWeight="700">—</Text>
                         ) : isReadOnly ? (
                           <Badge
-                            colorScheme={isVolume ? "orange" : totalDisc > 50.009 ? "red" : addDisc > 0 ? "green" : addDisc < 0 ? "green" : "gray"}
+                            colorScheme={isVolume ? "orange" : totalDisc > 50.009 ? "red" : displayAddDisc > 0 ? "green" : displayAddDisc < 0 ? "green" : "gray"}
                             fontSize="xs"
                             fontWeight="800"
                             px={2}
@@ -1398,7 +1493,7 @@ export default function SapItemGrid({
                             cursor="not-allowed"
                             title="Descuento bloqueado en modo revisión"
                           >
-                            {addDisc > 0 ? `+${addDisc.toFixed(2)}%` : addDisc < 0 ? `${addDisc.toFixed(2)}%` : "0%"}
+                            {displayAddDisc > 0 ? `+${displayAddDisc.toFixed(2)}%` : displayAddDisc < 0 ? `${displayAddDisc.toFixed(2)}%` : "0%"}
                           </Badge>
                         ) : (
                           <Button
@@ -1410,17 +1505,17 @@ export default function SapItemGrid({
                             borderRadius="md"
                             fontWeight="800"
                             fontSize="xs"
-                            bg={isSpecial ? "teal.100" : isVolume ? "orange.100" : totalDisc > 50.009 ? "red.100" : addDisc > 0 ? "emerald.100" : addDisc < 0 ? "green.100" : "gray.100"}
-                            color={isSpecial ? "teal.900" : isVolume ? "orange.800" : totalDisc > 50.009 ? "red.800" : addDisc > 0 ? "emerald.800" : addDisc < 0 ? "green.800" : "gray.600"}
+                            bg={isSpecial ? "teal.100" : isVolume ? "orange.100" : totalDisc > 50.009 ? "red.100" : displayAddDisc > 0 ? "emerald.100" : displayAddDisc < 0 ? "green.100" : "gray.100"}
+                            color={isSpecial ? "teal.900" : isVolume ? "orange.800" : totalDisc > 50.009 ? "red.800" : displayAddDisc > 0 ? "emerald.800" : displayAddDisc < 0 ? "green.800" : "gray.600"}
                             _hover={{
-                              bg: isSpecial ? "teal.200" : isVolume ? "orange.200" : totalDisc > 50.009 ? "red.200" : addDisc > 0 ? "emerald.200" : addDisc < 0 ? "green.200" : "gray.200",
+                              bg: isSpecial ? "teal.200" : isVolume ? "orange.200" : totalDisc > 50.009 ? "red.200" : displayAddDisc > 0 ? "emerald.200" : displayAddDisc < 0 ? "green.200" : "gray.200",
                               transform: "scale(1.05)",
                             }}
                             transition="all 0.15s ease"
                             onClick={() => handleOpenDiscountModal(item)}
-                            title={isSpecial ? `Convenio Cliente (${totalDisc}% pactado). Toca para ajustar descuento adicional o precio.` : isVolume ? `Mayoreo (${totalDisc}%). Requiere aprobación gerencial.` : totalDisc > 50.009 ? `Descuento (${totalDisc}%). Requiere aprobación comercial.` : addDisc > 0 ? `Rebaja dentro del margen (${totalDisc}%). Aprobación inmediata.` : addDisc < 0 ? `Mayor margen (${addDisc.toFixed(2)}%).` : "Toca para ajustar precio o descuento"}
+                            title={isSpecial ? `Convenio Cliente (${totalDisc}% pactado). Toca para ajustar descuento adicional o precio.` : isVolume ? `Mayoreo (${totalDisc}%). Requiere aprobación gerencial.` : totalDisc > 50.009 ? `Descuento (${totalDisc}%). Requiere aprobación comercial.` : displayAddDisc > 0 ? `Rebaja dentro del margen (${totalDisc}%). Aprobación inmediata.` : displayAddDisc < 0 ? `Mayor margen (${displayAddDisc.toFixed(2)}%).` : "Toca para ajustar precio o descuento"}
                           >
-                            {addDisc > 0 ? `+${addDisc.toFixed(2)}%` : addDisc < 0 ? `${addDisc.toFixed(2)}%` : "0%"}
+                            {displayAddDisc > 0 ? `+${displayAddDisc.toFixed(2)}%` : displayAddDisc < 0 ? `${displayAddDisc.toFixed(2)}%` : "0%"}
                           </Button>
                         )}
                       </Td>
@@ -1448,8 +1543,22 @@ export default function SapItemGrid({
                             <Text fontSize="10px" color="gray.600" fontWeight="700">
                               {qty > 1 ? `${qty} uds × ${money(displayUnitPriceConIGV, currency)}` : `1 ud × ${money(displayUnitPriceConIGV, currency)}`}
                             </Text>
-                            {/* Descuento estilo supermercado */}
-                            {lineSavings > 0.009 && (
+                            {/* Descuento o mayor margen frente a tarifa SAP */}
+                            {isSoldAboveRegular && displayMarginGainConIGV > 0.009 ? (
+                              <Badge
+                                colorScheme="green"
+                                bg="#dcfce7"
+                                color="#166534"
+                                border="1px solid #86efac"
+                                fontSize="9px"
+                                px={1.5}
+                                py={0.2}
+                                borderRadius="full"
+                                fontWeight="800"
+                              >
+                                Mayor margen +{money(displayMarginGainConIGV, currency)}
+                              </Badge>
+                            ) : lineSavings > 0.009 && (
                               <Badge
                                 colorScheme="red"
                                 bg="#fee2e2"

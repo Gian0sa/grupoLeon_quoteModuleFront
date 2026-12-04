@@ -3818,6 +3818,10 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 let addDisc = Number(Number(item.lineDiscount ?? 0).toFixed(2));
                 const maxAllowedCeiling = Math.max(80.0, sapDisc);
                 let totalDisc = Number(item.discountPercent ?? Math.min(maxAllowedCeiling, Math.max(0, sapDisc + promoDisc + addDisc)));
+                if (!isSapDirect && !isSpecial && item.customPriceConIGV && Number(item.customPriceConIGV) > 0 && Number(item.price || 0) > 0) {
+                  const netFromCustom = Number(item.customPriceConIGV) / 1.18;
+                  totalDisc = Math.min(100, Math.max(0, Number((((Number(item.price) - netFromCustom) / Number(item.price)) * 100).toFixed(2))));
+                }
                 if (addDisc === 0 && totalDisc < sapDisc && sapDisc > 0) {
                   totalDisc = sapDisc;
                 }
@@ -3841,7 +3845,13 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 const reqAppr = isTaxOnly || ((isSpecial || sapDisc >= totalDisc)
                   ? (addDisc > 0 || isVolume)
                   : (totalDisc > 50.009 || isVolume));
-                const isHigherMargin = !isTaxOnly && addDisc < 0;
+                const isSoldAboveRegular = !isTaxOnly && !isSpecial && sapDisc > 0 && totalDisc < sapDisc - 0.01;
+                const isHigherMargin = !isTaxOnly && (addDisc < 0 || isSoldAboveRegular);
+                const displayPromoDisc = isSoldAboveRegular ? 0 : promoDisc;
+                const displayAddDisc = isSoldAboveRegular
+                  ? Number((totalDisc - sapDisc).toFixed(2))
+                  : addDisc;
+                const regularPriceConIGV = Number((Number(item.price || 0) * (1 - sapDisc / 100) * 1.18).toFixed(2));
 
                 const calculatedNetUnitPrice = Number((item.price * (1 - totalDisc / 100)).toFixed(2));
                 const discountedUnitPrice = (item.discountedUnitPrice && Math.abs(Number(item.discountedUnitPrice) - calculatedNetUnitPrice) <= 0.05)
@@ -3865,11 +3875,15 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                   isTaxOnly,
                   sapDisc,
                   promoDisc,
+                  displayPromoDisc,
                   addDisc,
+                  displayAddDisc,
                   totalDisc,
                   isVolume,
                   reqAppr,
                   isHigherMargin,
+                  isSoldAboveRegular,
+                  regularPriceConIGV,
                   discountedUnitPrice,
                   listPriceConIGV,
                   unitPriceConIGV,
@@ -3915,11 +3929,15 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 const lineSavingsConIGV = entry.isTaxOnly
                   ? 0
                   : Math.max(0, Number(((entry.qty * entry.listPriceConIGV) - lineTotalConIGV).toFixed(2)));
+                const lineMarginGainConIGV = (entry.isTaxOnly || !entry.isSoldAboveRegular)
+                  ? 0
+                  : Math.max(0, Number((lineTotalConIGV - (entry.qty * entry.regularPriceConIGV)).toFixed(2)));
                 return {
                   ...entry,
                   lineTotalNum,
                   lineTotalConIGV,
                   lineSavingsConIGV,
+                  lineMarginGainConIGV,
                 };
               });
 
@@ -3993,11 +4011,14 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                               isTaxOnly,
                               sapDisc,
                               promoDisc,
+                              displayPromoDisc,
                               addDisc,
+                              displayAddDisc,
                               totalDisc,
                               isVolume,
                               reqAppr,
                               isHigherMargin,
+                              isSoldAboveRegular,
                               discountedUnitPrice,
                               listPriceConIGV,
                               unitPriceConIGV,
@@ -4005,8 +4026,15 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                               lineTotalNum,
                               lineTotalConIGV,
                               lineSavingsConIGV,
+                              lineMarginGainConIGV,
                               descText,
                             } = entry;
+
+                            const hasEffectivePromoBadge = Boolean(
+                              !isSpecial &&
+                              !isSoldAboveRegular &&
+                              (displayPromoDisc > 0 || item.promoPriceConIGV || item.U_US_PROMO)
+                            );
 
                             return (
                               <Box
@@ -4015,7 +4043,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                 bg="gray.50"
                                 borderRadius="xl"
                                 border="1px solid"
-                                borderColor={isVolume ? "orange.300" : promoDisc > 0 ? "amber.300" : "gray.200"}
+                                borderColor={isVolume ? "orange.300" : isSoldAboveRegular ? "emerald.300" : hasEffectivePromoBadge ? "amber.300" : "gray.200"}
                               >
                                 <Flex justify="space-between" align="start" gap={2} mb={1}>
                                   <Badge colorScheme="blue" variant="solid" fontSize="11.5px" borderRadius="md" px={1.5} fontFamily="mono">
@@ -4028,7 +4056,11 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                     <Text fontSize="10px" color="gray.500" fontWeight="700" fontFamily="mono">
                                       {isTaxOnly ? `Solo IGV (Ref. $${formatThousands(referentialNetLine)})` : `c/IGV • Neto: $${formatThousands(lineTotalNum)}`}
                                     </Text>
-                                    {!isTaxOnly && lineSavingsConIGV > 0.01 && (
+                                    {!isTaxOnly && isSoldAboveRegular && lineMarginGainConIGV > 0.01 ? (
+                                      <Badge colorScheme="green" bg="#dcfce7" color="#166534" fontSize="9.5px" px={1.5} py={0} borderRadius="full" fontWeight="800">
+                                        Mayor margen +${formatThousands(lineMarginGainConIGV)}
+                                      </Badge>
+                                    ) : !isTaxOnly && lineSavingsConIGV > 0.01 && (
                                       <Badge colorScheme="red" bg="#fee2e2" color="#b91c1c" fontSize="9.5px" px={1.5} py={0} borderRadius="full" fontWeight="800">
                                         Dto. ${formatThousands(lineSavingsConIGV)}
                                       </Badge>
@@ -4040,7 +4072,12 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                   <Text fontSize="11.5px" fontWeight="700" color="gray.900" noOfLines={2} lineHeight="1.3" title={descText}>
                                     {descText}
                                   </Text>
-                                  {(promoDisc > 0 || item.promoPriceConIGV || item.U_US_PROMO) && (
+                                  {isSoldAboveRegular && (
+                                    <Badge bg="emerald.600" color="white" fontSize="11px" px={1.5} py={0.2} borderRadius="md" fontWeight="900">
+                                      ✨ MAYOR MARGEN (+{Math.abs(displayAddDisc).toFixed(2)}% vs SAP)
+                                    </Badge>
+                                  )}
+                                  {hasEffectivePromoBadge && (
                                     <Badge bg="amber.400" color="amber.950" fontSize="11px" px={1.5} py={0.2} borderRadius="md" fontWeight="900">
                                       🏷️ {(item.campaignName || "OFERTA DEL MES").toUpperCase()}: -{totalDisc}% DTO • ${formatThousands(unitPriceConIGV)} c/IGV
                                     </Badge>
@@ -4082,28 +4119,28 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                   )}
                                 </VStack>
 
-                                <Grid templateColumns={promoDisc > 0 ? "repeat(4, 1fr)" : "repeat(3, 1fr)"} gap={1} fontSize="11.5px" bg="white" p={2} borderRadius="lg" border="1px solid" borderColor="gray.200" mb={1.5}>
+                                <Grid templateColumns={displayPromoDisc > 0 ? "repeat(4, 1fr)" : "repeat(3, 1fr)"} gap={1} fontSize="11.5px" bg="white" p={2} borderRadius="lg" border="1px solid" borderColor="gray.200" mb={1.5}>
                                   <Box textAlign="center">
                                     <Text color="gray.500" fontWeight="700" fontSize="11px">Desc. SAP</Text>
                                     <Badge colorScheme="green" fontSize="11px">{sapDisc}%</Badge>
                                   </Box>
-                                  {promoDisc > 0 && (
+                                  {displayPromoDisc > 0 && (
                                     <Box textAlign="center" borderLeft="1px solid" borderColor="gray.200">
                                       <Text color="gray.500" fontWeight="700" fontSize="11px">Promo</Text>
-                                      <Badge colorScheme="amber" bg="amber.100" color="amber.900" fontSize="11px">-{promoDisc}%</Badge>
+                                      <Badge colorScheme="amber" bg="amber.100" color="amber.900" fontSize="11px">-{displayPromoDisc}%</Badge>
                                     </Box>
                                   )}
                                   <Box textAlign="center" borderLeft="1px solid" borderRight="1px solid" borderColor="gray.200">
                                     <Text color="gray.500" fontWeight="700" fontSize="11px">
-                                      {addDisc < 0 ? "Margen" : "Desc. Adic."}
+                                      {displayAddDisc < 0 ? "Margen" : "Desc. Adic."}
                                     </Text>
                                     <Badge
-                                      colorScheme={addDisc > 0 ? "purple" : addDisc < 0 ? "green" : "gray"}
-                                      bg={addDisc < 0 ? "emerald.100" : undefined}
-                                      color={addDisc < 0 ? "emerald.900" : undefined}
+                                      colorScheme={displayAddDisc > 0 ? "purple" : displayAddDisc < 0 ? "green" : "gray"}
+                                      bg={displayAddDisc < 0 ? "emerald.100" : undefined}
+                                      color={displayAddDisc < 0 ? "emerald.900" : undefined}
                                       fontSize="11px"
                                     >
-                                      {addDisc > 0 ? `+${Number(addDisc).toFixed(2)}%` : addDisc < 0 ? `${Number(addDisc).toFixed(2)}%` : "0%"}
+                                      {displayAddDisc > 0 ? `+${Number(displayAddDisc).toFixed(2)}%` : displayAddDisc < 0 ? `${Number(displayAddDisc).toFixed(2)}%` : "0%"}
                                     </Badge>
                                   </Box>
                                   <Box textAlign="center">
@@ -4198,10 +4235,13 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                   isTaxOnly,
                                   sapDisc,
                                   promoDisc,
+                                  displayPromoDisc,
                                   addDisc,
+                                  displayAddDisc,
                                   totalDisc,
                                   isVolume,
                                   reqAppr,
+                                  isSoldAboveRegular,
                                   discountedUnitPrice,
                                   listPriceConIGV,
                                   unitPriceConIGV,
@@ -4209,8 +4249,15 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                   lineTotalNum,
                                   lineTotalConIGV,
                                   lineSavingsConIGV,
+                                  lineMarginGainConIGV,
                                   descText,
                                 } = entry;
+
+                                const hasEffectivePromoBadge = Boolean(
+                                  !isSpecial &&
+                                  !isSoldAboveRegular &&
+                                  (displayPromoDisc > 0 || item.promoPriceConIGV || item.U_US_PROMO)
+                                );
 
                                 return (
                                   <Tr key={`in-${idx}`} _hover={{ bg: "gray.50" }}>
@@ -4227,7 +4274,12 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                             🏢 CONVENIO CLIENTE: -{totalDisc}% DTO
                                           </Badge>
                                         )}
-                                        {(!isSpecial && (promoDisc > 0 || item.promoPriceConIGV || item.U_US_PROMO)) && (
+                                        {isSoldAboveRegular && (
+                                          <Badge bg="emerald.600" color="white" fontSize="11px" px={1.5} py={0} borderRadius="sm" fontWeight="900">
+                                            ✨ MAYOR MARGEN (+{Math.abs(displayAddDisc).toFixed(2)}% vs SAP)
+                                          </Badge>
+                                        )}
+                                        {hasEffectivePromoBadge && (
                                           <Badge bg="amber.400" color="amber.950" fontSize="11px" px={1.5} py={0} borderRadius="sm" fontWeight="900">
                                             🏷️ {(item.campaignName || "OFERTA DEL MES").toUpperCase()}: -{totalDisc}% DTO • ${formatThousands(unitPriceConIGV)} c/IGV
                                           </Badge>
@@ -4312,21 +4364,21 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                     </Td>
                                     <Td textAlign="center" px={2}>
                                       <VStack spacing={0.5}>
-                                        {promoDisc > 0 && (
+                                        {displayPromoDisc > 0 && (
                                           <Badge colorScheme="amber" bg="amber.100" color="amber.900" fontSize="11.5px" px={2} py={0.5} borderRadius="md" fontWeight="800">
-                                            Promo -{promoDisc}%
+                                            Promo -{displayPromoDisc}%
                                           </Badge>
                                         )}
                                         <Badge
-                                          colorScheme={addDisc > 0 ? "purple" : addDisc < 0 ? "green" : "gray"}
+                                          colorScheme={displayAddDisc > 0 ? "purple" : displayAddDisc < 0 ? "green" : "gray"}
                                           fontSize="11px"
                                           px={2.5}
                                           py={0.5}
                                           borderRadius="md"
                                           fontWeight="800"
-                                          title={addDisc < 0 ? `Mayor margen comercial (${addDisc}%).` : undefined}
+                                          title={displayAddDisc < 0 ? `Mayor margen comercial (${displayAddDisc}%).` : undefined}
                                         >
-                                          {addDisc > 0 ? `+${Number(addDisc).toFixed(2)}%` : addDisc < 0 ? `${Number(addDisc).toFixed(2)}%` : "0%"}
+                                          {displayAddDisc > 0 ? `+${Number(displayAddDisc).toFixed(2)}%` : displayAddDisc < 0 ? `${Number(displayAddDisc).toFixed(2)}%` : "0%"}
                                         </Badge>
                                       </VStack>
                                     </Td>
@@ -4390,7 +4442,11 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                           <Text fontSize="9.5px" color="gray.400" fontWeight="600" fontFamily="mono">
                                             Neto: ${formatThousands(lineTotalNum)}
                                           </Text>
-                                          {lineSavingsConIGV > 0.01 && (
+                                          {isSoldAboveRegular && lineMarginGainConIGV > 0.01 ? (
+                                            <Badge colorScheme="green" bg="#dcfce7" color="#166534" fontSize="9px" px={1.5} py={0} borderRadius="full" fontWeight="800" mt={0.5}>
+                                              Mayor margen +${formatThousands(lineMarginGainConIGV)}
+                                            </Badge>
+                                          ) : lineSavingsConIGV > 0.01 && (
                                             <Badge colorScheme="red" bg="#fee2e2" color="#b91c1c" fontSize="9px" px={1.5} py={0} borderRadius="full" fontWeight="800" mt={0.5}>
                                               Descuento ${formatThousands(lineSavingsConIGV)}
                                             </Badge>

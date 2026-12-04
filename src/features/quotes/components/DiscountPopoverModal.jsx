@@ -505,7 +505,11 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
 
               <Text fontSize="10.5px" color="gray.500" mt={2} pt={1.5} borderTop="1px dashed" borderColor="gray.200">
                 Descuento total equivalente: <Text as="strong" color="gray.800">{effectiveTotalDiscPct}%</Text> sobre lista (${formatThousands(basePriceConIGV)} c/IGV / ${formatThousands(basePrice)} sin IGV)
-                {currentDisc !== 0 && (
+                {!isSpecial && sapDisc > 0 && effectiveTotalDiscPct < sapDisc - 0.01 ? (
+                  <Text as="span" color="emerald.700" fontWeight="700">
+                    {" "}(Lista SAP: {sapDisc}% • Mayor margen: +{(sapDisc - effectiveTotalDiscPct).toFixed(2)}%)
+                  </Text>
+                ) : currentDisc !== 0 && (
                   <Text as="span" color={currentDisc > 0 ? "orange.700" : "blue.700"} fontWeight="700">
                     {" "}(Base: {baseFixedDisc}% {currentDisc > 0 ? `+ Ajuste: ${currentDisc.toFixed(2)}%` : `- Aumento: ${Math.abs(currentDisc).toFixed(2)}%`})
                   </Text>
