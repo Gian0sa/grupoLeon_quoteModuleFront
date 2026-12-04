@@ -63,6 +63,15 @@ import {
   getBrandLogoUrl,
   resolveVehicleVisualLocal,
 } from "../utils/vehicleVisualResolver";
+import {
+  SetContextBanner,
+  SetPartsCompactList,
+  SetRoleBadge,
+  SetRoleFilterPills,
+  countSetRoles,
+  getSetRoleBadgeStyle,
+  matchesSetRoleFilter,
+} from "../utils/setRoleHelpers";
 
 const ORBITAL_TOP_BRANDS = [
   { make: "Toyota", tag: "Autos · Pickups" },
@@ -327,7 +336,7 @@ function inferFilterVisualFallback(item) {
   return { label: "FILTRO", color: "green.700", bg: "green.50", Icon: Filter };
 }
 
-function KodoProductResultCard({ item, onOpenDetail, onCopyCode }) {
+function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCode = null }) {
   const photoCandidates = useMemo(() => {
     const arr = [];
     if (item?.foto_url) arr.push(item.foto_url);
@@ -421,6 +430,7 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode }) {
                     {item.tipo}
                   </Badge>
                 )}
+                <SetRoleBadge setRole={item.setRole} />
               </HStack>
 
               {sm ? (
@@ -479,9 +489,37 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode }) {
                   {item.dimensionWarning}
                 </Badge>
               )}
+              {item.setBox && (
+                <Badge bg="yellow.50" color="yellow.900" border="1px solid" borderColor="yellow.300" fontSize="9.5px" fontWeight="700">
+                  Caja: {item.setBox}
+                </Badge>
+              )}
+              {!item.isSet && item.parentSet?.code && (
+                <Badge
+                  bg="gray.100"
+                  color="gray.700"
+                  fontSize="9.5px"
+                  fontWeight="700"
+                  cursor={onSearchPartCode ? "pointer" : "default"}
+                  _hover={onSearchPartCode ? { bg: "green.50", color: "green.800" } : undefined}
+                  onClick={onSearchPartCode ? () => onSearchPartCode(item.parentSet.code) : undefined}
+                >
+                  Del SET: {item.parentSet.code}
+                </Badge>
+              )}
             </HStack>
 
-            {item.medidas && (
+            {item.isSet && Array.isArray(item.setParts) && item.setParts.length > 0 && (
+              <Box w="full" pt={0.5}>
+                <SetPartsCompactList
+                  parts={item.setParts}
+                  onSelectPartCode={onSearchPartCode}
+                  columns={1}
+                />
+              </Box>
+            )}
+
+            {item.medidas && !(item.isSet && item.setParts?.length > 1) && (
               <HStack spacing={1} color="gray.500">
                 <Ruler size={12} />
                 <Text fontSize="11px" fontWeight="500" noOfLines={1}>
@@ -611,7 +649,9 @@ export default function KodoCatalogExplorer() {
   const [codeInput, setCodeInput] = useState("");
   const [submittedCode, setSubmittedCode] = useState("");
   const [codeOnlyInStock, setCodeOnlyInStock] = useState(false);
+  const [codeSetRoleFilter, setCodeSetRoleFilter] = useState("all");
   const [codeRefFilter, setCodeRefFilter] = useState("");
+  const [codeRefRoleFilter, setCodeRefRoleFilter] = useState("all");
   const [showAllCodeRefs, setShowAllCodeRefs] = useState(false);
 
   // Tab 3: Por Medidas
@@ -883,24 +923,34 @@ export default function KodoCatalogExplorer() {
     setVehViewFilter("all");
   };
 
-  const codeProducts = useMemo(() => {
+  const codeBaseProducts = useMemo(() => {
     const list = codeRes?.productos || [];
     return codeOnlyInStock ? list.filter((p) => p.sapMatch?.enStock) : list;
   }, [codeRes, codeOnlyInStock]);
 
+  const codeRoleCounts = useMemo(() => countSetRoles(codeBaseProducts), [codeBaseProducts]);
+
+  const codeProducts = useMemo(
+    () => codeBaseProducts.filter((p) => matchesSetRoleFilter(p, codeSetRoleFilter)),
+    [codeBaseProducts, codeSetRoleFilter]
+  );
+
   const codeCrossRefs = codeRes?.crossReferences || [];
   const codeCrossRefsTotal = codeRes?.crossReferencesTotal || codeCrossRefs.length;
   const codeCrossRefsSource = codeRes?.crossReferencesSource || null;
+  const codeCrossRefRoleCounts = useMemo(() => countSetRoles(codeCrossRefs), [codeCrossRefs]);
 
   const filteredCodeCrossRefs = useMemo(() => {
     const q = codeRefFilter.trim().toUpperCase();
-    if (!q) return codeCrossRefs;
-    return codeCrossRefs.filter(
-      (r) =>
+    return codeCrossRefs.filter((r) => {
+      if (!matchesSetRoleFilter(r, codeRefRoleFilter)) return false;
+      if (!q) return true;
+      return (
         String(r.marca || "").toUpperCase().includes(q) ||
         String(r.codigo || "").toUpperCase().includes(q)
-    );
-  }, [codeCrossRefs, codeRefFilter]);
+      );
+    });
+  }, [codeCrossRefs, codeRefFilter, codeRefRoleFilter]);
 
   const dimProducts = useMemo(() => {
     const list = dimRes?.productos || [];
@@ -927,6 +977,19 @@ export default function KodoCatalogExplorer() {
     const clean = codeInput.trim();
     if (clean.length < 2) return;
     setSubmittedCode(clean);
+    setCodeSetRoleFilter("all");
+    setCodeRefRoleFilter("all");
+    setCodeRefFilter("");
+    setShowAllCodeRefs(false);
+  };
+
+  const handleQuickSearchPartCode = (partCode) => {
+    const clean = String(partCode || "").trim();
+    if (clean.length < 2) return;
+    setCodeInput(clean);
+    setSubmittedCode(clean);
+    setCodeSetRoleFilter("all");
+    setCodeRefRoleFilter("all");
     setCodeRefFilter("");
     setShowAllCodeRefs(false);
   };
@@ -1114,10 +1177,30 @@ export default function KodoCatalogExplorer() {
                         </HStack>
                       </Flex>
 
+                      {codeRes?.setContext?.parts?.length > 0 ? (
+                        <SetContextBanner
+                          setContext={codeRes.setContext}
+                          roleCounts={codeRoleCounts}
+                          roleFilter={codeSetRoleFilter}
+                          onChangeRoleFilter={setCodeSetRoleFilter}
+                          onSearchPartCode={handleQuickSearchPartCode}
+                        />
+                      ) : (
+                        codeRoleCounts.hasRoles && (
+                          <Box bg="white" px={3} py={2} borderRadius="xl" border="1px solid" borderColor="gray.200">
+                            <SetRoleFilterPills
+                              value={codeSetRoleFilter}
+                              onChange={setCodeSetRoleFilter}
+                              counts={codeRoleCounts}
+                            />
+                          </Box>
+                        )
+                      )}
+
                       {codeProducts.length === 0 ? (
                         <Box bg="white" p={6} borderRadius="xl" border="1px solid" borderColor="gray.200" textAlign="center">
                           <Text fontSize="sm" fontWeight="700" color="gray.700">
-                            Sin coincidencias para "{submittedCode}".
+                            Sin coincidencias para "{submittedCode}"{codeSetRoleFilter !== "all" ? " en este filtro de SET" : ""}.
                           </Text>
                         </Box>
                       ) : (
@@ -1128,6 +1211,7 @@ export default function KodoCatalogExplorer() {
                               item={item}
                               onOpenDetail={setDetailTarget}
                               onCopyCode={handleCopyCode}
+                              onSearchPartCode={handleQuickSearchPartCode}
                             />
                           ))}
                         </SimpleGrid>
@@ -1148,6 +1232,16 @@ export default function KodoCatalogExplorer() {
                               <Badge colorScheme="green" variant="subtle" borderRadius="full" px={2} fontSize="11px" fontWeight="800">
                                 {codeCrossRefsTotal}
                               </Badge>
+                              {codeCrossRefRoleCounts.hasRoles && (
+                                <SetRoleFilterPills
+                                  value={codeRefRoleFilter}
+                                  onChange={(val) => {
+                                    setCodeRefRoleFilter(val);
+                                    setShowAllCodeRefs(false);
+                                  }}
+                                  counts={codeCrossRefRoleCounts}
+                                />
+                              )}
                             </HStack>
 
                             <InputGroup size="xs" maxW="260px">
@@ -1170,37 +1264,54 @@ export default function KodoCatalogExplorer() {
 
                           {filteredCodeCrossRefs.length === 0 ? (
                             <Text fontSize="xs" color="gray.500">
-                              No se encontraron referencias que coincidan con "{codeRefFilter}".
+                              No se encontraron referencias que coincidan con "{codeRefFilter || codeRefRoleFilter}".
                             </Text>
                           ) : (
                             <>
                               <SimpleGrid columns={{ base: 2, sm: 3, md: 4, lg: 5 }} spacing={2}>
-                                {(showAllCodeRefs ? filteredCodeCrossRefs : filteredCodeCrossRefs.slice(0, 60)).map((ref, idx) => (
-                                  <Box
-                                    key={`${ref.marca}-${ref.codigo}-${idx}`}
-                                    bg="gray.50"
-                                    border="1px solid"
-                                    borderColor="gray.200"
-                                    borderRadius="lg"
-                                    px={3}
-                                    py={2}
-                                    cursor="pointer"
-                                    transition="all 0.12s"
-                                    _hover={{ bg: "green.50", borderColor: "green.400" }}
-                                    onClick={() => handleCopyCode(ref.codigo)}
-                                    title="Clic para copiar código"
-                                  >
-                                    <Flex justify="space-between" align="center" gap={1}>
-                                      <Text fontSize="9.5px" fontWeight="800" color="gray.500" noOfLines={1} textTransform="uppercase">
-                                        {ref.marca}
+                                {(showAllCodeRefs ? filteredCodeCrossRefs : filteredCodeCrossRefs.slice(0, 60)).map((ref, idx) => {
+                                  const refRoleStyle = getSetRoleBadgeStyle(ref.setRole);
+                                  return (
+                                    <Box
+                                      key={`${ref.marca}-${ref.codigo}-${idx}`}
+                                      bg="gray.50"
+                                      border="1px solid"
+                                      borderColor="gray.200"
+                                      borderRadius="lg"
+                                      px={3}
+                                      py={2}
+                                      cursor="pointer"
+                                      transition="all 0.12s"
+                                      _hover={{ bg: "green.50", borderColor: "green.400" }}
+                                      onClick={() => handleCopyCode(ref.codigo)}
+                                      title="Clic para copiar código"
+                                    >
+                                      <Flex justify="space-between" align="center" gap={1}>
+                                        <Text fontSize="9.5px" fontWeight="800" color="gray.500" noOfLines={1} textTransform="uppercase">
+                                          {ref.marca}
+                                        </Text>
+                                        <HStack spacing={1} flexShrink={0}>
+                                          {refRoleStyle && (
+                                            <Badge
+                                              bg={refRoleStyle.bg}
+                                              color={refRoleStyle.color}
+                                              fontSize="8.5px"
+                                              fontWeight="800"
+                                              px={1}
+                                              borderRadius="sm"
+                                            >
+                                              {refRoleStyle.shortLabel}
+                                            </Badge>
+                                          )}
+                                          <Copy size={11} color="#64748b" />
+                                        </HStack>
+                                      </Flex>
+                                      <Text fontSize="xs" fontWeight="900" color="gray.900" noOfLines={1} mt={0.5}>
+                                        {ref.codigo}
                                       </Text>
-                                      <Copy size={11} color="#64748b" />
-                                    </Flex>
-                                    <Text fontSize="xs" fontWeight="900" color="gray.900" noOfLines={1} mt={0.5}>
-                                      {ref.codigo}
-                                    </Text>
-                                  </Box>
-                                ))}
+                                    </Box>
+                                  );
+                                })}
                               </SimpleGrid>
 
                               {filteredCodeCrossRefs.length > 60 && !showAllCodeRefs && (

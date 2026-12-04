@@ -37,6 +37,14 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { useKodoAlternatives } from "../../catalog/hooks/queries/catalogQueries";
+import {
+  SetPartsCompactList,
+  SetRoleBadge,
+  SetRoleFilterPills,
+  countSetRoles,
+  getSetRoleBadgeStyle,
+  matchesSetRoleFilter,
+} from "../../catalog/utils/setRoleHelpers";
 
 const formatMoney = (val) => {
   const n = Number(val || 0);
@@ -62,9 +70,18 @@ export function KodoAlternativesModal({
 }) {
   const [vehFilter, setVehFilter] = useState("");
   const [refFilter, setRefFilter] = useState("");
+  const [altRoleFilter, setAltRoleFilter] = useState("all");
+  const [refRoleFilter, setRefRoleFilter] = useState("all");
   const [showAllRefs, setShowAllRefs] = useState(false);
   const [showOtherEquivalents, setShowOtherEquivalents] = useState(false);
   const toast = useToast();
+
+  useEffect(() => {
+    setAltRoleFilter("all");
+    setRefRoleFilter("all");
+    setRefFilter("");
+    setShowAllRefs(false);
+  }, [isOpen, code, sigla, catalogoId]);
 
   const handleCopy = (val) => {
     const clean = String(val || "").trim();
@@ -91,19 +108,40 @@ export function KodoAlternativesModal({
   const aplicacionResumen = data?.aplicacionResumen || "";
   const aplicacionItems = data?.aplicacionItems || [];
   const sourceProduct = data?.sourceProduct || null;
+  const setContext = data?.setContext || null;
+  const sourceIsSet = Boolean(sourceProduct?.isSet || setContext?.anchorIsSet);
   const relatedKits = data?.relatedKits || [];
   const crossReferences = data?.crossReferences || [];
   const crossReferencesTotal = data?.crossReferencesTotal || crossReferences.length;
 
+  const altRoleCounts = useMemo(
+    () => countSetRoles([...inStockAlternatives, ...outOfStockAlternatives]),
+    [inStockAlternatives, outOfStockAlternatives]
+  );
+
+  const filteredInStockAlternatives = useMemo(
+    () => inStockAlternatives.filter((a) => matchesSetRoleFilter(a, altRoleFilter)),
+    [inStockAlternatives, altRoleFilter]
+  );
+
+  const filteredOutOfStockAlternatives = useMemo(
+    () => outOfStockAlternatives.filter((a) => matchesSetRoleFilter(a, altRoleFilter)),
+    [outOfStockAlternatives, altRoleFilter]
+  );
+
+  const crossRefRoleCounts = useMemo(() => countSetRoles(crossReferences), [crossReferences]);
+
   const filteredCrossRefs = useMemo(() => {
     const q = refFilter.trim().toUpperCase();
-    if (!q) return crossReferences;
-    return crossReferences.filter(
-      (r) =>
+    return crossReferences.filter((r) => {
+      if (!matchesSetRoleFilter(r, refRoleFilter)) return false;
+      if (!q) return true;
+      return (
         String(r.marca || "").toUpperCase().includes(q) ||
         String(r.codigo || "").toUpperCase().includes(q)
-    );
-  }, [crossReferences, refFilter]);
+      );
+    });
+  }, [crossReferences, refFilter, refRoleFilter]);
 
   const filteredVehicles = useMemo(() => {
     const q = vehFilter.trim().toUpperCase();
@@ -318,7 +356,7 @@ export function KodoAlternativesModal({
                           />
                         </Flex>
                       )}
-                      <VStack align="start" spacing={1} minW={0}>
+                      <VStack align="start" spacing={1.5} minW={0} flex="1">
                         <HStack spacing={1.5} wrap="wrap">
                           <Badge colorScheme="green" variant="subtle" fontSize="10px" fontWeight="800">
                             KODO: {sourceProduct?.marca || marca} {sourceProduct?.codigo || sigla || code}
@@ -328,19 +366,38 @@ export function KodoAlternativesModal({
                               {sourceProduct.tipo}
                             </Badge>
                           )}
+                          <SetRoleBadge setRole={sourceProduct?.setRole} fontSize="10px" />
+                          {sourceProduct?.setBox && (
+                            <Badge bg="yellow.50" color="yellow.900" border="1px solid" borderColor="yellow.300" fontSize="10px" fontWeight="700">
+                              Caja: {sourceProduct.setBox}
+                            </Badge>
+                          )}
+                          {!sourceProduct?.isSet && sourceProduct?.parentSet?.code && (
+                            <Badge bg="gray.100" color="gray.700" fontSize="10px" fontWeight="700">
+                              Parte del SET: {sourceProduct.parentSet.code}
+                            </Badge>
+                          )}
                           {effectiveItemCode && (
                             <Badge bg="gray.50" color="gray.700" border="1px solid" borderColor="gray.200" fontSize="10px" fontWeight="700">
                               #{effectiveItemCode}
                             </Badge>
                           )}
                         </HStack>
-                        {sourceProduct?.medidas && (
+                        {sourceProduct?.medidas && !(sourceProduct?.isSet && sourceProduct?.setParts?.length > 1) && (
                           <HStack spacing={1.5} color="gray.600">
                             <Ruler size={13} />
                             <Text fontSize="xs" fontWeight="600">
                               {sourceProduct.medidas}
                             </Text>
                           </HStack>
+                        )}
+                        {sourceProduct?.isSet && sourceProduct?.setParts?.length > 0 && (
+                          <SetPartsCompactList
+                            parts={sourceProduct.setParts}
+                            columns={{ base: 1, sm: Math.min(2, sourceProduct.setParts.length) }}
+                            activeRoleFilter={altRoleFilter}
+                            onFilterRole={altRoleCounts.hasRoles ? setAltRoleFilter : null}
+                          />
                         )}
                       </VStack>
                     </HStack>
@@ -401,7 +458,7 @@ export function KodoAlternativesModal({
                 p={3.5}
               >
                 <Flex align="center" justify="space-between" mb={3} wrap="wrap" gap={2}>
-                  <HStack spacing={2}>
+                  <HStack spacing={2} wrap="wrap">
                     <Box color="green.600">
                       <CheckCircle2 size={17} />
                     </Box>
@@ -409,23 +466,32 @@ export function KodoAlternativesModal({
                       Reemplazos disponibles con Stock SAP
                     </Text>
                     <Badge
-                      colorScheme={inStockAlternatives.length > 0 ? "green" : "gray"}
+                      colorScheme={filteredInStockAlternatives.length > 0 ? "green" : "gray"}
                       borderRadius="full"
                       px={2}
                       fontSize="11px"
                       fontWeight="800"
                     >
-                      {inStockAlternatives.length}
+                      {filteredInStockAlternatives.length}
                     </Badge>
                   </HStack>
-                  {inStockAlternatives.length > 0 && (
-                    <Text fontSize="11px" color="gray.500" fontWeight="600">
-                      Ordenados por mayor stock disponible
-                    </Text>
-                  )}
+                  <HStack spacing={2} wrap="wrap">
+                    {altRoleCounts.hasRoles && (
+                      <SetRoleFilterPills
+                        value={altRoleFilter}
+                        onChange={setAltRoleFilter}
+                        counts={altRoleCounts}
+                      />
+                    )}
+                    {filteredInStockAlternatives.length > 0 && (
+                      <Text fontSize="11px" color="gray.500" fontWeight="600">
+                        Ordenados por compatibilidad y stock
+                      </Text>
+                    )}
+                  </HStack>
                 </Flex>
 
-                {inStockAlternatives.length === 0 ? (
+                {filteredInStockAlternatives.length === 0 ? (
                   <Box
                     bg="gray.50"
                     border="1px dashed"
@@ -434,16 +500,24 @@ export function KodoAlternativesModal({
                     p={3.5}
                   >
                     <Text fontSize="xs" color="gray.600" fontWeight="600">
-                      No encontramos equivalentes con stock positivo en SAP para{" "}
-                      <strong>{sigla || code}</strong> en este momento. Revisa las referencias
-                      equivalentes abajo o los vehículos compatibles para validar un cruce manual.
+                      {inStockAlternatives.length > 0 && altRoleFilter !== "all" ? (
+                        "No hay reemplazos con stock SAP para el filtro seleccionado. Cambia a \"Todos\" para ver los demás."
+                      ) : (
+                        <>
+                          No encontramos equivalentes con stock positivo en SAP para{" "}
+                          <strong>{sigla || code}</strong> en este momento. Revisa las referencias
+                          equivalentes abajo o los vehículos compatibles para validar un cruce manual.
+                        </>
+                      )}
                     </Text>
                   </Box>
                 ) : (
                   <VStack spacing={2.5} align="stretch">
-                    {inStockAlternatives.map((alt) => {
+                    {filteredInStockAlternatives.map((alt) => {
                       const sm = alt.sapMatch;
                       const finalPrice = Number(sm?.precioFinalConIgv || sm?.precioListaConIgv || 0);
+                      const isPartialOfSet =
+                        sourceIsSet && (alt.setRole === "Primario" || alt.setRole === "Secundario");
                       return (
                         <Box
                           key={`${alt.catalogo_id}-${sm?.itemCode}`}
@@ -497,6 +571,19 @@ export function KodoAlternativesModal({
                                 <Badge colorScheme="green" variant="solid" fontSize="10px" fontWeight="800">
                                   {sm?.marca || alt.marca}
                                 </Badge>
+                                <SetRoleBadge setRole={alt.setRole} fontSize="10px" />
+                                {isPartialOfSet && (
+                                  <Badge
+                                    bg="orange.50"
+                                    color="orange.800"
+                                    border="1px solid"
+                                    borderColor="orange.200"
+                                    fontSize="9.5px"
+                                    fontWeight="700"
+                                  >
+                                    Solo {alt.setRole.toLowerCase()} (pieza individual)
+                                  </Badge>
+                                )}
                                 {sm?.itemCode && (
                                   <Badge bg="white" color="gray.700" border="1px solid" borderColor="gray.200" fontSize="10px" fontWeight="700">
                                     #{sm.itemCode}
@@ -615,32 +702,36 @@ export function KodoAlternativesModal({
                   </VStack>
                 )}
 
-                {outOfStockAlternatives.length > 0 && (
+                {filteredOutOfStockAlternatives.length > 0 && (
                   <Box mt={3} pt={2.5} borderTop="1px dashed" borderColor="gray.200">
                     <Text fontSize="11px" fontWeight="700" color="gray.600" mb={1.5}>
-                      También en Kodo sin stock / no registrados en SAP ({outOfStockAlternatives.length}):
+                      También en Kodo sin stock / no registrados en SAP ({filteredOutOfStockAlternatives.length}):
                     </Text>
                     <HStack spacing={1.5} wrap="wrap">
-                      {outOfStockAlternatives.slice(0, 8).map((alt) => (
-                        <Badge
-                          key={alt.catalogo_id || `${alt.marca}-${alt.codigo}`}
-                          bg="gray.100"
-                          color="gray.700"
-                          border="1px solid"
-                          borderColor="gray.200"
-                          borderRadius="md"
-                          px={2}
-                          py={0.5}
-                          fontSize="10px"
-                          fontWeight="700"
-                          cursor="pointer"
-                          _hover={{ bg: "gray.200" }}
-                          onClick={() => handleCopy(alt.codigo)}
-                          title="Clic para copiar código referencial"
-                        >
-                          {alt.codigo} · {alt.marca} ({alt.sapMatch ? "SAP: 0 UND" : "No en SAP"})
-                        </Badge>
-                      ))}
+                      {filteredOutOfStockAlternatives.slice(0, 8).map((alt) => {
+                        const rStyle = getSetRoleBadgeStyle(alt.setRole);
+                        return (
+                          <Badge
+                            key={alt.catalogo_id || `${alt.marca}-${alt.codigo}`}
+                            bg="gray.100"
+                            color="gray.700"
+                            border="1px solid"
+                            borderColor="gray.200"
+                            borderRadius="md"
+                            px={2}
+                            py={0.5}
+                            fontSize="10px"
+                            fontWeight="700"
+                            cursor="pointer"
+                            _hover={{ bg: "gray.200" }}
+                            onClick={() => handleCopy(alt.codigo)}
+                            title="Clic para copiar código referencial"
+                          >
+                            {rStyle ? `[${rStyle.shortLabel}] ` : ""}
+                            {alt.codigo} · {alt.marca} ({alt.sapMatch ? "SAP: 0 UND" : "No en SAP"})
+                          </Badge>
+                        );
+                      })}
                     </HStack>
                   </Box>
                 )}
@@ -798,7 +889,7 @@ export function KodoAlternativesModal({
               {crossReferences.length > 0 && (
                 <Box bg="white" border="1px solid" borderColor="gray.200" borderRadius="xl" p={3.5}>
                   <Flex align="center" justify="space-between" mb={2.5} gap={2} wrap="wrap">
-                    <HStack spacing={2}>
+                    <HStack spacing={2} wrap="wrap">
                       <Box color="green.700">
                         <ArrowLeftRight size={16} />
                       </Box>
@@ -808,6 +899,16 @@ export function KodoAlternativesModal({
                       <Badge colorScheme="green" variant="subtle" borderRadius="full" px={2} fontSize="11px" fontWeight="800">
                         {crossReferencesTotal}
                       </Badge>
+                      {crossRefRoleCounts.hasRoles && (
+                        <SetRoleFilterPills
+                          value={refRoleFilter}
+                          onChange={(val) => {
+                            setRefRoleFilter(val);
+                            setShowAllRefs(false);
+                          }}
+                          counts={crossRefRoleCounts}
+                        />
+                      )}
                     </HStack>
 
                     <InputGroup size="xs" maxW="240px">
@@ -830,34 +931,51 @@ export function KodoAlternativesModal({
 
                   {filteredCrossRefs.length === 0 ? (
                     <Text fontSize="xs" color="gray.500">
-                      Sin coincidencias para "{refFilter}".
+                      Sin coincidencias para "{refFilter || refRoleFilter}".
                     </Text>
                   ) : (
                     <>
                       <SimpleGrid columns={{ base: 2, sm: 3, md: 4 }} spacing={1.5} maxH="220px" overflowY="auto" pr={1}>
-                        {(showAllRefs ? filteredCrossRefs : filteredCrossRefs.slice(0, 60)).map((ref, idx) => (
-                          <Box
-                            key={`${ref.marca}-${ref.codigo}-${idx}`}
-                            bg="gray.50"
-                            border="1px solid"
-                            borderColor="gray.200"
-                            borderRadius="lg"
-                            px={2.5}
-                            py={1.5}
-                            cursor="pointer"
-                            transition="all 0.12s"
-                            _hover={{ bg: "green.50", borderColor: "green.300" }}
-                            onClick={() => handleCopy(ref.codigo)}
-                            title="Clic para copiar código"
-                          >
-                            <Text fontSize="9.5px" fontWeight="800" color="gray.500" noOfLines={1} textTransform="uppercase">
-                              {ref.marca}
-                            </Text>
-                            <Text fontSize="xs" fontWeight="900" color="gray.900" noOfLines={1}>
-                              {ref.codigo}
-                            </Text>
-                          </Box>
-                        ))}
+                        {(showAllRefs ? filteredCrossRefs : filteredCrossRefs.slice(0, 60)).map((ref, idx) => {
+                          const refRoleStyle = getSetRoleBadgeStyle(ref.setRole);
+                          return (
+                            <Box
+                              key={`${ref.marca}-${ref.codigo}-${idx}`}
+                              bg="gray.50"
+                              border="1px solid"
+                              borderColor="gray.200"
+                              borderRadius="lg"
+                              px={2.5}
+                              py={1.5}
+                              cursor="pointer"
+                              transition="all 0.12s"
+                              _hover={{ bg: "green.50", borderColor: "green.300" }}
+                              onClick={() => handleCopy(ref.codigo)}
+                              title="Clic para copiar código"
+                            >
+                              <Flex justify="space-between" align="center" gap={1}>
+                                <Text fontSize="9.5px" fontWeight="800" color="gray.500" noOfLines={1} textTransform="uppercase">
+                                  {ref.marca}
+                                </Text>
+                                {refRoleStyle && (
+                                  <Badge
+                                    bg={refRoleStyle.bg}
+                                    color={refRoleStyle.color}
+                                    fontSize="8.5px"
+                                    fontWeight="800"
+                                    px={1}
+                                    borderRadius="sm"
+                                  >
+                                    {refRoleStyle.shortLabel}
+                                  </Badge>
+                                )}
+                              </Flex>
+                              <Text fontSize="xs" fontWeight="900" color="gray.900" noOfLines={1}>
+                                {ref.codigo}
+                              </Text>
+                            </Box>
+                          );
+                        })}
                       </SimpleGrid>
 
                       {filteredCrossRefs.length > 60 && !showAllRefs && (
@@ -880,7 +998,7 @@ export function KodoAlternativesModal({
               )}
 
               {/* SECCIÓN 4: OTROS EQUIVALENTES REFERENCIALES (SIN STOCK / NO EN SAP) */}
-              {outOfStockAlternatives.length > 0 && (
+              {filteredOutOfStockAlternatives.length > 0 && (
                 <Box bg="white" border="1px solid" borderColor="gray.200" borderRadius="xl" p={3}>
                   <Button
                     variant="ghost"
@@ -892,12 +1010,12 @@ export function KodoAlternativesModal({
                     fontWeight="700"
                     rightIcon={showOtherEquivalents ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
                   >
-                    Otros códigos equivalentes referenciales ({outOfStockAlternatives.length})
+                    Otros códigos equivalentes referenciales ({filteredOutOfStockAlternatives.length})
                   </Button>
                   <Collapse in={showOtherEquivalents} animateOpacity>
                     <Divider my={2} />
                     <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2}>
-                      {outOfStockAlternatives.slice(0, 16).map((alt) => (
+                      {filteredOutOfStockAlternatives.slice(0, 16).map((alt) => (
                         <Box
                           key={alt.catalogo_id}
                           bg="gray.50"
@@ -908,13 +1026,14 @@ export function KodoAlternativesModal({
                           py={2}
                         >
                           <Flex justify="space-between" align="center" gap={2}>
-                            <HStack spacing={1.5} minW={0}>
+                            <HStack spacing={1.5} minW={0} wrap="wrap">
                               <Text fontSize="xs" fontWeight="800" color="gray.800" noOfLines={1}>
                                 {alt.codigo}
                               </Text>
                               <Badge bg="gray.200" color="gray.700" fontSize="9px" fontWeight="700">
                                 {alt.marca}
                               </Badge>
+                              <SetRoleBadge setRole={alt.setRole} fontSize="9px" />
                             </HStack>
                             <Badge
                               colorScheme={alt.sapMatch ? "red" : "gray"}
