@@ -65,16 +65,41 @@ export const useProductById = () => {
 };
 
 // ===== PUENTE KODO EQUIVALENCIAS + STOCK SAP =====
+const KODO_ALTERNATIVES_STALE_MS = 1000 * 60 * 5;
+const KODO_GC_TIME_MS = 1000 * 60 * 15;
+
+export const getKodoAlternativesQueryKey = ({
+  code = "",
+  sigla = "",
+  marca = "",
+  catalogoId = "",
+} = {}) => ["kodoAlternatives", code, sigla, marca, catalogoId];
+
+export const prefetchKodoAlternatives = (
+  queryClient,
+  { code = "", sigla = "", marca = "", itemName = "", catalogoId = "" } = {}
+) => {
+  const hasTarget = Boolean(String(sigla || code || catalogoId || "").trim());
+  if (!queryClient || !hasTarget) return Promise.resolve();
+  return queryClient.prefetchQuery({
+    queryKey: getKodoAlternativesQueryKey({ code, sigla, marca, catalogoId }),
+    queryFn: () => getKodoAlternatives({ code, sigla, marca, itemName, catalogoId }),
+    staleTime: KODO_ALTERNATIVES_STALE_MS,
+    gcTime: KODO_GC_TIME_MS,
+  });
+};
+
 export const useKodoAlternatives = (
   { code = "", sigla = "", marca = "", itemName = "", catalogoId = "" } = {},
   enabled = false
 ) => {
   const hasTarget = Boolean(String(sigla || code || catalogoId || "").trim());
   return useQuery({
-    queryKey: ["kodoAlternatives", code, sigla, marca, catalogoId],
+    queryKey: getKodoAlternativesQueryKey({ code, sigla, marca, catalogoId }),
     queryFn: () => getKodoAlternatives({ code, sigla, marca, itemName, catalogoId }),
     enabled: Boolean(enabled && hasTarget),
-    staleTime: 1000 * 60 * 3,
+    staleTime: KODO_ALTERNATIVES_STALE_MS,
+    gcTime: KODO_GC_TIME_MS,
     retry: 1,
   });
 };
@@ -86,6 +111,7 @@ export const useKodoSearch = (q, { onlyActive = false, withStock = true } = {}, 
     queryFn: () => searchKodoByCode({ q: clean, onlyActive, withStock }),
     enabled: Boolean(enabled && clean.length >= 2),
     staleTime: 1000 * 60 * 2,
+    gcTime: KODO_GC_TIME_MS,
     retry: 1,
   });
 };

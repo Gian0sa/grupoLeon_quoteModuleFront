@@ -3880,13 +3880,38 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
               });
 
               const reconciledTotals = reconcileLineTotalsWithSap(preparedInStock, subtotalUSD);
-              const computedInStockProducts = preparedInStock.map((entry, idx) => {
+              const preparedConIGV = preparedInStock.map((entry, idx) => {
                 const lineTotalNum = entry.isTaxOnly ? 0 : (reconciledTotals[idx] ?? Number(entry.rawLineTotal.toFixed(2)));
-                const lineTotalConIGV = entry.isTaxOnly
+                const rawLineConIGV = entry.isTaxOnly
                   ? Number((entry.item.taxTotal ?? (entry.referentialNetLine * 0.18)).toFixed(2))
                   : ((entry.item.lineTotalConIGV !== undefined && Number(entry.item.lineTotalConIGV) > 0 && Math.abs(Number(entry.item.lineTotalConIGV) - lineTotalNum * 1.18) <= 0.15)
-                      ? Number(Number(entry.item.lineTotalConIGV).toFixed(2))
-                      : Number((lineTotalNum * 1.18).toFixed(2)));
+                      ? Number(entry.item.lineTotalConIGV)
+                      : (lineTotalNum * 1.18));
+                return { entry, lineTotalNum, rawLineConIGV };
+              });
+              const taxOnlyConIGVSum = preparedConIGV.reduce(
+                (acc, row) => acc + (row.entry.isTaxOnly ? row.rawLineConIGV : 0),
+                0
+              );
+              const targetTaxableConIGV = Math.max(0, Number((grandTotalUSD - taxOnlyConIGVSum).toFixed(2)));
+              const taxableConIGVEntries = [];
+              const taxableConIGVIndexMap = [];
+              preparedConIGV.forEach((row, idx) => {
+                if (!row.entry.isTaxOnly) {
+                  taxableConIGVEntries.push({ rawLineTotal: row.rawLineConIGV });
+                  taxableConIGVIndexMap.push(idx);
+                }
+              });
+              const reconciledTaxableConIGV = reconcileLineTotalsWithSap(taxableConIGVEntries, targetTaxableConIGV);
+              const reconciledConIGVByIdx = {};
+              taxableConIGVIndexMap.forEach((origIdx, k) => {
+                reconciledConIGVByIdx[origIdx] = reconciledTaxableConIGV[k];
+              });
+
+              const computedInStockProducts = preparedConIGV.map(({ entry, lineTotalNum, rawLineConIGV }, idx) => {
+                const lineTotalConIGV = entry.isTaxOnly
+                  ? Number(rawLineConIGV.toFixed(2))
+                  : (reconciledConIGVByIdx[idx] ?? Number(rawLineConIGV.toFixed(2)));
                 const lineSavingsConIGV = entry.isTaxOnly
                   ? 0
                   : Math.max(0, Number(((entry.qty * entry.listPriceConIGV) - lineTotalConIGV).toFixed(2)));

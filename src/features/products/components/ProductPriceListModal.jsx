@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Modal,
   ModalOverlay,
@@ -19,15 +20,27 @@ import {
 } from "@chakra-ui/react";
 import { Star, Check, AlertTriangle, ArrowLeftRight, Car } from "lucide-react";
 import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
+import { prefetchKodoAlternatives } from "../../catalog/hooks/queries/catalogQueries";
 import { KodoAlternativesModal } from "./KodoAlternativesModal";
 
 export function ProductPriceListModal({ product, isOpen, onClose }) {
+  const queryClient = useQueryClient();
   const { promotionsMap = {}, promotionsSapDb = null } = useGetPromotions();
   const {
     isOpen: isAltOpen,
     onOpen: onAltOpen,
     onClose: onAltClose,
   } = useDisclosure();
+
+  useEffect(() => {
+    if (!isOpen || !product) return;
+    prefetchKodoAlternatives(queryClient, {
+      code: product.ITEM_CODE || "",
+      sigla: product.SIGLA || "",
+      marca: product.MARCA || "",
+      itemName: product.ITEM_NAME || "",
+    });
+  }, [isOpen, product?.ITEM_CODE, product?.SIGLA, product?.MARCA, product?.ITEM_NAME, queryClient]);
 
   if (!isOpen || !product) return null;
   const {
