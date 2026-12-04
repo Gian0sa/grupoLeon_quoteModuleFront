@@ -24,7 +24,6 @@ import {
   Camera,
   ClipboardPaste,
   CreditCard,
-  ExternalLink,
   Layers,
   Pencil,
   RotateCcw,
@@ -35,14 +34,21 @@ import {
 } from "lucide-react";
 import {
   lookupKodoPlate,
-  ocrKodoPlateDocument,
   linkKodoPlateMapping,
+  linkSunarpPlateModel,
 } from "../services/kodoBridgeServices";
 import { useKodoVehicleModels } from "../hooks/queries/catalogQueries";
 import VehicleHeroCard from "./VehicleHeroCard";
 import { resolveVehicleVisualLocal } from "../utils/vehicleVisualResolver";
+import { dataUrlToFile, extractSunarpFromImageFile } from "../utils/sunarpLocalOcr";
 
-const SUNARP_URL = "https://consultavehicular.sunarp.gob.pe/consulta-vehicular/inicio";
+function cancelSunarpLookup(requestId) {
+  if (!requestId || typeof window === "undefined") return;
+  window.postMessage(
+    { type: "AUTOPARTES_SUNARP_CANCEL", requestId },
+    window.location.origin
+  );
+}
 
 const formatMoney = (val) => {
   const n = Number(val || 0);
@@ -71,6 +77,12 @@ export default function PlateLookupTabPanel({
   const [plateViewFilter, setPlateViewFilter] = useState("all");
   const [showAllPlateKits, setShowAllPlateKits] = useState(false);
   const [editingLink, setEditingLink] = useState(false);
+  const [sunarpPending, setSunarpPending] = useState(false);
+  const [sunarpExtStatus, setSunarpExtStatus] = useState("checking"); // "checking" | "ready" | "missing"
+  const [sunarpExtVersion, setSunarpExtVersion] = useState("");
+  const sunarpRequestRef = useRef(null);
+  const sunarpRequestTimeoutRef = useRef(null);
+  const sunarpPingResolverRef = useRef(null);
 
   const handleSelectHeroFilter = useCallback(
     (filterKey) => {
@@ -98,6 +110,203 @@ export default function PlateLookupTabPanel({
     return raw.filter((m) => String(m || "").trim().length >= 2 && !noise.has(String(m).toUpperCase()));
   }, [linkModelsRes]);
 
+  const analyzeDocumentFileRef = useRef(null);
+
+  useEffect(() => {
+    const onSunarpMessage = async (event) => {
+      if (event.source !== window || event.origin !== window.location.origin) return;
+      const message = event.data || {};
+
+      if (message.type === "AUTOPARTES_SUNARP_READY" || message.type === "AUTOPARTES_SUNARP_PONG") {
+        setSunarpExtStatus("ready");
+        if (message.version) {
+          setSunarpExtVersion(String(message.version).trim());
+        }
+        if (sunarpPingResolverRef.current) {
+          sunarpPingResolverRef.current(true);
+          sunarpPingResolverRef.current = null;
+        }
+        return;
+      }
+
+      if (message.type === "AUTOPARTES_SUNARP_ERROR" && message.requestId === "ping") {
+        setSunarpExtStatus("missing");
+        if (sunarpPingResolverRef.current) {
+          sunarpPingResolverRef.current(false, message.message);
+          sunarpPingResolverRef.current = null;
+        }
+        return;
+      }
+
+      if (!message.requestId || message.requestId !== sunarpRequestRef.current) return;
+
+      if (message.type === "AUTOPARTES_SUNARP_ACK") {
+        window.clearTimeout(sunarpRequestTimeoutRef.current);
+        sunarpRequestTimeoutRef.current = window.setTimeout(() => {
+          if (sunarpRequestRef.current !== message.requestId) return;
+          cancelSunarpLookup(message.requestId);
+          sunarpRequestRef.current = null;
+          setSunarpPending(false);
+          toast({
+            title: "La consulta SUNARP expiró",
+            description: "Se cerró la pestaña inactiva de SUNARP. Si exige verificación interactiva, vuelve a consultar y completa el reto en esa pestaña.",
+            status: "info",
+            duration: 5000,
+            position: "top-right",
+          });
+        }, 10 * 60 * 1000);
+        toast({
+          title: "SUNARP está consultando en segundo plano",
+          description: "La extensión enviará la búsqueda cuando SUNARP confirme la verificación. Solo abre esa pestaña si te pide resolver algo manualmente.",
+          status: "info",
+          duration: 5000,
+          isClosable: true,
+          position: "top-right",
+        });
+        return;
+      }
+
+      if (message.type === "AUTOPARTES_SUNARP_ERROR") {
+        cancelSunarpLookup(message.requestId);
+        sunarpRequestRef.current = null;
+        window.clearTimeout(sunarpRequestTimeoutRef.current);
+        setSunarpPending(false);
+        toast({
+          title: "No se pudo abrir SUNARP en segundo plano",
+          description: message.message || "Revisa que la extensión esté habilitada en Edge.",
+          status: "error",
+          duration: 4500,
+          position: "top-right",
+        });
+        return;
+      }
+
+      if (message.type === "AUTOPARTES_SUNARP_CLOSED") {
+        sunarpRequestRef.current = null;
+        window.clearTimeout(sunarpRequestTimeoutRef.current);
+        setSunarpPending(false);
+        toast({
+          title: "Se cerró la pestaña de SUNARP",
+          description: "Vuelve a consultar o usa Pegar captura para continuar.",
+          status: "info",
+          duration: 4000,
+          position: "top-right",
+        });
+        return;
+      }
+
+      if (message.type === "AUTOPARTES_SUNARP_RESULT_IMAGE") {
+        sunarpRequestRef.current = null;
+        window.clearTimeout(sunarpRequestTimeoutRef.current);
+        setSunarpPending(false);
+        const dataUrl = String(message.dataUrl || "");
+        const placa = String(message.placa || "").replace(/[^A-Z0-9]/gi, "").slice(0, 10);
+        if (dataUrl.startsWith("data:image/") && typeof analyzeDocumentFileRef.current === "function") {
+          try {
+            const imgFile = dataUrlToFile(dataUrl, `sunarp-${placa || "vehiculo"}.png`);
+            await analyzeDocumentFileRef.current(imgFile, placa, { modelOnly: true });
+            return;
+          } catch (_) {
+            // Si la conversión local falla, orienta al flujo manual con portapapeles
+          }
+        }
+        toast({
+          title: "SUNARP mostró la ficha como imagen",
+          description: "Haz clic derecho 'Copiar imagen' en la ficha de SUNARP (o Win + Shift + S) y pégala aquí con Ctrl + V.",
+          status: "info",
+          duration: 5500,
+          isClosable: true,
+          position: "top-right",
+        });
+        return;
+      }
+
+      if (message.type === "AUTOPARTES_SUNARP_IMAGE_ONLY") {
+        sunarpRequestRef.current = null;
+        window.clearTimeout(sunarpRequestTimeoutRef.current);
+        setSunarpPending(false);
+        toast({
+          title: "SUNARP mostró la ficha como imagen",
+          description: "Haz clic derecho 'Copiar imagen' en la ficha de SUNARP (o Win + Shift + S) y pégala aquí con Ctrl + V.",
+          status: "info",
+          duration: 5500,
+          isClosable: true,
+          position: "top-right",
+        });
+        return;
+      }
+
+      if (message.type !== "AUTOPARTES_SUNARP_RESULT") return;
+
+      const marca = String(message.marca || "").trim().slice(0, 80);
+      const modelo = String(message.modelo || "").trim().slice(0, 120);
+      const placa = String(message.placa || "").replace(/[^A-Z0-9]/gi, "").slice(0, 10);
+      sunarpRequestRef.current = null;
+      window.clearTimeout(sunarpRequestTimeoutRef.current);
+      setSunarpPending(false);
+
+      if (!marca || !modelo || !placa) {
+        toast({
+          title: "SUNARP no devolvió marca y modelo",
+          description: "Verifica que la consulta haya terminado y usa la captura manual si hace falta.",
+          status: "warning",
+          duration: 4000,
+          position: "top-right",
+        });
+        return;
+      }
+
+      setSavingLink(true);
+      setLinkMake(marca);
+      setLinkModel(modelo);
+      setLinkYear("");
+      setLinkMotor("");
+      try {
+        const result = await linkSunarpPlateModel({ placa, marca, modelo });
+        setPlateResult(result);
+        setPlateInput(result.placaDisplay || placa);
+        setEditingLink(false);
+        setPlateViewFilter("all");
+        setOnlyInStock(false);
+        setShowAllPlateKits(false);
+        toast({
+          title: `Vehículo identificado: ${marca} ${modelo}`,
+          description: `Se guardó la placa ${result.placaDisplay || placa} con marca y modelo para futuras consultas.`,
+          status: "success",
+          duration: 4000,
+          isClosable: true,
+          position: "top-right",
+        });
+      } catch (err) {
+        toast({
+          title: "No se pudo vincular el modelo",
+          description: err?.response?.data?.message || err.message,
+          status: "error",
+          duration: 3500,
+          position: "top-right",
+        });
+      } finally {
+        setSavingLink(false);
+      }
+    };
+
+    window.addEventListener("message", onSunarpMessage);
+    window.postMessage(
+      { type: "AUTOPARTES_SUNARP_PING", requestId: "ping" },
+      window.location.origin
+    );
+    const bootPingTimeout = window.setTimeout(() => {
+      setSunarpExtStatus((prev) => (prev === "ready" ? "ready" : "missing"));
+    }, 800);
+
+    return () => {
+      window.removeEventListener("message", onSunarpMessage);
+      window.clearTimeout(bootPingTimeout);
+      window.clearTimeout(sunarpRequestTimeoutRef.current);
+      cancelSunarpLookup(sunarpRequestRef.current);
+    };
+  }, [toast]);
+
   const cleanPlate = plateInput.trim().toUpperCase().replace(/[^A-Z0-9-]/g, "");
 
   const handleLookupPlate = async (e) => {
@@ -119,8 +328,13 @@ export default function PlateLookupTabPanel({
     setOnlyInStock(false);
     setShowAllPlateKits(false);
     try {
-      const res = await lookupKodoPlate(norm);
+      // Primero usamos la caché local. Si no existe la placa, SUNARP se abre
+      // automáticamente en una pestaña de fondo mediante la extensión.
+      const res = await lookupKodoPlate(norm, { skipExternalProvider: true });
       setPlateResult(res);
+      const hasVehicleIdentity = Boolean(
+        res?.found && String(res?.vehicle?.marca || "").trim() && String(res?.vehicle?.modelo || "").trim()
+      );
       if (res?.found && res?.vehicle) {
         setLinkMake(res.vehicle.marca || "");
         setLinkModel(res.vehicle.modelo || "");
@@ -132,6 +346,7 @@ export default function PlateLookupTabPanel({
         setLinkYear("");
         setLinkMotor("");
       }
+      if (!hasVehicleIdentity) await handleStartSunarpBackground(norm);
     } catch (err) {
       toast({
         title: "No se pudo consultar la placa",
@@ -146,7 +361,7 @@ export default function PlateLookupTabPanel({
   };
 
   const analyzeDocumentFile = useCallback(
-    async (file) => {
+    async (file, overridePlate = "", { modelOnly = false } = {}) => {
       if (!file) return;
       setLoadingOcr(true);
       setEditingLink(false);
@@ -154,9 +369,61 @@ export default function PlateLookupTabPanel({
       setOnlyInStock(false);
       setShowAllPlateKits(false);
       try {
-        const res = await ocrKodoPlateDocument(file);
+        const fallbackPlate = String(overridePlate || cleanPlate.replace(/-/g, ""))
+          .replace(/[^A-Z0-9]/gi, "")
+          .toUpperCase();
+
+        // OCR 100% local en el navegador (no envía la imagen a servicios externos ni guarda datos del propietario)
+        let localVehicle = null;
+        try {
+          localVehicle = await extractSunarpFromImageFile(file, fallbackPlate);
+        } catch (_) {
+          localVehicle = null;
+        }
+
+        let res = null;
+        const detectedPlate = String(localVehicle?.placa || fallbackPlate || "")
+          .replace(/[^A-Z0-9]/gi, "")
+          .toUpperCase();
+
+        if (
+          localVehicle?.marca &&
+          localVehicle?.modelo &&
+          detectedPlate.length >= 5 &&
+          detectedPlate.length <= 8
+        ) {
+          if (!modelOnly && (localVehicle.anio || localVehicle.combustible)) {
+            res = await linkKodoPlateMapping({
+              placa: detectedPlate,
+              marca: localVehicle.marca,
+              modelo: localVehicle.modelo,
+              anio: localVehicle.anio || "",
+              motor: localVehicle.motor || "",
+              combustible: localVehicle.combustible || "",
+            });
+          } else {
+            res = await linkSunarpPlateModel({
+              placa: detectedPlate,
+              marca: localVehicle.marca,
+              modelo: localVehicle.modelo,
+            });
+          }
+        } else {
+          toast({
+            title: "No se pudo leer marca y modelo de la ficha",
+            description: "La imagen se procesó solo localmente (sin enviarla a servicios externos). Prueba con la ficha completa o vincula marca y modelo manualmente.",
+            status: "warning",
+            duration: 4500,
+            isClosable: true,
+            position: "top-right",
+          });
+          return;
+        }
+
         if (res?.placaDisplay) {
           setPlateInput(res.placaDisplay);
+        } else if (detectedPlate.length === 6 && !cleanPlate) {
+          setPlateInput(`${detectedPlate.slice(0, 3)}-${detectedPlate.slice(3)}`);
         }
         setPlateResult(res);
         if (res?.found && res?.vehicle) {
@@ -177,7 +444,7 @@ export default function PlateLookupTabPanel({
         } else {
           toast({
             title: "No se pudo leer el vehículo",
-            description: res?.message || "Prueba con una foto más nítida de la Tarjeta de Propiedad o captura SUNARP.",
+            description: res?.message || "Prueba con una foto más nítida de la Tarjeta de Propiedad o copia la imagen de SUNARP.",
             status: "warning",
             duration: 4000,
             position: "top-right",
@@ -195,8 +462,12 @@ export default function PlateLookupTabPanel({
         setLoadingOcr(false);
       }
     },
-    [toast]
+    [cleanPlate, toast]
   );
+
+  useEffect(() => {
+    analyzeDocumentFileRef.current = analyzeDocumentFile;
+  }, [analyzeDocumentFile]);
 
   const handleFileSelected = async (e) => {
     const file = e.target.files?.[0];
@@ -252,9 +523,9 @@ export default function PlateLookupTabPanel({
       }
       toast({
         title: "No hay captura en el portapapeles",
-        description: "Primero recorta el resultado de SUNARP con Win + Shift + S y vuelve a pulsar Pegar captura.",
+        description: "En SUNARP haz clic derecho 'Copiar imagen' (o recorta con Win + Shift + S) y vuelve a pulsar Pegar.",
         status: "warning",
-        duration: 3500,
+        duration: 3800,
         position: "top-right",
       });
     } catch {
@@ -268,26 +539,76 @@ export default function PlateLookupTabPanel({
     }
   };
 
-  const handleOpenSunarp = () => {
-    const plateToCopy = plateResult?.placaNorm || cleanPlate.replace(/-/g, "");
-    if (plateToCopy) {
-      navigator.clipboard?.writeText(plateToCopy).catch(() => {});
+  async function handleStartSunarpBackground(plateValue = cleanPlate) {
+    const placa = String(plateValue || "")
+      .replace(/[^A-Z0-9]/gi, "")
+      .toUpperCase();
+    if (placa.length < 5 || placa.length > 8) {
+      toast({ title: "Ingresa una placa válida", status: "warning", duration: 2400, position: "top-right" });
+      return;
+    }
+
+    // Ping rápido (<700ms) para verificar que la extensión está activa antes de bloquear la UI
+    const bridgeAlive = await new Promise((resolve) => {
+      let settled = false;
+      const done = (ok, errMsg = "") => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok, errMsg });
+      };
+      sunarpPingResolverRef.current = done;
+      window.postMessage(
+        { type: "AUTOPARTES_SUNARP_PING", requestId: "ping" },
+        window.location.origin
+      );
+      window.setTimeout(() => {
+        if (sunarpPingResolverRef.current === done) {
+          sunarpPingResolverRef.current = null;
+        }
+        done(false);
+      }, 700);
+    });
+
+    if (!bridgeAlive.ok) {
+      setSunarpExtStatus("missing");
       toast({
-        title: `Placa ${plateResult?.placaDisplay || plateToCopy} copiada`,
-        description: "Pégala en la ventana de SUNARP, resuelve el captcha, recorta con Win+Shift+S y pulsa Pegar captura (o Ctrl+V).",
-        status: "info",
-        duration: 4500,
+        title: "Extensión SUNARP no detectada en Edge",
+        description:
+          bridgeAlive.errMsg ||
+          "Instálala una sola vez desde Microsoft Edge Add-ons (o solicita a TI su instalación administrada por política) y presiona F5.",
+        status: "warning",
+        duration: 6500,
         isClosable: true,
         position: "top-right",
       });
+      return;
     }
-    // Abre SUNARP en ventana flotante lateral para no tapar el catálogo
-    window.open(
-      SUNARP_URL,
-      "sunarp_consulta_oficial",
-      "popup=yes,width=980,height=760,left=120,top=80,noopener,noreferrer"
+
+    setSunarpExtStatus("ready");
+    const requestId = typeof window.crypto?.randomUUID === "function"
+      ? window.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    sunarpRequestRef.current = requestId;
+    setSunarpPending(true);
+    window.postMessage(
+      { type: "AUTOPARTES_SUNARP_START", requestId, placa },
+      window.location.origin
     );
-  };
+    sunarpRequestTimeoutRef.current = window.setTimeout(() => {
+      if (sunarpRequestRef.current !== requestId) return;
+      cancelSunarpLookup(requestId);
+      sunarpRequestRef.current = null;
+      setSunarpPending(false);
+      toast({
+        title: "La extensión SUNARP no respondió a tiempo",
+        description: "Recarga la extensión en edge://extensions, presiona F5 aquí y vuelve a intentar.",
+        status: "warning",
+        duration: 5500,
+        isClosable: true,
+        position: "top-right",
+      });
+    }, 3500);
+  }
 
   const handleSavePlateLink = async (e) => {
     e?.preventDefault();
@@ -336,7 +657,18 @@ export default function PlateLookupTabPanel({
     }
   };
 
+  const handleCancelSunarp = () => {
+    cancelSunarpLookup(sunarpRequestRef.current);
+    sunarpRequestRef.current = null;
+    window.clearTimeout(sunarpRequestTimeoutRef.current);
+    setSunarpPending(false);
+  };
+
   const handleClear = () => {
+    cancelSunarpLookup(sunarpRequestRef.current);
+    sunarpRequestRef.current = null;
+    window.clearTimeout(sunarpRequestTimeoutRef.current);
+    setSunarpPending(false);
     setPlateInput("");
     setPlateResult(null);
     setEditingLink(false);
@@ -372,6 +704,8 @@ export default function PlateLookupTabPanel({
   const sourceBadgeLabel =
     plateResult?.fromVision
       ? "Lectura IA (TIVe / SUNARP)"
+      : plateResult?.fromSunarp
+        ? "SUNARP oficial (marca y modelo)"
       : plateResult?.fromCache
         ? "Caché propio BD (<10ms)"
         : vehicle?.fuente?.startsWith("api_")
@@ -393,15 +727,28 @@ export default function PlateLookupTabPanel({
       >
         <VStack spacing={3} align="stretch">
           <FormControl>
-            <FormLabel fontSize="11px" fontWeight="800" color="gray.600" textTransform="uppercase" letterSpacing="wide" mb={1.5}>
-              Placa del vehículo (Perú)
-            </FormLabel>
+            <Flex justify="space-between" align="center" wrap="wrap" gap={2} mb={1.5}>
+              <FormLabel fontSize="11px" fontWeight="800" color="gray.600" textTransform="uppercase" letterSpacing="wide" mb={0}>
+                Placa del vehículo (Perú)
+              </FormLabel>
+              {sunarpExtStatus === "ready" && (
+                <Badge colorScheme="green" variant="subtle" fontSize="10px" fontWeight="800" px={2} py={0.5} borderRadius="full">
+                  Extensión Edge activa{sunarpExtVersion ? ` v${sunarpExtVersion}` : ""}
+                </Badge>
+              )}
+              {sunarpExtStatus === "missing" && (
+                <Badge colorScheme="orange" variant="subtle" fontSize="10px" fontWeight="800" px={2} py={0.5} borderRadius="full">
+                  Extensión Edge no detectada
+                </Badge>
+              )}
+            </Flex>
             <Flex direction={{ base: "column", sm: "row" }} gap={2} align="stretch">
               <InputGroup size="md" flex="1">
                 <InputLeftElement pointerEvents="none" color="green.700">
                   <CreditCard size={17} />
                 </InputLeftElement>
                 <Input
+                  isDisabled={sunarpPending}
                   value={plateInput}
                   onChange={(e) =>
                     setPlateInput(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 9))
@@ -443,6 +790,7 @@ export default function PlateLookupTabPanel({
                   fontSize="sm"
                   leftIcon={<Search size={15} />}
                   isLoading={loadingLookup}
+                  isDisabled={sunarpPending}
                   loadingText="Consultando..."
                   flex={{ base: "1", sm: "none" }}
                 >
@@ -489,21 +837,6 @@ export default function PlateLookupTabPanel({
               <Button
                 type="button"
                 size="sm"
-                bg="#126C36"
-                color="white"
-                _hover={{ bg: "#0e572b" }}
-                borderRadius="xl"
-                fontWeight="800"
-                fontSize="xs"
-                rightIcon={<ExternalLink size={13} />}
-                onClick={handleOpenSunarp}
-              >
-                1. Abrir SUNARP Oficial
-              </Button>
-
-              <Button
-                type="button"
-                size="sm"
                 variant="outline"
                 borderColor="green.600"
                 color="green.800"
@@ -514,10 +847,10 @@ export default function PlateLookupTabPanel({
                 fontSize="xs"
                 leftIcon={<ClipboardPaste size={15} />}
                 isLoading={loadingOcr}
-                loadingText="Mapeando con IA..."
+                loadingText="Leyendo ficha..."
                 onClick={handlePasteFromClipboard}
               >
-                2. Pegar captura SUNARP (o Ctrl+V)
+                Pegar ficha SUNARP (o Ctrl+V)
               </Button>
 
               <Button
@@ -538,9 +871,20 @@ export default function PlateLookupTabPanel({
             </HStack>
 
             <Text fontSize="11px" color="gray.500" fontWeight="500">
-              También puedes pegar una captura de SUNARP con <Text as="kbd" fontWeight="800" color="green.700">Ctrl+V</Text>. La imagen se analiza al instante con IA y no se guarda.
+              La consulta automática trabaja en una pestaña inactiva. Si SUNARP exige una verificación interactiva, tendrás que activarla; la extensión no resuelve CAPTCHAs. El OCR corre solo localmente y no guarda datos del propietario.
             </Text>
           </Flex>
+
+          {sunarpExtStatus === "missing" && (
+            <Box bg="orange.50" border="1px solid" borderColor="orange.200" borderRadius="xl" px={3.5} py={2.5}>
+              <Text fontSize="xs" fontWeight="800" color="orange.900" mb={0.5}>
+                Extensión "Autopartes - Consulta SUNARP" no instalada en Edge
+              </Text>
+              <Text fontSize="11px" color="orange.800">
+                Para consultar placas nuevas automáticamente en segundo plano: instala la extensión una sola vez desde <strong>Microsoft Edge Add-ons</strong> y presiona <strong>F5</strong>. En PCs administradas por la empresa, el área de TI puede desplegarla por política de Edge (<code>ExtensionInstallForcelist</code>). En entorno local, cárgala en <code>edge://extensions</code> (Modo desarrollador).
+              </Text>
+            </Box>
+          )}
         </VStack>
       </Box>
 
@@ -551,7 +895,7 @@ export default function PlateLookupTabPanel({
             <Spinner size="lg" color="green.600" thickness="3px" />
             <Text fontSize="sm" fontWeight="800" color="gray.800">
               {loadingOcr
-                ? "Leyendo Tarjeta de Propiedad con IA y buscando filtros compatibles..."
+                ? "Leyendo ficha SUNARP / Tarjeta de Propiedad y buscando filtros compatibles..."
                 : "Consultando placa en catálogo y verificando stock real en SAP..."}
             </Text>
             <Text fontSize="xs" color="gray.500">
@@ -559,6 +903,39 @@ export default function PlateLookupTabPanel({
             </Text>
           </VStack>
         </Box>
+      )}
+
+      {sunarpPending && (
+        <Flex
+          bg="green.50"
+          border="1px solid"
+          borderColor="green.200"
+          borderRadius="lg"
+          px={3}
+          py={2}
+          align="center"
+          justify="space-between"
+          gap={3}
+          wrap="wrap"
+        >
+          <HStack spacing={2.5} flex="1">
+            <Spinner size="xs" color="green.700" />
+            <Text fontSize="xs" color="green.900" fontWeight="700">
+              SUNARP está consultando en una pestaña inactiva. Si exige una verificación interactiva (CAPTCHA), cambia a esa pestaña y complétala; la extensión no resuelve ni evade CAPTCHAs.
+            </Text>
+          </HStack>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            colorScheme="green"
+            borderRadius="md"
+            fontWeight="800"
+            onClick={handleCancelSunarp}
+          >
+            Cancelar
+          </Button>
+        </Flex>
       )}
 
       {/* CASO A: PLACA AÚN NO REGISTRADA EN CACHÉ -> GUÍA EN 1 CLIC (SUNARP + OCR + VÍNCULO RÁPIDO) */}
@@ -570,9 +947,14 @@ export default function PlateLookupTabPanel({
                 <Badge bg="gray.900" color="white" px={3} py={1} borderRadius="md" fontSize="xs" fontWeight="900" letterSpacing="wider">
                   {plateResult.placaDisplay || cleanPlate}
                 </Badge>
-                <Text fontSize="sm" fontWeight="800" color="gray.800">
-                  Esta placa aún no está en tu base de placas
-                </Text>
+                <VStack align="start" spacing={0}>
+                  <Text fontSize="sm" fontWeight="800" color="gray.800">
+                    Esta placa aún no está en tu base de placas
+                  </Text>
+                  <Text fontSize="11px" color="gray.500">
+                    No se encontró en la caché local. SUNARP se consulta en segundo plano para guardar marca y modelo y cargar las equivalencias.
+                  </Text>
+                </VStack>
               </HStack>
               <Badge colorScheme="blue" variant="subtle" fontSize="10px" fontWeight="800" px={2.5} py={0.5} borderRadius="full">
                 Se guarda para futuras consultas
@@ -586,23 +968,9 @@ export default function PlateLookupTabPanel({
                     Opción 1: Consultar en SUNARP oficial o subir foto TIVe
                   </Text>
                   <Text fontSize="11.5px" color="gray.600">
-                    SUNARP exige captcha humano. Abre la consulta oficial (copiamos la placa por ti) o sube una captura/foto de la Tarjeta de Propiedad para que nuestra IA la lea en 2 segundos.
+                    La consulta automática corre en una pestaña inactiva. Si SUNARP pide una verificación interactiva, tendrás que cambiar a esa pestaña; si ya tienes una ficha, puedes pegarla aquí.
                   </Text>
                   <HStack spacing={2} pt={1} wrap="wrap">
-                    <Button
-                      size="xs"
-                      h="30px"
-                      px={3}
-                      bg="#126C36"
-                      color="white"
-                      _hover={{ bg: "#0e572b" }}
-                      borderRadius="lg"
-                      fontWeight="800"
-                      rightIcon={<ExternalLink size={12} />}
-                      onClick={handleOpenSunarp}
-                    >
-                      1. Abrir ventana SUNARP
-                    </Button>
                     <Button
                       size="xs"
                       h="30px"
@@ -617,7 +985,7 @@ export default function PlateLookupTabPanel({
                       leftIcon={<ClipboardPaste size={12} />}
                       onClick={handlePasteFromClipboard}
                     >
-                      2. Pegar captura (Ctrl+V)
+                      Pegar ficha (Ctrl+V)
                     </Button>
                     <Button
                       size="xs"
@@ -634,6 +1002,11 @@ export default function PlateLookupTabPanel({
                       Subir TIVe
                     </Button>
                   </HStack>
+                  {sunarpExtStatus === "missing" && (
+                    <Text fontSize="10.5px" color="gray.500">
+                      Instala la extensión desde Microsoft Edge Add-ons (o política corporativa de Edge) y presiona F5 para activar la consulta en pestaña inactiva. Mientras tanto puedes pegar una ficha o subir una foto TIVe para OCR local.
+                    </Text>
+                  )}
                 </VStack>
               </Box>
 

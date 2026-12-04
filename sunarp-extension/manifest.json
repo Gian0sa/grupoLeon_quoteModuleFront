@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Autopartes - Consulta SUNARP",
+  "version": "1.0.4",
+  "description": "Precarga la placa en SUNARP y devuelve al catálogo únicamente marca y modelo.",
+  "permissions": ["tabs", "storage", "scripting"],
+  "host_permissions": [
+    "https://consultavehicular.sunarp.gob.pe/*",
+    "https://app.autopartes.pe/*",
+    "https://pruebas.autopartes.pe/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://app.autopartes.pe/*",
+        "https://pruebas.autopartes.pe/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": ["catalog-bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://consultavehicular.sunarp.gob.pe/*"],
+      "js": ["sunarp-network-bridge.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://consultavehicular.sunarp.gob.pe/*"],
+      "js": ["sunarp-page.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

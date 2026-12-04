@@ -11,8 +11,6 @@ import { ClientSpecialPricesModal } from "./ClientSpecialPricesModal";
 import { TaxOnlyConfirmModal } from "./TaxOnlyConfirmModal";
 import { KodoAlternativesModal } from "../../products/components/KodoAlternativesModal";
 import { buildQuoteItemFromSapMatch } from "../../catalog/services/kodoBridgeServices";
-import { prefetchKodoAlternatives } from "../../catalog/hooks/queries/catalogQueries";
-import { useQueryClient } from "@tanstack/react-query";
 import PackagingHelper from "./PackagingHelper";
 import { useIsAdmin } from "../../../shared/utils/permissions";
 import { useAuthStore } from "../../../features/auth/stores/useAuthStore";
@@ -87,18 +85,7 @@ export default function SapItemGrid({
   const [showTaxOnlyControls, setShowTaxOnlyControls] = useState(false);
   const [isTaxOnlyConfirmOpen, setIsTaxOnlyConfirmOpen] = useState(false);
   const [alternativesTarget, setAlternativesTarget] = useState(null);
-  const queryClient = useQueryClient();
   const toast = useToast();
-
-  const handlePrefetchAlternatives = (target) => {
-    if (!target) return;
-    prefetchKodoAlternatives(queryClient, {
-      code: target.code || target.itemCode || target.id || "",
-      sigla: target.sigla || target.Sigla || "",
-      marca: target.marca || target.Marca || "",
-      itemName: target.name || target.productName || target.description || "",
-    });
-  };
 
   const handleReplaceOutOfStockItem = (sapMatch, kodoAlt) => {
     if (!alternativesTarget || !sapMatch) return;
@@ -1292,8 +1279,6 @@ export default function SapItemGrid({
                                 fontSize="10px"
                                 fontWeight="800"
                                 borderRadius="md"
-                                onMouseEnter={() => handlePrefetchAlternatives(item)}
-                                onFocus={() => handlePrefetchAlternatives(item)}
                                 onClick={() => setAlternativesTarget(item)}
                               >
                                 Sustituir con stock
@@ -1757,8 +1742,6 @@ export default function SapItemGrid({
                           borderRadius="md"
                           fontSize="10.5px"
                           fontWeight="800"
-                          onMouseEnter={() => handlePrefetchAlternatives(p)}
-                          onFocus={() => handlePrefetchAlternatives(p)}
                           onClick={() => setAlternativesTarget(p)}
                         >
                           Sustituir con stock

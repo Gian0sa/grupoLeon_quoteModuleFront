@@ -8,6 +8,7 @@
     "build": "node --max-old-space-size=4096 ./node_modules/vite/bin/vite.js build",
     "build:qa": "node --max-old-space-size=4096 ./node_modules/vite/bin/vite.js build --mode qa",
     "preview": "vite preview",
+    "package:sunarp-extension": "node scripts/package-sunarp-extension.mjs",
     "test:checkin-memory": "node --test tests/checkinMemory.test.cjs"
   },
   "dependencies": {

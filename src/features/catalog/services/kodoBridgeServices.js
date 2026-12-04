@@ -123,9 +123,11 @@ export const searchKodoKits = async ({ q = "", offset = 0 }) => {
   return data;
 };
 
-export const lookupKodoPlate = async (placa) => {
+export const lookupKodoPlate = async (placa, { skipExternalProvider = false } = {}) => {
   const clean = String(placa || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const { data } = await axiosInstance.get(`/catalogModule/kodo/placa/${encodeURIComponent(clean)}`);
+  const { data } = await axiosInstance.get(`/catalogModule/kodo/placa/${encodeURIComponent(clean)}`, {
+    params: skipExternalProvider ? { skipExternalProvider: "true" } : undefined,
+  });
   return data;
 };
 
@@ -147,6 +149,15 @@ export const linkKodoPlateMapping = async ({ placa, marca, modelo = "", anio = "
     anio,
     motor,
     combustible,
+  });
+  return data;
+};
+
+export const linkSunarpPlateModel = async ({ placa, marca, modelo }) => {
+  const { data } = await axiosInstance.post("/catalogModule/kodo/placa/sunarp-model", {
+    placa,
+    marca,
+    modelo,
   });
   return data;
 };
