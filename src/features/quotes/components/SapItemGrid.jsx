@@ -17,7 +17,7 @@ import { useAuthStore } from "../../../features/auth/stores/useAuthStore";
 import { useQuoteStore } from "../stores/quoteStore";
 import { formatThousands, isItemTaxOnly } from "../../../shared/utils/quoteCalculator";
 import { useGetPromotions, useClientSpecialPrices } from "../hooks/queries/quotesQueries";
-import { isSpecialAgreementItem, resolveSpecialDiscountPct } from "../utils/discountBreakdown";
+import { isSpecialAgreementItem, resolveSpecialDiscountPct, resolveLiveSapPromo } from "../utils/discountBreakdown";
 
 const money = (val, currency = "USD") => {
   const num = Number(val || 0);
@@ -121,7 +121,7 @@ export default function SapItemGrid({
     isAdmin;
   const hasAnyTaxOnlyItem = Array.isArray(products) && products.some((p) => isItemTaxOnly(p));
   const isTaxOnlyModeVisible = Boolean(canToggleTaxOnly && (showTaxOnlyControls || hasAnyTaxOnlyItem));
-  const { promotionsMap = {} } = useGetPromotions();
+  const { promotionsMap = {}, promotionsSapDb = null } = useGetPromotions();
 
   const clientCardCode = client?.CardCode || client?.cardCode || client?.sapCode || "";
   const {
@@ -242,10 +242,22 @@ export default function SapItemGrid({
     const hasSapPrice = rawPrice > 0;
     const effectivePrice = rawPrice;
 
-    const promoInfo = promotionsMap[itemId] || promotionsMap[selectedItem.code] || null;
-    const promoDiscount = selectedItem.promoDiscount || promoInfo?.discountPct || 0;
-    const promoPrice = selectedItem.promoPrice || promoInfo?.promoPrice || promoInfo?.promoPriceNeto || null;
-    const promoPriceConIGV = selectedItem.promoPriceConIGV || promoInfo?.promoPriceConIGV || promoInfo?.U_US_PROMO || (promoPrice ? Number((promoPrice * 1.18).toFixed(2)) : null);
+    const promoInfo = isSpecial
+      ? null
+      : resolveLiveSapPromo(
+          {
+            ...selectedItem,
+            ITEM_CODE: itemId,
+            PRECIO_LISTA: effectivePrice,
+            DESCUENTO_PCT: selectedItem.discount || 0,
+            SAP_COMPANYDB: selectedItem.sapCompanyDb || selectedItem.raw?.SAP_COMPANYDB || null,
+          },
+          promotionsMap,
+          promotionsSapDb
+        );
+    const promoDiscount = isSpecial ? 0 : Number(promoInfo?.discountPct || 0);
+    const promoPrice = isSpecial ? null : (promoInfo?.promoPrice || promoInfo?.promoPriceNeto || null);
+    const promoPriceConIGV = isSpecial ? null : (promoInfo?.promoPriceConIGV || promoInfo?.U_US_PROMO || (promoPrice ? Number((promoPrice * 1.18).toFixed(2)) : null));
     const campaignName = isSpecial
       ? "Convenio Cliente"
       : (selectedItem.campaignName || promoInfo?.campaignName || (promoDiscount > 0 || promoPriceConIGV > 0 ? "Oferta del Mes" : undefined));
@@ -290,8 +302,10 @@ export default function SapItemGrid({
       promoPrice: isSpecial ? null : promoPrice,
       promoPriceConIGV: isSpecial ? null : promoPriceConIGV,
       promoPriceNeto: isSpecial ? null : promoPrice,
-      totalDiscountPct: isSpecial ? specialDiscount : (selectedItem.totalDiscountPct || promoInfo?.totalDiscountPct || 0),
+      totalDiscountPct: isSpecial ? specialDiscount : (promoInfo?.totalDiscountPct || selectedItem.totalDiscountPct || 0),
       U_US_PROMO: isSpecial ? null : (promoPriceConIGV || promoPrice),
+      promoChecked: isSpecial ? false : Boolean(selectedItem.promoChecked),
+      sapCompanyDb: selectedItem.sapCompanyDb || selectedItem.raw?.SAP_COMPANYDB || null,
       campaignName,
       isSpecialPrice: isSpecial,
       specialDiscount,
@@ -623,20 +637,17 @@ export default function SapItemGrid({
               : 0;
             const sapDisc = isOutOfStock ? 0 : Number(item.discount || item.sapDiscount || 0);
 
-            const promoInfo = promotionsMap[itemCode] || null;
-            const promoDisc = (isOutOfStock || isSpecial) ? 0 : Number(item.promoDiscount || promoInfo?.discountPct || 0);
+            const promoInfo = resolveLiveSapPromo(item, promotionsMap, promotionsSapDb);
+            const promoDisc = (isOutOfStock || isSpecial) ? 0 : Number(promoInfo?.discountPct || 0);
             const targetPromoPriceConIGV = (!isOutOfStock && !isSpecial) && (
-              (item.promoPriceConIGV && Number(item.promoPriceConIGV) > 0) ? Number(item.promoPriceConIGV) :
               (promoInfo?.promoPriceConIGV && Number(promoInfo.promoPriceConIGV) > 0) ? Number(promoInfo.promoPriceConIGV) :
-              (item.U_US_PROMO && Number(item.U_US_PROMO) > 0) ? Number(item.U_US_PROMO) :
               (promoInfo?.U_US_PROMO && Number(promoInfo.U_US_PROMO) > 0) ? Number(promoInfo.U_US_PROMO) :
-              (item.promoPrice && Number(item.promoPrice) > 0 && !item.promoPriceNeto) ? Number((Number(item.promoPrice) * 1.18).toFixed(2)) :
               (promoInfo?.promoPrice && Number(promoInfo.promoPrice) > 0 && !promoInfo?.promoPriceNeto) ? Number((Number(promoInfo.promoPrice) * 1.18).toFixed(2)) :
               null
             );
             const targetPromoNeto = targetPromoPriceConIGV
               ? Number((targetPromoPriceConIGV / 1.18).toFixed(6))
-              : ((!isOutOfStock && !isSpecial) ? (item.promoPriceNeto && Number(item.promoPriceNeto) > 0 ? Number(item.promoPriceNeto) : (promoInfo?.promoPriceNeto && Number(promoInfo.promoPriceNeto) > 0 ? Number(promoInfo.promoPriceNeto) : null)) : null);
+              : ((!isOutOfStock && !isSpecial) ? (promoInfo?.promoPriceNeto && Number(promoInfo.promoPriceNeto) > 0 ? Number(promoInfo.promoPriceNeto) : null) : null);
             const hasPromoPrice = Boolean(!isOutOfStock && !isSpecial && (targetPromoNeto > 0 || targetPromoPriceConIGV > 0));
             let addDisc = isOutOfStock ? 0 : Number(Number(item.lineDiscount || 0).toFixed(2));
             const hasPromo = Boolean(hasPromoPrice || promoDisc > 0);
@@ -1106,20 +1117,17 @@ export default function SapItemGrid({
                     : 0;
                   const sapDisc = isOutOfStock ? 0 : Number(item.discount || item.sapDiscount || 0);
 
-                  const promoInfo = promotionsMap[itemCode] || null;
-                  const promoDisc = (isOutOfStock || isSpecial) ? 0 : Number(item.promoDiscount || promoInfo?.discountPct || 0);
+                  const promoInfo = resolveLiveSapPromo(item, promotionsMap, promotionsSapDb);
+                  const promoDisc = (isOutOfStock || isSpecial) ? 0 : Number(promoInfo?.discountPct || 0);
                   const targetPromoPriceConIGV = (!isOutOfStock && !isSpecial) && (
-                    (item.promoPriceConIGV && Number(item.promoPriceConIGV) > 0) ? Number(item.promoPriceConIGV) :
                     (promoInfo?.promoPriceConIGV && Number(promoInfo.promoPriceConIGV) > 0) ? Number(promoInfo.promoPriceConIGV) :
-                    (item.U_US_PROMO && Number(item.U_US_PROMO) > 0) ? Number(item.U_US_PROMO) :
                     (promoInfo?.U_US_PROMO && Number(promoInfo.U_US_PROMO) > 0) ? Number(promoInfo.U_US_PROMO) :
-                    (item.promoPrice && Number(item.promoPrice) > 0 && !item.promoPriceNeto) ? Number((Number(item.promoPrice) * 1.18).toFixed(2)) :
                     (promoInfo?.promoPrice && Number(promoInfo.promoPrice) > 0 && !promoInfo?.promoPriceNeto) ? Number((Number(promoInfo.promoPrice) * 1.18).toFixed(2)) :
                     null
                   );
                   const targetPromoNeto = targetPromoPriceConIGV
                     ? Number((targetPromoPriceConIGV / 1.18).toFixed(6))
-                    : ((!isOutOfStock && !isSpecial) ? (item.promoPriceNeto && Number(item.promoPriceNeto) > 0 ? Number(item.promoPriceNeto) : (promoInfo?.promoPriceNeto && Number(promoInfo.promoPriceNeto) > 0 ? Number(promoInfo.promoPriceNeto) : null)) : null);
+                    : ((!isOutOfStock && !isSpecial) ? (promoInfo?.promoPriceNeto && Number(promoInfo.promoPriceNeto) > 0 ? Number(promoInfo.promoPriceNeto) : null) : null);
                   const hasPromoPrice = Boolean(!isOutOfStock && !isSpecial && (targetPromoNeto > 0 || targetPromoPriceConIGV > 0));
                   let addDisc = isOutOfStock ? 0 : Number(Number(item.lineDiscount || 0).toFixed(2));
                   const hasPromo = Boolean(hasPromoPrice || promoDisc > 0);

@@ -15,6 +15,7 @@ import {
 import { Search, X } from "lucide-react";
 import { useProductsPriceList } from "../../products/hooks/queries/productQueries";
 import { useGetPromotions } from "../hooks/queries/quotesQueries";
+import { resolveLiveSapPromo } from "../utils/discountBreakdown";
 import { useDebounce } from "../../../shared/hooks/useDebounce";
 
 const MIN_CHARS = 2;
@@ -50,7 +51,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
   const isTouchScrolling = useRef(false);
 
   const debouncedTerm = useDebounce(inputValue, DEBOUNCE_MS);
-  const { promotionsMap } = useGetPromotions();
+  const { promotionsMap, promotionsSapDb = null } = useGetPromotions();
 
   const term = (immediateTerm || debouncedTerm).trim();
   const shouldSearch = term.length >= MIN_CHARS;
@@ -297,23 +298,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
     const stockVal = hasValidStock ? Number(rawStock) : null;
     const isAgotado = hasValidStock && stockVal === 0;
 
-    const promoFromMap = promotionsMap ? (promotionsMap[r.ITEM_CODE] || promotionsMap[r.itemCode]) : null;
-    const rawPromoConIgv = Number(r.U_US_PROMO || 0);
-    const listConIgv = Number(r.PRECIO_LISTA_CON_IGV || r.U_TQC_PRVT || (Number(r.PRECIO_LISTA || 0) * 1.18) || 0);
-    const baseDiscPct = Number(r.DESCUENTO_PCT || 0);
-    const promo = promoFromMap || (rawPromoConIgv > 0 ? (() => {
-      const totalDisc = listConIgv > 0 ? Number((((listConIgv - rawPromoConIgv) / listConIgv) * 100).toFixed(2)) : 0;
-      const extraDisc = totalDisc > baseDiscPct ? Number((totalDisc - baseDiscPct).toFixed(2)) : 0;
-      return {
-        promoPriceConIGV: rawPromoConIgv,
-        U_US_PROMO: rawPromoConIgv,
-        promoPrice: Number((rawPromoConIgv / 1.18).toFixed(6)),
-        promoPriceNeto: Number((rawPromoConIgv / 1.18).toFixed(6)),
-        discountPct: extraDisc,
-        totalDiscountPct: totalDisc,
-        campaignName: "Oferta del Mes",
-      };
-    })() : null);
+    const promo = resolveLiveSapPromo(r, promotionsMap, promotionsSapDb);
     const promoDiscount = promo ? Number(promo.discountPct || 0) : 0;
     const promoPrice = promo ? Number(promo.promoPrice || promo.promoPriceNeto || 0) : null;
     const promoPriceConIGV = promo ? Number(promo.promoPriceConIGV || promo.U_US_PROMO || 0) : null;
@@ -369,6 +354,8 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
       promoPriceNeto: isSpecialPrice ? null : promoPrice,
       totalDiscountPct: isSpecialPrice ? spDiscount : (promo ? Number(promo.totalDiscountPct || 0) : 0),
       U_US_PROMO: isSpecialPrice ? null : (promoPriceConIGV || promoPrice),
+      promoChecked: Boolean(r._promoChecked),
+      sapCompanyDb: r.SAP_COMPANYDB || null,
       campaignName: isSpecialPrice ? "Convenio Cliente" : campaignName,
       isSpecialPrice,
       specialDiscount: spDiscount,
@@ -510,14 +497,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
               const stockVal = hasValidStock ? Number(rawStock) : null;
               const isAgotado = hasValidStock && stockVal === 0;
 
-              const promoFromMap = promotionsMap ? (promotionsMap[r.ITEM_CODE] || promotionsMap[r.itemCode]) : null;
-              const rawPromoConIgv = Number(r.U_US_PROMO || 0);
-              const listConIgv = Number(r.PRECIO_LISTA_CON_IGV || r.U_TQC_PRVT || (Number(r.PRECIO_LISTA || 0) * 1.18) || 0);
-              const promo = promoFromMap || (rawPromoConIgv > 0 ? {
-                promoPriceConIGV: rawPromoConIgv,
-                totalDiscountPct: listConIgv > 0 ? Number((((listConIgv - rawPromoConIgv) / listConIgv) * 100).toFixed(1)) : 0,
-                discountPct: 0,
-              } : null);
+              const promo = resolveLiveSapPromo(r, promotionsMap, promotionsSapDb);
               const sp =
                 r._spData ||
                 (specialPricesMap

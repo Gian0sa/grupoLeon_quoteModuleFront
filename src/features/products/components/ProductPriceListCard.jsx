@@ -15,6 +15,7 @@ import { FiPackage, FiChevronRight } from "react-icons/fi";
 import { ArrowLeftRight } from "lucide-react";
 import { motion } from "framer-motion";
 import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
+import { resolveLiveSapPromo } from "../../quotes/utils/discountBreakdown";
 
 const MotionBox = motion(Box);
 
@@ -43,24 +44,7 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
     PRECIO_CREDITO
   } = product;
 
-  const siglaKey = String(SIGLA || "").trim().toUpperCase();
-  const isSamePromoDb =
-    !promotionsSapDb ||
-    !product?.SAP_COMPANYDB ||
-    promotionsSapDb === product.SAP_COMPANYDB;
-  const promoFromMap = isSamePromoDb
-    ? promotionsMap[ITEM_CODE] ||
-      (siglaKey ? promotionsMap[siglaKey] : null) ||
-      promotionsMap[product.productCode]
-    : null;
-  const promo =
-    promoFromMap ||
-    (product.U_US_PROMO ? {
-      promoPriceConIGV: Number(product.U_US_PROMO),
-      U_US_PROMO: Number(product.U_US_PROMO),
-      promoPriceNeto: Number((Number(product.U_US_PROMO) / 1.18).toFixed(2)),
-      promoPrice: Number((Number(product.U_US_PROMO) / 1.18).toFixed(2)),
-    } : null);
+  const promo = resolveLiveSapPromo(product, promotionsMap, promotionsSapDb);
 
   // En la Lista de Precios de Productos (Catálogo), los precios mostrados al asesor/cliente incluyen IGV
   const prvtVal = Number(PRECIO_LISTA_CON_IGV ?? U_TQC_PRVT ?? product.U_TQC_PRVT ?? 0);
