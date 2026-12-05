@@ -2,6 +2,34 @@ import React from "react";
 import { Badge, Box, Button, Flex, HStack, Image, SimpleGrid, Text, VStack } from "@chakra-ui/react";
 import { Layers, Package, Search } from "lucide-react";
 
+export function SapClasificacionBadge({ rotacion = null, fontSize = "9.5px" }) {
+  const clean = String(rotacion || "").trim().toUpperCase();
+  if (!clean) return null;
+  const palette = {
+    A: { bg: "#15803d", label: "Alta" },
+    B: { bg: "#22c55e", label: "Media-Alta" },
+    C: { bg: "#f97316", label: "Media" },
+    D: { bg: "#dc2626", label: "Baja" },
+    N: { bg: "#334155", label: "Nuevo" },
+  };
+  const cfg = palette[clean] || { bg: "#64748b", label: "SAP" };
+  return (
+    <Badge
+      bg={cfg.bg}
+      color="white"
+      fontSize={fontSize}
+      fontWeight="900"
+      px={1.5}
+      py={0.5}
+      borderRadius="md"
+      title={`Clasificación SAP (Rotación): ${clean} (${cfg.label})`}
+      flexShrink={0}
+    >
+      Clasif. {clean}
+    </Badge>
+  );
+}
+
 export const SET_ROLE_FILTER_OPTIONS = [
   { key: "all", label: "Todos" },
   { key: "set", label: "Set completo" },
@@ -230,9 +258,10 @@ export function SetPartsCompactList({
                       {sapStock > 0 ? `${sapStock} UND` : "0 UND"}
                     </Badge>
                   )}
+                  <SapClasificacionBadge rotacion={pt.sapMatch?.rotacion} fontSize="8.5px" />
                 </HStack>
                 {pt.med && (
-                  <Text fontSize="10px" color="gray.600" fontWeight="500" noOfLines={1}>
+                  <Text fontSize="10.5px" color="gray.700" fontWeight="600" whiteSpace="normal" lineHeight="1.35">
                     {pt.med}
                   </Text>
                 )}

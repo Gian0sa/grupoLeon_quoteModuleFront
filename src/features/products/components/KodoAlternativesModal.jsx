@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { useKodoAlternatives } from "../../catalog/hooks/queries/catalogQueries";
 import {
+  SapClasificacionBadge,
   SetPartsCompactList,
   SetRoleBadge,
   SetRoleFilterPills,
@@ -382,11 +383,14 @@ export function KodoAlternativesModal({
                               #{effectiveItemCode}
                             </Badge>
                           )}
+                          <SapClasificacionBadge rotacion={sourceSap?.rotacion} fontSize="10px" />
                         </HStack>
-                        {sourceProduct?.medidas && !(sourceProduct?.isSet && sourceProduct?.setParts?.length > 1) && (
-                          <HStack spacing={1.5} color="gray.600">
-                            <Ruler size={13} />
-                            <Text fontSize="xs" fontWeight="600">
+                        {sourceProduct?.medidas && (
+                          <HStack spacing={1.5} color="gray.600" align="start">
+                            <Box mt={0.5} flexShrink={0}>
+                              <Ruler size={13} />
+                            </Box>
+                            <Text fontSize="xs" fontWeight="600" whiteSpace="normal">
                               {sourceProduct.medidas}
                             </Text>
                           </HStack>
@@ -589,6 +593,7 @@ export function KodoAlternativesModal({
                                     #{sm.itemCode}
                                   </Badge>
                                 )}
+                                <SapClasificacionBadge rotacion={sm?.rotacion} fontSize="10px" />
                                 {alt.matchReason && (
                                   <Badge bg="blue.50" color="blue.700" fontSize="10px" fontWeight="700">
                                     {alt.matchReason}
