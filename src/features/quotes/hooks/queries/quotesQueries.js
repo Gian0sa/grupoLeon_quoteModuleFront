@@ -114,9 +114,10 @@ export const useClientSpecialPrices = (cardCode) => {
         queryKey: ["clientSpecialPrices", cleanCardCode],
         queryFn: () => fetchClientSpecialPrices(cleanCardCode),
         enabled: Boolean(cleanCardCode),
-        staleTime: 5 * 60 * 1000,
+        staleTime: 10 * 1000,
         retry: 1,
-        refetchOnWindowFocus: false,
+        refetchOnMount: "always",
+        refetchOnWindowFocus: true,
     });
 
     return {
@@ -137,9 +138,10 @@ export const useGetPromotions = () => {
         queryFn: () => fetchActivePromotions(false),
         initialData: getCachedPromotions,
         initialDataUpdatedAt: 0,
-        staleTime: 30 * 1000,
+        staleTime: 5 * 1000,
         gcTime: 15 * 60 * 1000,
         refetchInterval: 60 * 1000,
+        refetchOnMount: "always",
         refetchOnWindowFocus: true,
         refetchOnReconnect: true,
     });

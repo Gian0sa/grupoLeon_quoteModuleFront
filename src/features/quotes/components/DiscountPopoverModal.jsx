@@ -57,14 +57,6 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
   //    El descuento de convenio ES EL TECHO MÁXIMO / PISO DE PRECIO y no se permite rebajar más allá de ese valor ("hasta ahí nomás").
   // 2. Con Promoción: El piso está anclado al precio de la promoción. No se permite bajar más allá de la promo.
   // 3. Regular: Tope de descuento comercial hasta 55.0%.
-  const hasPromo = Boolean(!isSpecial && (promoDisc > 0 || item?.promoPrice || item?.U_US_PROMO));
-  const isEligibleForVolume = qty > VOLUME_MIN_QUANTITY;
-  const applicableCeiling = isSpecial
-    ? Math.max(specialDisc, REGULAR_DISCOUNT_CEILING)
-    : (hasPromo 
-        ? Math.max(baseFixedDisc, REGULAR_DISCOUNT_CEILING) 
-        : Math.max(REGULAR_DISCOUNT_CEILING, sapDisc));
-
   // Precios sugeridos con descuento base (SAP / Convenio + Promo)
   // Respetar precio de lista y lógica inversa del IGV para artículos de convenio
   const calculatedSpecialPriceConIGV = isSpecial && basePriceConIGV > 0 && specialDisc > 0
@@ -83,6 +75,20 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
     ? Number(Number(item.promoPriceConIGV || item.U_US_PROMO).toFixed(2))
     : null;
 
+  const hasPromo = Boolean(!isSpecial && (promoDisc > 0 || item?.promoPrice || item?.U_US_PROMO || promoPriceConIGVFixed));
+  const exactPromoPctFromPrice =
+    hasPromo && promoPriceConIGVFixed > 0 && basePriceConIGV > 0
+      ? Number((((basePriceConIGV - promoPriceConIGVFixed) / basePriceConIGV) * 100).toFixed(2))
+      : 0;
+  const effectivePromoCeiling = Math.max(baseFixedDisc, exactPromoPctFromPrice);
+
+  const isEligibleForVolume = qty > VOLUME_MIN_QUANTITY;
+  const applicableCeiling = isSpecial
+    ? Math.max(specialDisc, REGULAR_DISCOUNT_CEILING)
+    : (hasPromo
+        ? effectivePromoCeiling
+        : Math.max(REGULAR_DISCOUNT_CEILING, sapDisc));
+
   const priceWithBaseSinIGV = isSpecial && effectiveSpecialPriceNeto > 0
     ? effectiveSpecialPriceNeto
     : promoPriceConIGVFixed
@@ -96,12 +102,13 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
   const priceCeilingConIGV = basePriceConIGV;
   const priceFloorSinIGV = isSpecial && effectiveSpecialPriceNeto > 0
     ? effectiveSpecialPriceNeto
-    : Number((basePrice * (1 - applicableCeiling / 100)).toFixed(2));
+    : (hasPromo && promoPriceConIGVFixed > 0
+        ? Number((promoPriceConIGVFixed / (1 + TAX_RATE)).toFixed(2))
+        : Number((basePrice * (1 - applicableCeiling / 100)).toFixed(2)));
   const computedFloorConIGV = Number((priceFloorSinIGV * (1 + TAX_RATE)).toFixed(2));
   const priceFloorConIGV = isSpecial && effectiveSpecialPriceConIGV > 0
     ? effectiveSpecialPriceConIGV
-    // Si el tope coincide con la oferta (misma % redondeada distinto), el piso es el precio exacto de la oferta
-    : (promoPriceConIGVFixed && Math.abs(computedFloorConIGV - promoPriceConIGVFixed) < 0.05
+    : (hasPromo && promoPriceConIGVFixed > 0
         ? promoPriceConIGVFixed
         : computedFloorConIGV);
 
@@ -153,8 +160,8 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
   const rawTotalDisc = basePrice > 0 ? ((basePrice - netTarget) / basePrice) * 100 : 0;
   const effectiveTotalDiscPct = Number(Math.max(0, Math.min(applicableCeiling, rawTotalDisc)).toFixed(2));
 
-  const isExceedingCeiling = isSpecial
-    ? (finalUnitPriceConIGV < priceFloorConIGV - 0.02)
+  const isExceedingCeiling = priceFloorConIGV > 0
+    ? (finalUnitPriceConIGV < priceFloorConIGV - 0.005)
     : (rawTotalDisc > applicableCeiling + 0.01);
   const isVolumeDiscount = isEligibleForVolume && effectiveTotalDiscPct > APPROVAL_DISCOUNT_THRESHOLD + 0.01;
   const isDiscountAboveThreshold = effectiveTotalDiscPct > APPROVAL_DISCOUNT_THRESHOLD + 0.009;
@@ -210,7 +217,7 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
       return;
     }
 
-    if (valNum < priceFloorConIGV - 0.02) {
+    if (valNum < priceFloorConIGV - 0.005) {
       valNum = priceFloorConIGV;
     } else if (valNum > priceCeilingConIGV) {
       valNum = priceCeilingConIGV;
@@ -229,42 +236,57 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
     }
   };
 
-  // Botones Stepper [-] y [+] ($0.05 por clic sobre precio con IGV)
-  const handleStepDown = () => {
-    const currentVal = parseFloat(priceInputStr) || priceWithBaseConIGV;
-    // Si viene de centavos no alineados (ej: 9.99), ajustar al múltiplo de 0.05 más cercano hacia abajo
-    const roundedStep = Math.round((currentVal - 0.05) * 20) / 20;
-    const nextVal = Math.max(priceFloorConIGV, Number(roundedStep.toFixed(2)));
-    setPriceInputStr(nextVal.toFixed(2));
+  // Botones Stepper [-] y [+] ($0.05 por clic sobre precio con IGV, aterrizando exacto en el precio sugerido)
+  const applyTargetPriceValue = (nextVal) => {
+    const exactPrice = Number(nextVal.toFixed(2));
+    setPriceInputStr(exactPrice.toFixed(2));
+    if (Math.abs(exactPrice - priceWithBaseConIGV) < 0.005) {
+      setCurrentDisc(0);
+      return;
+    }
     if (basePrice > 0) {
-      const netTarget = nextVal / (1 + TAX_RATE);
+      const netTarget = exactPrice / (1 + TAX_RATE);
       const calculatedTotalDisc = ((basePrice - netTarget) / basePrice) * 100;
       const rawAddDisc = calculatedTotalDisc - baseFixedDisc;
       const clampedAddDisc = Math.max(minAllowedAddDisc, Math.min(maxAllowedAddDisc, Number(rawAddDisc.toFixed(4))));
       setCurrentDisc(clampedAddDisc);
     }
+  };
+
+  const handleStepDown = () => {
+    const currentVal = parseFloat(priceInputStr) || priceWithBaseConIGV;
+    const roundedStep = Math.round((currentVal - 0.05) * 20) / 20;
+    let nextVal = Math.max(priceFloorConIGV, Number(roundedStep.toFixed(2)));
+    // Si al bajar cruzaría o saltaría el precio sugerido exacto (ej. 13.70 -> 13.65 saltándose 13.68), detenerse en 13.68
+    if (currentVal > priceWithBaseConIGV + 0.005 && nextVal < priceWithBaseConIGV - 0.001 && priceWithBaseConIGV >= priceFloorConIGV - 0.005) {
+      nextVal = priceWithBaseConIGV;
+    }
+    applyTargetPriceValue(nextVal);
   };
 
   const handleStepUp = () => {
     const currentVal = parseFloat(priceInputStr) || priceWithBaseConIGV;
-    // Si viene de centavos no alineados (ej: 9.99), ajustar al múltiplo de 0.05 más cercano hacia arriba (ej: 10.00)
     const roundedStep = Math.round((currentVal + 0.05) * 20) / 20;
-    const nextVal = Math.min(priceCeilingConIGV, Number(roundedStep.toFixed(2)));
-    setPriceInputStr(nextVal.toFixed(2));
-    if (basePrice > 0) {
-      const netTarget = nextVal / (1 + TAX_RATE);
-      const calculatedTotalDisc = ((basePrice - netTarget) / basePrice) * 100;
-      const rawAddDisc = calculatedTotalDisc - baseFixedDisc;
-      const clampedAddDisc = Math.max(minAllowedAddDisc, Math.min(maxAllowedAddDisc, Number(rawAddDisc.toFixed(4))));
-      setCurrentDisc(clampedAddDisc);
+    let nextVal = Math.min(priceCeilingConIGV, Number(roundedStep.toFixed(2)));
+    // Si al subir cruzaría el precio sugerido exacto, detenerse exactamente en el sugerido
+    if (currentVal < priceWithBaseConIGV - 0.005 && nextVal > priceWithBaseConIGV + 0.001 && priceWithBaseConIGV <= priceCeilingConIGV + 0.005) {
+      nextVal = priceWithBaseConIGV;
     }
+    applyTargetPriceValue(nextVal);
   };
 
   const handleConfirm = () => {
+    if (isExceedingCeiling || (priceFloorConIGV > 0 && finalUnitPriceConIGV < priceFloorConIGV - 0.005)) {
+      return;
+    }
     const targetKey = item.id || item.productCode || item.code || item.itemCode;
     if (onApplyDiscount && targetKey) {
-      const cleanDisc = Number(Number(currentDisc).toFixed(4));
-      onApplyDiscount(targetKey, cleanDisc, finalUnitPriceConIGV);
+      if (Math.abs(finalUnitPriceConIGV - priceWithBaseConIGV) < 0.005) {
+        onApplyDiscount(targetKey, 0, null);
+      } else {
+        const cleanDisc = Number(Number(currentDisc).toFixed(4));
+        onApplyDiscount(targetKey, cleanDisc, finalUnitPriceConIGV);
+      }
     }
     onClose();
   };
@@ -363,20 +385,20 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
                   <Text fontSize="11px" fontWeight="800" color="gray.700" textTransform="uppercase" letterSpacing="wide">
                     ¿A cuánto deseas vender (c/IGV)?
                   </Text>
-                  {isSpecial && specialPriceConIGV > 0 && (
+                  {Math.abs(finalUnitPriceConIGV - priceWithBaseConIGV) > 0.009 && priceWithBaseConIGV > 0 && (
                     <Button
                       size="xs"
                       variant="outline"
-                      colorScheme="teal"
+                      colorScheme={isSpecial ? "teal" : "green"}
                       fontSize="10px"
                       h="22px"
                       px={2}
                       onClick={() => {
-                        setPriceInputStr(Number(specialPriceConIGV).toFixed(2));
+                        setPriceInputStr(Number(priceWithBaseConIGV).toFixed(2));
                         setCurrentDisc(0);
                       }}
                     >
-                      ↺ Restablecer Convenio (${formatThousands(specialPriceConIGV)})
+                      ↺ Restablecer (${formatThousands(priceWithBaseConIGV)})
                     </Button>
                   )}
                 </Flex>
@@ -397,12 +419,20 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
               </VStack>
 
               {/* Stepper interactivo con touch target táctil optimizado */}
-              <Flex align="center" justify="space-between" bg="gray.50" p={1.5} borderRadius="xl" border="1px solid" borderColor="gray.200">
+              <Flex
+                align="center"
+                justify="space-between"
+                bg={isExceedingCeiling ? "#fff1f2" : "gray.50"}
+                p={1.5}
+                borderRadius="xl"
+                border="1.5px solid"
+                borderColor={isExceedingCeiling ? "#f43f5e" : "gray.200"}
+              >
                 <IconButton
                   icon={<Minus size={18} strokeWidth={2.5} />}
                   aria-label="Disminuir precio"
                   onClick={handleStepDown}
-                  isDisabled={finalUnitPriceConIGV <= priceFloorConIGV}
+                  isDisabled={finalUnitPriceConIGV <= priceFloorConIGV + 0.001}
                   w={{ base: "44px", sm: "42px" }}
                   h={{ base: "44px", sm: "42px" }}
                   flexShrink={0}
@@ -442,7 +472,7 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
                     fontSize={{ base: "xl", sm: "2xl" }}
                     bg="transparent"
                     _focus={{ boxShadow: "none" }}
-                    color="#0f172a"
+                    color={isExceedingCeiling ? "#be123c" : "#0f172a"}
                     fontFamily="mono"
                   />
                   <Text fontSize="xs" fontWeight="700" color="gray.400" userSelect="none">USD</Text>

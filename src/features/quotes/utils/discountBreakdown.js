@@ -111,3 +111,84 @@ export function computeSapTqcBreakdown({ item, sapUnitPrice, sapDisc, totalDisc 
     descVenta,
   };
 }
+
+/**
+ * Resuelve la promoción vigente de un artículo priorizando el dato verificado en vivo en SAP (`_promoChecked` / `U_US_PROMO`)
+ * sobre el mapa global de promociones (`promotionsMap`), evitando que promociones viejas o de otra BD pisen a SAP.
+ */
+export function resolveLiveSapPromo(record, promotionsMap = {}, promotionsSapDb = null) {
+  if (!record || typeof record !== "object") return null;
+
+  const itemCode = String(record.ITEM_CODE || record.itemCode || record.productCode || record.code || record.id || "").trim();
+  const siglaKey = String(record.SIGLA || record.U_TQC_SIGLA || record.sigla || "").trim().toUpperCase();
+  const recordDb = record.SAP_COMPANYDB || record.raw?.SAP_COMPANYDB || null;
+  const isSamePromoDb = !promotionsSapDb || !recordDb || promotionsSapDb === recordDb;
+
+  const promoFromMap = isSamePromoDb && promotionsMap
+    ? (promotionsMap[itemCode] || (siglaKey ? promotionsMap[siglaKey] : null) || null)
+    : null;
+
+  const rawPromoConIgv = Number(record.U_US_PROMO ?? record.promoPriceConIGV ?? 0);
+  const rawPromoNeto = Number(record.promoPriceNeto || record.promoPrice || 0);
+  const promoChecked = Boolean(record._promoChecked || record.promoChecked);
+
+  if (promoChecked) {
+    if (!(rawPromoConIgv > 0 || rawPromoNeto > 0)) {
+      return null;
+    }
+    const finalConIgv = rawPromoConIgv > 0
+      ? rawPromoConIgv
+      : Number((rawPromoNeto * 1.18).toFixed(2));
+    const listConIgv = Number(
+      record.PRECIO_LISTA_CON_IGV ||
+      record.U_TQC_PRVT ||
+      (Number(record.PRECIO_LISTA || record.price || record.unitPrice || 0) * 1.18) ||
+      0
+    );
+    const baseDiscPct = Number(record.DESCUENTO_PCT ?? record.discount ?? record.sapDiscount ?? 0);
+    const totalDisc = listConIgv > 0
+      ? Number((((listConIgv - finalConIgv) / listConIgv) * 100).toFixed(2))
+      : Number(record.totalDiscountPct || promoFromMap?.totalDiscountPct || 0);
+    const extraDisc = totalDisc > baseDiscPct ? Number((totalDisc - baseDiscPct).toFixed(2)) : 0;
+    const samePriceAsMap = promoFromMap && Math.abs(Number(promoFromMap.promoPriceConIGV || promoFromMap.U_US_PROMO || 0) - finalConIgv) < 0.01;
+
+    return {
+      ...(samePriceAsMap ? promoFromMap : {}),
+      promoPriceConIGV: finalConIgv,
+      U_US_PROMO: finalConIgv,
+      promoPrice: Number((finalConIgv / 1.18).toFixed(6)),
+      promoPriceNeto: Number((finalConIgv / 1.18).toFixed(6)),
+      discountPct: extraDisc,
+      totalDiscountPct: totalDisc,
+      campaignName: (samePriceAsMap && promoFromMap?.campaignName) || record.campaignName || "Oferta del Mes",
+    };
+  }
+
+  if (rawPromoConIgv > 0) {
+    if (promoFromMap && Math.abs(Number(promoFromMap.promoPriceConIGV || promoFromMap.U_US_PROMO || 0) - rawPromoConIgv) < 0.01) {
+      return promoFromMap;
+    }
+    const listConIgv = Number(
+      record.PRECIO_LISTA_CON_IGV ||
+      record.U_TQC_PRVT ||
+      (Number(record.PRECIO_LISTA || record.price || record.unitPrice || 0) * 1.18) ||
+      0
+    );
+    const baseDiscPct = Number(record.DESCUENTO_PCT ?? record.discount ?? record.sapDiscount ?? 0);
+    const totalDisc = listConIgv > 0
+      ? Number((((listConIgv - rawPromoConIgv) / listConIgv) * 100).toFixed(2))
+      : 0;
+    const extraDisc = totalDisc > baseDiscPct ? Number((totalDisc - baseDiscPct).toFixed(2)) : 0;
+    return {
+      promoPriceConIGV: rawPromoConIgv,
+      U_US_PROMO: rawPromoConIgv,
+      promoPrice: Number((rawPromoConIgv / 1.18).toFixed(6)),
+      promoPriceNeto: Number((rawPromoConIgv / 1.18).toFixed(6)),
+      discountPct: extraDisc,
+      totalDiscountPct: totalDisc,
+      campaignName: record.campaignName || "Oferta del Mes",
+    };
+  }
+
+  return promoFromMap;
+}
