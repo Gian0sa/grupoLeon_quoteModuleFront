@@ -127,6 +127,7 @@ export const lookupKodoPlate = async (placa, { skipExternalProvider = false } = 
   const clean = String(placa || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
   const { data } = await axiosInstance.get(`/catalogModule/kodo/placa/${encodeURIComponent(clean)}`, {
     params: skipExternalProvider ? { skipExternalProvider: "true" } : undefined,
+    timeout: 65000,
   });
   return data;
 };

@@ -28,6 +28,7 @@ import {
   Image,
 } from "@chakra-ui/react";
 import {
+  AlertTriangle,
   Car,
   Search,
   Ruler,
@@ -64,6 +65,7 @@ import {
   resolveVehicleVisualLocal,
 } from "../utils/vehicleVisualResolver";
 import {
+  SapClasificacionBadge,
   SetContextBanner,
   SetPartsCompactList,
   SetRoleBadge,
@@ -467,6 +469,7 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCod
                   #{sm.itemCode}
                 </Badge>
               )}
+              <SapClasificacionBadge rotacion={sm?.rotacion} fontSize="9.5px" />
               {isPromo && (
                 <Badge bg="red.50" color="red.700" border="1px solid" borderColor="red.200" fontSize="9.5px" fontWeight="800">
                   OFERTA SAP{promoPct > 0 ? ` -${promoPct.toFixed(0)}%` : ""}
@@ -519,10 +522,12 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCod
               </Box>
             )}
 
-            {item.medidas && !(item.isSet && item.setParts?.length > 1) && (
-              <HStack spacing={1} color="gray.500">
-                <Ruler size={12} />
-                <Text fontSize="11px" fontWeight="500" noOfLines={1}>
+            {item.medidas && (
+              <HStack spacing={1} color="gray.600" align="start">
+                <Box mt={0.5} flexShrink={0}>
+                  <Ruler size={12} />
+                </Box>
+                <Text fontSize="11px" fontWeight="600" whiteSpace="normal" lineHeight="1.35">
                   {item.medidas}
                 </Text>
               </HStack>
@@ -2067,6 +2072,23 @@ export default function KodoCatalogExplorer() {
                         Consultando aplicaciones vehiculares Kodo y stock real SAP...
                       </Text>
                     </VStack>
+                  ) : vehRes?.isMotorcycle ? (
+                    <Box bg="orange.50" border="1px solid" borderColor="orange.200" borderRadius="xl" p={5}>
+                      <HStack spacing={3} align="start">
+                        <Box color="orange.600" mt={0.5}>
+                          <AlertTriangle size={20} />
+                        </Box>
+                        <VStack align="start" spacing={1}>
+                          <Text fontSize="sm" fontWeight="800" color="orange.900">
+                            No trabajamos repuestos ni filtros para motocicletas
+                          </Text>
+                          <Text fontSize="xs" color="orange.800">
+                            {vehRes.unsupportedReason ||
+                              "Este vehículo corresponde a una motocicleta. El catálogo está orientado a autos, camionetas, SUVs, buses, camiones y maquinaria pesada."}
+                          </Text>
+                        </VStack>
+                      </HStack>
+                    </Box>
                   ) : (
                     <>
                       {/* SELECTOR DINÁMICO DE MOTOR / VERSIÓN */}
