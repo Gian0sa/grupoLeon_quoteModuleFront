@@ -420,10 +420,11 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCod
 
           <VStack align="start" spacing={1.5} flex="1" minW={0}>
             <Flex justify="space-between" align="start" w="full" gap={2}>
-              <HStack spacing={1.5} wrap="wrap" minW={0}>
+              <HStack spacing={1.5} wrap="wrap" minW={0} align="center">
                 <Text fontSize="sm" fontWeight="900" color="gray.900">
                   {sm?.sigla || item.codigo}
                 </Text>
+                <SapClasificacionBadge rotacion={sm?.rotacion} fontSize="9px" />
                 <Badge colorScheme="green" variant="subtle" fontSize="10px" fontWeight="800">
                   {sm?.marca || item.marca}
                 </Badge>
@@ -469,7 +470,6 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCod
                   #{sm.itemCode}
                 </Badge>
               )}
-              <SapClasificacionBadge rotacion={sm?.rotacion} fontSize="9.5px" />
               {isPromo && (
                 <Badge bg="red.50" color="red.700" border="1px solid" borderColor="red.200" fontSize="9.5px" fontWeight="800">
                   OFERTA SAP{promoPct > 0 ? ` -${promoPct.toFixed(0)}%` : ""}

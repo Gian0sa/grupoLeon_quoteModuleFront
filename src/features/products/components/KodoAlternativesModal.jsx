@@ -358,10 +358,11 @@ export function KodoAlternativesModal({
                         </Flex>
                       )}
                       <VStack align="start" spacing={1.5} minW={0} flex="1">
-                        <HStack spacing={1.5} wrap="wrap">
+                        <HStack spacing={1.5} wrap="wrap" align="center">
                           <Badge colorScheme="green" variant="subtle" fontSize="10px" fontWeight="800">
                             KODO: {sourceProduct?.marca || marca} {sourceProduct?.codigo || sigla || code}
                           </Badge>
+                          <SapClasificacionBadge rotacion={sourceSap?.rotacion} fontSize="9px" />
                           {sourceProduct?.tipo && (
                             <Badge bg="gray.100" color="gray.700" fontSize="10px" fontWeight="700">
                               {sourceProduct.tipo}
@@ -383,7 +384,6 @@ export function KodoAlternativesModal({
                               #{effectiveItemCode}
                             </Badge>
                           )}
-                          <SapClasificacionBadge rotacion={sourceSap?.rotacion} fontSize="10px" />
                         </HStack>
                         {sourceProduct?.medidas && (
                           <HStack spacing={1.5} color="gray.600" align="start">
@@ -568,10 +568,11 @@ export function KodoAlternativesModal({
                                 </Flex>
                               )}
                               <VStack align="start" spacing={1} flex="1" minW={0}>
-                              <HStack spacing={2} wrap="wrap">
+                              <HStack spacing={1.5} wrap="wrap" align="center">
                                 <Text fontSize="sm" fontWeight="900" color="gray.900">
                                   {sm?.sigla || alt.codigo}
                                 </Text>
+                                <SapClasificacionBadge rotacion={sm?.rotacion} fontSize="9px" />
                                 <Badge colorScheme="green" variant="solid" fontSize="10px" fontWeight="800">
                                   {sm?.marca || alt.marca}
                                 </Badge>
@@ -593,7 +594,6 @@ export function KodoAlternativesModal({
                                     #{sm.itemCode}
                                   </Badge>
                                 )}
-                                <SapClasificacionBadge rotacion={sm?.rotacion} fontSize="10px" />
                                 {alt.matchReason && (
                                   <Badge bg="blue.50" color="blue.700" fontSize="10px" fontWeight="700">
                                     {alt.matchReason}
