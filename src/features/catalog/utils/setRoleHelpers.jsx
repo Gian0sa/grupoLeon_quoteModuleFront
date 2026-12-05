@@ -2,7 +2,7 @@ import React from "react";
 import { Badge, Box, Button, Flex, HStack, Image, SimpleGrid, Text, VStack } from "@chakra-ui/react";
 import { Layers, Package, Search } from "lucide-react";
 
-export function SapClasificacionBadge({ rotacion = null, fontSize = "9.5px" }) {
+export function SapClasificacionBadge({ rotacion = null, fontSize = "9px" }) {
   const clean = String(rotacion || "").trim().toUpperCase();
   if (!clean) return null;
   const palette = {
@@ -19,13 +19,18 @@ export function SapClasificacionBadge({ rotacion = null, fontSize = "9.5px" }) {
       color="white"
       fontSize={fontSize}
       fontWeight="900"
+      minW="17px"
+      h="17px"
       px={1.5}
-      py={0.5}
-      borderRadius="md"
+      display="inline-flex"
+      alignItems="center"
+      justifyContent="center"
+      lineHeight="1"
+      borderRadius="full"
       title={`Clasificación SAP (Rotación): ${clean} (${cfg.label})`}
       flexShrink={0}
     >
-      Clasif. {clean}
+      {clean}
     </Badge>
   );
 }
