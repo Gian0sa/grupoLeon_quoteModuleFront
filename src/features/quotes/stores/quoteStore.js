@@ -223,6 +223,30 @@ export const normalizeQuoteClient = (clientData) => {
   };
 };
 
+export function getDefaultDeliveryDate(daysAhead = 2) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + daysAhead);
+  return d;
+}
+
+function parseDeliveryDateValue(rawDate) {
+  if (!rawDate) return null;
+  if (rawDate instanceof Date) {
+    if (isNaN(rawDate.getTime())) return null;
+    const copy = new Date(rawDate.getTime());
+    copy.setHours(0, 0, 0, 0);
+    return copy;
+  }
+  const str = String(rawDate).trim();
+  const ymdMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);
+  if (ymdMatch) {
+    return new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]), 0, 0, 0, 0);
+  }
+  const d = new Date(str);
+  return !isNaN(d.getTime()) ? d : rawDate;
+}
+
 const generateDraftSessionKey = () =>
   `DRAFT-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 
@@ -238,7 +262,7 @@ const initialQuoteState = {
   selectedPaymentType: null,
   paymentImg: null,
   comment: null,
-  deliveryDate: null,
+  deliveryDate: getDefaultDeliveryDate(2),
   whsCode: "014",
   approvalStatus: null,
   rejectionReason: null,
@@ -381,7 +405,6 @@ const saveDraftToStorage = (state) => {
       state.selectedPoint ||
       state.opNum ||
       state.comment ||
-      state.deliveryDate ||
       state.saleCondition ||
       state.documentType ||
       state.creditTerm
@@ -436,18 +459,19 @@ const getInitialStateWithDraft = () => {
       if (parsed && typeof parsed === "object") {
         if (!isDraftCompatibleWithSession(parsed) || (parsed.quoteId && isQuoteDeletedInSessionStorage(parsed.quoteId))) {
           localStorage.removeItem(DRAFT_STORAGE_KEY);
-          return initialQuoteState;
+          return { ...initialQuoteState, deliveryDate: getDefaultDeliveryDate(2) };
         }
         return {
           ...initialQuoteState,
           ...parsed,
+          deliveryDate: parseDeliveryDateValue(parsed.deliveryDate) || getDefaultDeliveryDate(2),
           client: parsed.client ? normalizeQuoteClient(parsed.client) : null,
           products: Array.isArray(parsed.products) ? parsed.products.map(normalizeQuoteItem).filter(Boolean) : [],
         };
       }
     }
   } catch (e) {}
-  return initialQuoteState;
+  return { ...initialQuoteState, deliveryDate: getDefaultDeliveryDate(2) };
 };
 
 export const useQuoteStore = create((set, get) => {
@@ -748,12 +772,8 @@ export const useQuoteStore = create((set, get) => {
         try { paymentTypeVal = JSON.parse(paymentTypeVal); } catch (e) {}
       }
 
-      const rawDeliveryDate = quoteData.deliveryDate || quoteData.DocDueDate || quoteData.docDueDate || quoteData.fechaEntrega || null;
-      let validDeliveryDate = null;
-      if (rawDeliveryDate) {
-        const d = rawDeliveryDate instanceof Date ? rawDeliveryDate : new Date(rawDeliveryDate);
-        validDeliveryDate = !isNaN(d.getTime()) ? d : rawDeliveryDate;
-      }
+      const rawDeliveryDate = quoteData.deliveryDate || quoteData.fechaEntrega || quoteData.DocDueDate || quoteData.docDueDate || null;
+      const validDeliveryDate = parseDeliveryDateValue(rawDeliveryDate) || getDefaultDeliveryDate(2);
 
       // Extraer identificador numérico subyacente o docNumber legítimo
       const resolvedNumId = quoteData.id && !isNaN(Number(quoteData.id)) && Number(quoteData.id) > 0
@@ -826,7 +846,7 @@ export const useQuoteStore = create((set, get) => {
       try {
         localStorage.removeItem(DRAFT_STORAGE_KEY);
       } catch (e) {}
-      set({ ...initialQuoteState });
+      set({ ...initialQuoteState, deliveryDate: getDefaultDeliveryDate(2) });
     },
 
     clearIfMatchesDeletedQuote: (target) => {
@@ -900,7 +920,7 @@ export const useQuoteStore = create((set, get) => {
         try {
           localStorage.removeItem(DRAFT_STORAGE_KEY);
         } catch (e) {}
-        set({ ...initialQuoteState });
+        set({ ...initialQuoteState, deliveryDate: getDefaultDeliveryDate(2) });
         return true;
       }
       return false;

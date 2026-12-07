@@ -607,7 +607,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
                         border="1px solid"
                         borderColor="teal.200"
                       >
-                        Pactado: ${Number(sp.specialPrice || 0).toFixed(2)} neto (${Number(sp.specialPriceConIGV || 0).toFixed(2)} c/IGV)
+                        Pactado: ${Number(sp.specialPriceConIGV || 0).toFixed(2)} c/IGV (neto ${Number(sp.specialPrice || 0).toFixed(2)})
                       </Text>
                     )}
                   </HStack>

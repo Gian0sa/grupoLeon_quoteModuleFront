@@ -7,7 +7,7 @@ import {
 } from "../hooks/queries/quotesQueries";
 import { adaptQuote } from "../adapters/quotesAdapter";
 import { useClientPointsDelivery } from "../../clients/hooks/queries/clientQueries";
-import { useQuoteStore } from "../stores/quoteStore";
+import { useQuoteStore, getDefaultDeliveryDate } from "../stores/quoteStore";
 import { axiosInstance } from "../../../shared/lib/axiosInstance";
 
 /**
@@ -144,7 +144,7 @@ export function useClientService(quoteId) {
       if (typeof setWhsCode === "function") setWhsCode(whsCodeVal);
 
       setComment(data.comment ?? "");
-      setDeliveryDate(data.deliveryDate ?? null);
+      setDeliveryDate(data.deliveryDate ?? getDefaultDeliveryDate(2));
       setOpNum(data.opNum ?? "");
       setPaymentImg(data.pathImg ?? null);
       setClient(client);
