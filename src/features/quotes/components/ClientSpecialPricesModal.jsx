@@ -41,6 +41,18 @@ function cleanTerm(str) {
     .trim();
 }
 
+function getDisplaySpecialPrices(sp, rateMultiplier = 1) {
+  const listPriceNeto = Number(sp.listPrice || 0) * rateMultiplier;
+  const listPriceConIGV = sp.listPriceConIGV
+    ? Number(sp.listPriceConIGV) * rateMultiplier
+    : listPriceNeto * 1.18;
+  const specialPriceNeto = Number(sp.specialPrice || 0) * rateMultiplier;
+  const specialPriceConIGV = sp.specialPriceConIGV
+    ? Number(sp.specialPriceConIGV) * rateMultiplier
+    : specialPriceNeto * 1.18;
+  return { listPriceNeto, listPriceConIGV, specialPriceNeto, specialPriceConIGV };
+}
+
 export function ClientSpecialPricesModal({
   isOpen,
   onClose,
@@ -180,9 +192,8 @@ export function ClientSpecialPricesModal({
                     const stockVal = sp.stock !== undefined && sp.stock !== null ? Number(sp.stock) : null;
                     const hasStock = stockVal !== null && stockVal > 0;
 
-                    const listPrice = Number(sp.listPrice || 0) * rateMultiplier;
-                    const specialPriceNeto = Number(sp.specialPrice || 0) * rateMultiplier;
-                    const specialPriceConIGV = Number(sp.specialPriceConIGV || (specialPriceNeto * 1.18)) * rateMultiplier;
+                    const { listPriceNeto, listPriceConIGV, specialPriceNeto, specialPriceConIGV } =
+                      getDisplaySpecialPrices(sp, rateMultiplier);
 
                     return (
                       <Box
@@ -228,17 +239,23 @@ export function ClientSpecialPricesModal({
                         </HStack>
 
                         <Flex justify="space-between" align="center" pt={2} borderTop="1px dashed" borderColor="gray.200" gap={2} wrap="wrap">
-                          <VStack align="start" spacing={0}>
-                            <Text as="s" fontSize="10px" color="gray.400" fontWeight="600">
-                              Lista: {currencySymbol}{formatThousands(listPrice.toFixed(2))}
-                            </Text>
-                            <Text fontSize="xs" fontWeight="900" color="#166534">
-                              {currencySymbol}{formatThousands(specialPriceNeto.toFixed(2))}{" "}
-                              <Text as="span" fontSize="9px" color="gray.500">neto</Text>
-                            </Text>
-                            <Text fontSize="10px" fontWeight="700" color="teal.700">
-                              {currencySymbol}{formatThousands(specialPriceConIGV.toFixed(2))} c/IGV
-                            </Text>
+                          <VStack align="start" spacing={0.5}>
+                            <HStack spacing={1.5} align="baseline">
+                              <Text as="s" fontSize="11px" color="gray.400" fontWeight="600">
+                                Lista: {currencySymbol}{formatThousands(listPriceConIGV.toFixed(2))} c/IGV
+                              </Text>
+                              <Text fontSize="9.5px" color="gray.400" fontWeight="500">
+                                ({currencySymbol}{formatThousands(listPriceNeto.toFixed(2))} neto)
+                              </Text>
+                            </HStack>
+                            <HStack spacing={1} align="baseline">
+                              <Text fontSize="md" fontWeight="900" color="#047857" fontFamily="mono">
+                                {currencySymbol}{formatThousands(specialPriceConIGV.toFixed(2))}
+                              </Text>
+                              <Text fontSize="10px" fontWeight="800" color="#059669">
+                                c/IGV
+                              </Text>
+                            </HStack>
                           </VStack>
 
                           <Button
@@ -265,16 +282,16 @@ export function ClientSpecialPricesModal({
 
               {/* Vista Escritorio (Tabla completa) */}
               <Box display={{ base: "none", md: "block" }} bg="white" borderRadius="xl" border="1px solid" borderColor="gray.200" overflow="hidden" boxShadow="xs">
-                <TableContainer maxH="440px" overflowY="auto">
-                <Table size="sm" variant="simple">
+                <TableContainer maxH="440px" overflowY="auto" overflowX="auto">
+                <Table size="sm" variant="simple" w="full">
                   <Thead bg="teal.50" position="sticky" top={0} zIndex={1}>
                     <Tr>
-                      <Th color="teal.900" fontSize="10px" fontWeight="900" py={2.5}>Artículo / Código</Th>
-                      <Th color="teal.900" fontSize="10px" fontWeight="900" textAlign="center" py={2.5}>Stock</Th>
-                      <Th color="teal.900" fontSize="10px" fontWeight="900" textAlign="right" py={2.5}>P. Lista</Th>
-                      <Th color="teal.900" fontSize="10px" fontWeight="900" textAlign="center" py={2.5}>Dto. Convenio</Th>
-                      <Th color="teal.900" fontSize="10px" fontWeight="900" textAlign="right" py={2.5}>Precio Pactado</Th>
-                      <Th color="teal.900" fontSize="10px" fontWeight="900" textAlign="center" py={2.5}>Acción</Th>
+                      <Th color="teal.900" fontSize="10px" fontWeight="900" py={2.5} px={3}>Artículo / Código</Th>
+                      <Th color="teal.900" fontSize="10px" fontWeight="900" textAlign="center" py={2.5} px={2}>Stock</Th>
+                      <Th color="teal.900" fontSize="10px" fontWeight="900" textAlign="center" py={2.5} px={2}>P. Lista</Th>
+                      <Th color="teal.900" fontSize="10px" fontWeight="900" textAlign="center" py={2.5} px={2}>Dto. Convenio</Th>
+                      <Th color="teal.900" fontSize="10px" fontWeight="900" textAlign="center" py={2.5} px={2}>Precio Pactado</Th>
+                      <Th color="teal.900" fontSize="10px" fontWeight="900" textAlign="center" py={2.5} px={2.5}>Acción</Th>
                     </Tr>
                   </Thead>
                   <Tbody>
@@ -284,13 +301,12 @@ export function ClientSpecialPricesModal({
                       const stockVal = sp.stock !== undefined && sp.stock !== null ? Number(sp.stock) : null;
                       const hasStock = stockVal !== null && stockVal > 0;
 
-                      const listPrice = Number(sp.listPrice || 0) * rateMultiplier;
-                      const specialPriceNeto = Number(sp.specialPrice || 0) * rateMultiplier;
-                      const specialPriceConIGV = Number(sp.specialPriceConIGV || (specialPriceNeto * 1.18)) * rateMultiplier;
+                      const { listPriceNeto, listPriceConIGV, specialPriceNeto, specialPriceConIGV } =
+                        getDisplaySpecialPrices(sp, rateMultiplier);
 
                       return (
                         <Tr key={sp.itemCode} _hover={{ bg: "teal.50" }} transition="background 0.15s">
-                          <Td py={2}>
+                          <Td py={2} px={3} whiteSpace="normal" minW="220px">
                             <VStack align="start" spacing={0.5}>
                               <Text fontSize="xs" fontWeight="800" color="gray.900" lineHeight="short">
                                 {sp.itemName || sp.itemCode}
@@ -307,7 +323,7 @@ export function ClientSpecialPricesModal({
                               </HStack>
                             </VStack>
                           </Td>
-                          <Td py={2} textAlign="center">
+                          <Td py={2} px={2} textAlign="center">
                             <Badge
                               colorScheme={hasStock ? "green" : "red"}
                               bg={hasStock ? "#16a34a" : "#dc2626"}
@@ -321,12 +337,17 @@ export function ClientSpecialPricesModal({
                               {stockVal !== null ? (hasStock ? `Stk: ${stockVal}` : "STK: 0") : "Sin dato"}
                             </Badge>
                           </Td>
-                          <Td py={2} textAlign="right">
-                            <Text as="s" fontSize="xs" color="gray.500" fontWeight="600">
-                              {currencySymbol}{formatThousands(listPrice.toFixed(2))}
-                            </Text>
+                          <Td py={2} px={2} textAlign="center">
+                            <VStack align="center" spacing={0}>
+                              <Text as="s" fontSize="11px" color="gray.500" fontWeight="700" fontFamily="mono" whiteSpace="nowrap">
+                                {currencySymbol}{formatThousands(listPriceConIGV.toFixed(2))} c/IGV
+                              </Text>
+                              <Text fontSize="9.5px" color="gray.400" fontWeight="600" fontFamily="mono" whiteSpace="nowrap">
+                                {currencySymbol}{formatThousands(listPriceNeto.toFixed(2))} neto
+                              </Text>
+                            </VStack>
                           </Td>
-                          <Td py={2} textAlign="center">
+                          <Td py={2} px={2} textAlign="center">
                             <Badge
                               bg="teal.600"
                               color="white"
@@ -339,17 +360,23 @@ export function ClientSpecialPricesModal({
                               -{Number(sp.discountPercent || 0).toFixed(2)}%
                             </Badge>
                           </Td>
-                          <Td py={2} textAlign="right">
-                            <VStack align="flex-end" spacing={0}>
-                              <Text fontSize="xs" fontWeight="900" color="#166534">
-                                {currencySymbol}{formatThousands(specialPriceNeto.toFixed(2))} <Text as="span" fontSize="9px" color="gray.500">neto</Text>
+                          <Td py={2} px={2} textAlign="center">
+                            <HStack
+                              justify="center"
+                              align="baseline"
+                              spacing={1}
+                              whiteSpace="nowrap"
+                              title={`Base neta SAP: ${currencySymbol}${formatThousands(specialPriceNeto.toFixed(2))}`}
+                            >
+                              <Text fontSize="sm" fontWeight="900" color="#047857" fontFamily="mono">
+                                {currencySymbol}{formatThousands(specialPriceConIGV.toFixed(2))}
                               </Text>
-                              <Text fontSize="10px" fontWeight="700" color="teal.700">
-                                {currencySymbol}{formatThousands(specialPriceConIGV.toFixed(2))} c/IGV
+                              <Text fontSize="9.5px" fontWeight="800" color="#059669">
+                                c/IGV
                               </Text>
-                            </VStack>
+                            </HStack>
                           </Td>
-                          <Td py={2} textAlign="center">
+                          <Td py={2} px={2.5} textAlign="center">
                             <Button
                               size="xs"
                               h="28px"

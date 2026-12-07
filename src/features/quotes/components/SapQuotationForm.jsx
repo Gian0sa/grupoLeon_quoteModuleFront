@@ -23,7 +23,7 @@ import { RejectReasonModal } from "./RejectReasonModal";
 import { OrderTimelineBar, OrderChecklist } from "./OrderProgressTracker";
 import { useQueryClient } from "@tanstack/react-query";
 import { createQuote, updateQuote, getNextDocNumber, warmUpUserSapSession } from "../services/quoteService";
-import { useQuoteStore, normalizeQuoteClient } from "../stores/quoteStore";
+import { useQuoteStore, normalizeQuoteClient, getDefaultDeliveryDate } from "../stores/quoteStore";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { useExchangeRate } from "../../dashboard/hooks/queries/dashboardQueries";
 import { useGetTransports, useGetPaymentType, useGetDeliveryForms, useGetPromotions, useClientSpecialPrices } from "../hooks/queries/quotesQueries";
@@ -1079,9 +1079,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
           setSelectedDeliveryForm(resolvedDefaultDeliveryForm);
         }
         if (!deliveryDate && typeof setDeliveryDate === "function") {
-          const today = new Date();
-          today.setHours(0, 0, 0, 0);
-          setDeliveryDate(today);
+          setDeliveryDate(getDefaultDeliveryDate(2));
         }
         if ((!comment || !String(comment).trim()) && typeof setComment === "function") {
           setComment("10) TRANSFERENCIA GRATUITA");

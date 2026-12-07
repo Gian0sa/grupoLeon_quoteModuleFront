@@ -1592,26 +1592,37 @@ export default function SapItemGrid({
 
       {/* ── SECCIÓN "CÓDIGOS AGOTADOS / DEMANDA BACK ORDER" (SOLO ARTÍCULOS SIN STOCK) ── */}
       {outOfStockProducts.length > 0 && (
-        <Box mt={4} p={4} bg="#fef2f2" borderRadius="xl" border="1.5px solid" borderColor="#fca5a5" boxShadow="xs">
-          <Flex align="center" justify="space-between" mb={3} wrap="wrap" gap={2}>
-            <HStack spacing={2}>
-              <Badge colorScheme="red" variant="solid" px={3} py={1} borderRadius="full" fontSize="11px" fontWeight="900" letterSpacing="wider">
-                ⚠️ CÓDIGOS AGOTADOS (DEMANDA BACK ORDER)
+        <Box mt={3} p={{ base: 2.5, sm: 3.5 }} bg="#fef2f2" borderRadius="xl" border="1.5px solid" borderColor="#fca5a5" boxShadow="xs" overflow="hidden">
+          <Flex align="center" justify="space-between" mb={1.5} wrap="wrap" gap={1.5}>
+            <Flex align="center" wrap="wrap" gap={1.5} minW={0}>
+              <Badge
+                colorScheme="red"
+                variant="solid"
+                px={2}
+                py={0.5}
+                borderRadius="full"
+                fontSize={{ base: "9.5px", sm: "10.5px" }}
+                fontWeight="900"
+                letterSpacing="wide"
+                whiteSpace="normal"
+                lineHeight="1.2"
+              >
+                ⚠️ DEMANDA BACK ORDER
               </Badge>
-              <Badge colorScheme="red" variant="subtle" fontSize="11px" fontWeight="800" px={2} py={0.5} borderRadius="md">
-                {outOfStockProducts.length} {outOfStockProducts.length === 1 ? "artículo" : "artículos"}
+              <Badge colorScheme="red" variant="subtle" fontSize="10px" fontWeight="800" px={1.5} py={0.2} borderRadius="md" flexShrink={0}>
+                {outOfStockProducts.length} {outOfStockProducts.length === 1 ? "art." : "arts."}
               </Badge>
-            </HStack>
-            <Text fontSize="xs" fontWeight="700" color="#991b1b">
-              Almacén 014 (Sin Stock Físico) • Pendiente a Importación
+            </Flex>
+            <Text fontSize={{ base: "10.5px", sm: "xs" }} fontWeight="700" color="#991b1b">
+              Almacén 014 (Sin Stock) • Pendiente Importación
             </Text>
           </Flex>
 
-          <Text fontSize="xs" color="gray.700" mb={3} fontWeight="500">
-            Los siguientes artículos <strong>no tienen stock disponible en Almacén 014</strong>. Quedan registrados para la <strong>Demanda Back Order de Importaciones</strong> (no se enviarán a SAP ni se facturarán en este pedido):
+          <Text fontSize={{ base: "11px", sm: "xs" }} color="gray.700" mb={2} fontWeight="500" lineHeight="short">
+            Sin stock en <strong>Almacén 014</strong>. Queda como <strong>Demanda Back Order</strong> (no se envía a SAP):
           </Text>
 
-          <VStack align="stretch" spacing={2.5}>
+          <VStack align="stretch" spacing={2}>
             {outOfStockProducts.map((p, i) => {
               const qty = Number(p.quantity || 1);
               const pCode = p.code || p.id || p.productCode || "";
@@ -1622,7 +1633,7 @@ export default function SapItemGrid({
                 <Box
                   key={p.id || i}
                   bg="white"
-                  p={3}
+                  p={{ base: 2.5, sm: 3 }}
                   borderRadius="xl"
                   border="1px solid"
                   borderColor="#fecaca"
@@ -1632,32 +1643,32 @@ export default function SapItemGrid({
                     direction={{ base: "column", md: "row" }}
                     align={{ base: "stretch", md: "center" }}
                     justify="space-between"
-                    gap={3}
+                    gap={{ base: 2, md: 3 }}
                   >
                     {/* Info del Producto */}
                     <Box flex="1" minW={0}>
-                      <Flex align="center" wrap="wrap" gap={2} mb={1}>
+                      <Flex align="center" wrap="wrap" gap={1.5} mb={1}>
                         <Badge
                           fontFamily="mono"
-                          fontSize="xs"
+                          fontSize="10px"
                           fontWeight="900"
                           bg="#fee2e2"
                           color="#991b1b"
                           border="1px solid"
                           borderColor="#fca5a5"
-                          px={2}
-                          py={0.5}
+                          px={1.5}
+                          py={0.2}
                           borderRadius="md"
                         >
                           {pCode}
                         </Badge>
                         {pSigla && (
-                          <Badge colorScheme="blue" variant="subtle" fontSize="10px" fontWeight="800" px={1.5} py={0.5} borderRadius="md">
+                          <Badge colorScheme="blue" variant="subtle" fontSize="9.5px" fontWeight="800" px={1.5} py={0.2} borderRadius="md">
                             {pSigla}
                           </Badge>
                         )}
-                        <Badge colorScheme="red" variant="solid" bg="#dc2626" color="white" fontSize="10px" fontWeight="800" px={2} py={0.5} borderRadius="md">
-                          STK: 0 (PENDIENTE IMPORTACIÓN)
+                        <Badge colorScheme="red" variant="solid" bg="#dc2626" color="white" fontSize="9.5px" fontWeight="800" px={1.5} py={0.2} borderRadius="md">
+                          STK: 0 (IMPORTACIÓN)
                         </Badge>
                       </Flex>
                       <Text fontSize="xs" fontWeight="800" color="gray.900" lineHeight="short">
@@ -1666,13 +1677,21 @@ export default function SapItemGrid({
                     </Box>
 
                     {/* Controles de Cantidad y Acción */}
-                    <HStack spacing={3} justify={{ base: "space-between", md: "flex-end" }} align="center">
-                      <HStack spacing={2} align="center">
-                        <Text fontSize="xs" fontWeight="800" color="gray.600">Cant. Solicitada:</Text>
+                    <Flex
+                      align="center"
+                      justify={{ base: "space-between", md: "flex-end" }}
+                      wrap="wrap"
+                      gap={1.5}
+                      flexShrink={0}
+                    >
+                      <HStack spacing={1.5} align="center">
+                        <Text fontSize="11px" fontWeight="800" color="gray.600" whiteSpace="nowrap">
+                          Cant.:
+                        </Text>
                         {isReadOnly ? (
                           <Flex
-                            h="30px"
-                            px={3}
+                            h="26px"
+                            px={2.5}
                             align="center"
                             justify="center"
                             bg="gray.100"
@@ -1688,8 +1707,8 @@ export default function SapItemGrid({
                         ) : (
                           <Input
                             size="xs"
-                            h="30px"
-                            w="65px"
+                            h="26px"
+                            w="52px"
                             type="text"
                             maxLength={6}
                             inputMode="numeric"
@@ -1724,87 +1743,97 @@ export default function SapItemGrid({
                         />
                       </HStack>
 
-                      <Badge
-                        colorScheme="red"
-                        variant="solid"
-                        bg="#b91c1c"
-                        color="white"
-                        fontSize="10px"
-                        fontWeight="800"
-                        px={2.5}
-                        py={1}
-                        borderRadius="md"
-                      >
-                        BACK ORDER
-                      </Badge>
-
-                      {!isReadOnly && (
-                        <Button
-                          size="xs"
-                          h="28px"
-                          px={2.5}
-                          leftIcon={<ArrowLeftRight size={13} />}
-                          bg="#126C36"
-                          color="white"
-                          _hover={{ bg: "#0e572b" }}
-                          borderRadius="md"
-                          fontSize="10.5px"
-                          fontWeight="800"
-                          onClick={() => setAlternativesTarget(p)}
-                        >
-                          Sustituir con stock
-                        </Button>
-                      )}
-
-                      {!isReadOnly && (
-                        <IconButton
-                          aria-label="Quitar de Back Order"
-                          icon={<Trash2 className="w-4 h-4 text-red-600" />}
-                          size="xs"
+                      <HStack spacing={1.5} align="center" flexShrink={0}>
+                        <Badge
                           colorScheme="red"
-                          variant="ghost"
-                          title="Eliminar artículo de Back Order"
-                          onClick={() => onRemoveProduct(p.id)}
-                        />
-                      )}
-                    </HStack>
+                          variant="solid"
+                          bg="#b91c1c"
+                          color="white"
+                          fontSize="9px"
+                          fontWeight="800"
+                          px={2}
+                          py={0.5}
+                          borderRadius="md"
+                          whiteSpace="nowrap"
+                        >
+                          BACK ORDER
+                        </Badge>
+
+                        {!isReadOnly && (
+                          <Button
+                            size="xs"
+                            h="26px"
+                            px={2.5}
+                            flexShrink={0}
+                            whiteSpace="nowrap"
+                            leftIcon={<ArrowLeftRight size={12} />}
+                            bg="#126C36"
+                            color="white"
+                            _hover={{ bg: "#0e572b" }}
+                            borderRadius="md"
+                            fontSize="10px"
+                            fontWeight="800"
+                            onClick={() => setAlternativesTarget(p)}
+                          >
+                            Sustituir
+                          </Button>
+                        )}
+
+                        {!isReadOnly && (
+                          <IconButton
+                            aria-label="Quitar de Back Order"
+                            icon={<Trash2 className="w-3.5 h-3.5 text-red-600" />}
+                            size="xs"
+                            h="26px"
+                            w="26px"
+                            minW="26px"
+                            flexShrink={0}
+                            colorScheme="red"
+                            variant="ghost"
+                            borderRadius="md"
+                            title="Eliminar artículo de Back Order"
+                            onClick={() => onRemoveProduct(p.id)}
+                          />
+                        )}
+                      </HStack>
+                    </Flex>
                   </Flex>
 
                   {/* ── APARTADO DE PRIORIZACIÓN DE IMPORTACIÓN (ADMINISTRADOR / COTIZADOR) ── */}
-                  <Box mt={2.5} pt={2} borderTop="1px dashed" borderColor="#fecaca">
-                    <Flex align="center" justify="space-between" wrap="wrap" gap={2}>
-                      <HStack spacing={2}>
-                        <Text fontSize="10px" fontWeight="800" color="gray.600" textTransform="uppercase">
-                          Priorización Importación:
+                  <Box mt={2} pt={1.5} borderTop="1px dashed" borderColor="#fecaca">
+                    <Flex align="center" justify="space-between" wrap="wrap" gap={1.5}>
+                      <HStack spacing={1.5}>
+                        <Text fontSize="9.5px" fontWeight="800" color="gray.600" textTransform="uppercase">
+                          Prioridad:
                         </Text>
                         {p.importPriority === "ALTA" ? (
-                          <Badge colorScheme="red" variant="solid" bg="#dc2626" fontSize="10px" fontWeight="900" px={2} py={0.5} borderRadius="md">
-                            🔴 CON PRIORIZACIÓN (PEDIR SÍ O SÍ)
+                          <Badge colorScheme="red" variant="solid" bg="#dc2626" fontSize="9.5px" fontWeight="900" px={1.5} py={0.2} borderRadius="md">
+                            🔴 PEDIR SÍ O SÍ
                           </Badge>
                         ) : p.importPriority === "PROXIMO" ? (
-                          <Badge colorScheme="orange" variant="solid" bg="#ea580c" fontSize="10px" fontWeight="900" px={2} py={0.5} borderRadius="md">
-                            🟡 PRÓXIMO EN EMBARQUE
+                          <Badge colorScheme="orange" variant="solid" bg="#ea580c" fontSize="9.5px" fontWeight="900" px={1.5} py={0.2} borderRadius="md">
+                            🟡 PRÓXIMO EMBARQUE
                           </Badge>
                         ) : p.importPriority === "NO_PRIORITARIO" ? (
-                          <Badge colorScheme="gray" variant="subtle" fontSize="10px" fontWeight="800" px={2} py={0.5} borderRadius="md">
+                          <Badge colorScheme="gray" variant="subtle" fontSize="9.5px" fontWeight="800" px={1.5} py={0.2} borderRadius="md">
                             ⚪ NO PRIORITARIO
                           </Badge>
                         ) : (
-                          <Badge colorScheme="blue" variant="subtle" fontSize="10px" fontWeight="800" px={2} py={0.5} borderRadius="md">
+                          <Badge colorScheme="blue" variant="subtle" fontSize="9.5px" fontWeight="800" px={1.5} py={0.2} borderRadius="md">
                             🔵 EN EVALUACIÓN
                           </Badge>
                         )}
                       </HStack>
 
                       {isAdmin && (
-                        <HStack spacing={1.5}>
-                          <Text fontSize="10px" fontWeight="800" color="#991b1b">
-                            Asignar Prioridad (Admin):
+                        <HStack spacing={1.5} w={{ base: "full", sm: "auto" }}>
+                          <Text fontSize="9.5px" fontWeight="800" color="#991b1b" whiteSpace="nowrap">
+                            Admin:
                           </Text>
                           <Select
                             size="xs"
-                            h="26px"
-                            w="210px"
+                            h="24px"
+                            w={{ base: "full", sm: "195px" }}
                             borderRadius="md"
                             fontWeight="800"
                             fontSize="10px"
