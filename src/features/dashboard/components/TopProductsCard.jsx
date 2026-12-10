@@ -8,6 +8,8 @@ import {
   Badge,
   Button,
   Icon,
+  IconButton,
+  Tooltip,
   Skeleton,
   useToast,
   useBreakpointValue,
@@ -18,9 +20,14 @@ import {
   FiPackage,
   FiCopy,
   FiCheck,
+  FiRefreshCw,
 } from "react-icons/fi";
 import { useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTopSelledProducts } from "../hooks/queries/dashboardQueries";
+import { getTopSelledProducts } from "../services/dashboardService";
+import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
+import { resolveLiveSapPromo } from "../../quotes/utils/discountBreakdown";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { useIsAdmin } from "../../../shared/utils/permissions";
 import { useHeaderTheme } from "../../../hooks/useHeaderTheme";
@@ -33,7 +40,9 @@ const MONTH_NAMES = [
 export function TopProductsCard({ year, month, sellerCode, sellerName, canFilterSellers }) {
   const navigate = useNavigate();
   const toast = useToast();
+  const queryClient = useQueryClient();
   const [copiedCode, setCopiedCode] = useState(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const { theme } = useHeaderTheme();
   const isGreen = !theme?.key || theme.key === "green";
@@ -68,13 +77,37 @@ export function TopProductsCard({ year, month, sellerCode, sellerName, canFilter
     effectiveSlpCode = Number(salesEmployeeCode);
   }
 
-  // 1. Consultar Reporte de Órdenes SAP para el período y vendedor seleccionados
+  // 1. Consultar Reporte de Órdenes SAP (enriquecido con precios/stock reales) y promociones vigentes
   const { data: topSelledData, isLoading } = useTopSelledProducts({
     yearFrom: effectiveYear,
     monthFrom: effectiveMonth,
     monthTo: effectiveMonth,
     slpCode: effectiveSlpCode,
   });
+  const { promotionsMap = {}, promotionsSapDb = null } = useGetPromotions();
+
+  const handleForceRefresh = async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      const normalizedSlp = Number(effectiveSlpCode) || 0;
+      const fresh = await getTopSelledProducts({
+        yearFrom: effectiveYear,
+        monthFrom: effectiveMonth,
+        monthTo: effectiveMonth,
+        slpCode: normalizedSlp,
+        refresh: true,
+      });
+      queryClient.setQueryData(
+        ["topSelledProducts", effectiveYear, effectiveMonth, effectiveMonth, normalizedSlp],
+        fresh
+      );
+    } catch (_) {
+      // Mantiene datos existentes si falla temporalmente SAP
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   const isAllSellers = !effectiveSlpCode;
   const isCurrentMonth = effectiveYear === currentYear && effectiveMonth === currentMonth;
@@ -126,24 +159,40 @@ export function TopProductsCard({ year, month, sellerCode, sellerName, canFilter
       const rawName = topItem.Descripcion_Producto || topItem.Nombre_Producto || topItem.ITEM_NAME || topItem.itemName;
       const cleanName = rawName || `Producto ${code}`;
       const brand = extractBrand(topItem);
-      const stock = Number(topItem.Stock_Actual_Almacen_014 ?? topItem.STOCK_DISPONIBLE ?? 0);
+      const stock = Number(topItem.STOCK_DISPONIBLE ?? topItem.Stock_Actual_Almacen_014 ?? 0);
       const qty = Number(topItem.Cantidad_Total_Pedida || topItem.totalQty || 1);
       const totalAmount = Number(topItem.Monto_Total_Vendido || 0);
-      const unitPrice = qty > 0 && totalAmount > 0 ? (totalAmount / qty) : Number(topItem.Precio_Unidad || topItem.PRECIO_LISTA || 0);
+
+      const promo = resolveLiveSapPromo({ ...topItem, ITEM_CODE: code }, promotionsMap, promotionsSapDb);
+      const promoPrice = Number(promo?.promoPriceConIGV || promo?.U_US_PROMO || topItem.U_US_PROMO || 0);
+      const catalogFinalPrice = Number(
+        topItem.PRECIO_FINAL_CON_IGV ??
+        topItem.Precio_Unidad ??
+        topItem.PRECIO_DESCUENTO_CON_IGV ??
+        topItem.PRECIO_LISTA_CON_IGV ??
+        topItem.PRECIO_LISTA ??
+        0
+      );
+      const unitPrice = promoPrice > 0
+        ? promoPrice
+        : (catalogFinalPrice > 0
+            ? catalogFinalPrice
+            : (qty > 0 && totalAmount > 0 ? (totalAmount / qty) : 0));
 
       return {
         ITEM_CODE: code,
         ITEM_NAME: cleanName,
-        SIGLA: code,
+        SIGLA: topItem.SIGLA || code,
         MARCA: brand,
         STOCK_DISPONIBLE: stock,
         PRECIO_LISTA: unitPrice,
+        HAS_PROMO: promoPrice > 0,
         totalQty: qty,
       };
     }).filter(p => p.ITEM_CODE);
 
     return mapped.slice(0, itemCount);
-  }, [topSelledData, itemCount]);
+  }, [topSelledData, itemCount, promotionsMap, promotionsSapDb]);
 
   const handleCopyCode = (code, e) => {
     e.stopPropagation();
@@ -291,19 +340,34 @@ export function TopProductsCard({ year, month, sellerCode, sellerName, canFilter
             </Box>
           </HStack>
 
-          <Button
-            variant="ghost"
-            size="xs"
-            colorScheme={accentScheme}
-            rightIcon={<FiArrowRight />}
-            onClick={() => navigate("/productsPriceList")}
-            flexShrink={0}
-            px={1}
-            h={{ base: "20px", md: "24px" }}
-            fontSize={{ base: "10.5px", md: "11px" }}
-          >
-            Ver Lista
-          </Button>
+          <HStack spacing={1} flexShrink={0}>
+            <Tooltip label="Actualizar precios y stock en vivo desde SAP" hasArrow fontSize="xs">
+              <IconButton
+                aria-label="Actualizar Top Productos"
+                icon={<FiRefreshCw size={11} className={isRefreshing ? "animate-spin" : ""} />}
+                size="xs"
+                variant="ghost"
+                colorScheme={accentScheme}
+                h={{ base: "20px", md: "24px" }}
+                minW={{ base: "20px", md: "24px" }}
+                isLoading={isRefreshing}
+                onClick={handleForceRefresh}
+              />
+            </Tooltip>
+            <Button
+              variant="ghost"
+              size="xs"
+              colorScheme={accentScheme}
+              rightIcon={<FiArrowRight />}
+              onClick={() => navigate("/productsPriceList")}
+              flexShrink={0}
+              px={1}
+              h={{ base: "20px", md: "24px" }}
+              fontSize={{ base: "10.5px", md: "11px" }}
+            >
+              Ver Lista
+            </Button>
+          </HStack>
         </Flex>
 
         {/* Lista de Productos Automatizada */}
@@ -356,6 +420,11 @@ export function TopProductsCard({ year, month, sellerCode, sellerName, canFilter
                         {marca && (
                           <Badge colorScheme="blue" variant="subtle" borderRadius="md" px={1.5} py={0.1} fontSize="8.5px" flexShrink={0}>
                             {marca}
+                          </Badge>
+                        )}
+                        {prod.HAS_PROMO && (
+                          <Badge bg="yellow.400" color="yellow.950" borderRadius="md" px={1} py={0.1} fontSize="8px" fontWeight="900" flexShrink={0}>
+                            PROMO
                           </Badge>
                         )}
                       </HStack>
