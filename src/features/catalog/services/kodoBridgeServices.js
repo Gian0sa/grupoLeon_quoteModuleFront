@@ -89,6 +89,32 @@ export const searchKodoByVehicle = async ({ make = "", model = "", year = "", mo
   return data;
 };
 
+export const getKodoDimensionFacets = async ({
+  cat = "",
+  alt = "",
+  od = "",
+  id = "",
+  largo = "",
+  ancho = "",
+  rosca = "",
+  tol = 2,
+} = {}) => {
+  const params = { tol: String(tol ?? 2) };
+  if (cat) params.cat = cat;
+  if (alt) params.alt = alt;
+  if (od) params.od = od;
+  if (id) params.id = id;
+  if (largo) params.largo = largo;
+  if (ancho) params.ancho = ancho;
+  if (rosca) params.rosca = rosca;
+
+  const { data } = await axiosInstance.get("/catalogModule/kodo/medidas/facets", {
+    params,
+    timeout: 30000,
+  });
+  return data;
+};
+
 export const searchKodoByDimensions = async ({
   cat = "",
   alt = "",
@@ -112,7 +138,10 @@ export const searchKodoByDimensions = async ({
   if (ancho) params.ancho = ancho;
   if (rosca) params.rosca = rosca;
 
-  const { data } = await axiosInstance.get("/catalogModule/kodo/medidas", { params });
+  const { data } = await axiosInstance.get("/catalogModule/kodo/medidas", {
+    params,
+    timeout: 35000,
+  });
   return data;
 };
 
