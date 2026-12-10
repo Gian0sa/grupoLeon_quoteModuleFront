@@ -58,7 +58,7 @@ export function SapSyncStatusBanner({ lastSyncTime, onManualSync }) {
       // Revalidar queries principales del dashboard y cuentas por cobrar
       await queryClient.invalidateQueries({ queryKey: ["accountsReceivable"] });
       await queryClient.invalidateQueries({ queryKey: ["dashboardMetrics"] });
-      await queryClient.invalidateQueries({ queryKey: ["topProducts"] });
+      await queryClient.invalidateQueries({ queryKey: ["topSelledProducts"] });
       await queryClient.invalidateQueries({ queryKey: ["productsPriceList"] });
 
       const now = new Date();
