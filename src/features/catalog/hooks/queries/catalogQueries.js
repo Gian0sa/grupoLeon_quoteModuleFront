@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import {
   getProducts,
   getFilterMetadata,
@@ -13,6 +13,7 @@ import {
   getKodoVehicleVisual,
   getKodoVehicleModels,
   searchKodoByVehicle,
+  getKodoDimensionFacets,
   searchKodoByDimensions,
   getKodoProductDetail
 } from "../../services/kodoBridgeServices";
@@ -159,9 +160,30 @@ export const useKodoVehicleSearch = ({ make = "", model = "", year = "", motor =
   });
 };
 
+export const useKodoDimensionFacets = (params = {}, enabled = true) => {
+  const cleanKey = {
+    cat: String(params?.cat || "").trim(),
+    alt: String(params?.alt || "").trim(),
+    od: String(params?.od || "").trim(),
+    id: String(params?.id || "").trim(),
+    largo: String(params?.largo || "").trim(),
+    ancho: String(params?.ancho || "").trim(),
+    rosca: String(params?.rosca || "").trim(),
+    tol: String(params?.tol ?? "2"),
+  };
+  return useQuery({
+    queryKey: ["kodoDimensionFacets", cleanKey],
+    queryFn: () => getKodoDimensionFacets(cleanKey),
+    enabled: Boolean(enabled),
+    placeholderData: keepPreviousData,
+    staleTime: 1000 * 60 * 5,
+    retry: 1,
+  });
+};
+
 export const useKodoDimensionsSearch = (params = {}, enabled = false) => {
   const hasAnyDim = Boolean(
-    params.alt || params.od || params.id || params.largo || params.ancho || params.rosca
+    params.cat || params.alt || params.od || params.id || params.largo || params.ancho || params.rosca
   );
   return useQuery({
     queryKey: ["kodoDimensionsSearch", params],

@@ -54,12 +54,14 @@ import {
   useKodoVehicleVisual,
   useKodoVehicleModels,
   useKodoVehicleSearch,
+  useKodoDimensionFacets,
   useKodoDimensionsSearch,
 } from "../hooks/queries/catalogQueries";
 import { KodoAlternativesModal } from "../../products/components/KodoAlternativesModal";
 import VehicleHeroCard, { BrandLogoBadge } from "./VehicleHeroCard";
 import BrandOrbitalCarousel from "./BrandOrbitalCarousel";
 import PlateLookupTabPanel from "./PlateLookupTabPanel";
+import { KodoMeasureCombobox } from "./KodoMeasureCombobox";
 import {
   getBrandLogoUrl,
   resolveVehicleVisualLocal,
@@ -672,6 +674,7 @@ export default function KodoCatalogExplorer() {
   });
   const [submittedDims, setSubmittedDims] = useState(null);
   const [dimOnlyInStock, setDimOnlyInStock] = useState(false);
+  const [dimDisplayLimit, setDimDisplayLimit] = useState(60);
 
   const brandLogoMap = useMemo(() => {
     const map = new Map();
@@ -773,6 +776,12 @@ export default function KodoCatalogExplorer() {
     isLoading: loadingCode,
     isFetching: fetchingCode,
   } = useKodoSearch(submittedCode, { onlyActive: false, withStock: true }, Boolean(submittedCode));
+
+  const {
+    data: dimFacets,
+    isLoading: loadingDimFacets,
+    isFetching: fetchingDimFacets,
+  } = useKodoDimensionFacets(dimForm, true);
 
   const {
     data: dimRes,
@@ -1002,17 +1011,18 @@ export default function KodoCatalogExplorer() {
   const handleSubmitDims = (e) => {
     e?.preventDefault();
     const hasAny = Boolean(
-      dimForm.alt || dimForm.od || dimForm.id || dimForm.largo || dimForm.ancho || dimForm.rosca
+      dimForm.cat || dimForm.alt || dimForm.od || dimForm.id || dimForm.largo || dimForm.ancho || dimForm.rosca
     );
     if (!hasAny) {
       toast({
-        title: "Ingresa al menos una medida o rosca",
+        title: "Selecciona al menos una categoría, medida o rosca",
         status: "warning",
         duration: 2500,
         position: "top-right",
       });
       return;
     }
+    setDimDisplayLimit(60);
     setSubmittedDims({ ...dimForm, withStock: true });
   };
 
@@ -2436,33 +2446,31 @@ export default function KodoCatalogExplorer() {
                     <FormLabel fontSize="11px" fontWeight="800" color="gray.700" mb={1}>
                       Categoría
                     </FormLabel>
-                    <Select
-                      size="sm"
-                      borderRadius="lg"
-                      bg="gray.50"
+                    <KodoMeasureCombobox
                       value={dimForm.cat}
-                      onChange={(e) => setDimForm((f) => ({ ...f, cat: e.target.value }))}
-                      placeholder="Cualquiera"
-                    >
-                      <option value="Aceite">Aceite</option>
-                      <option value="Aire">Aire</option>
-                      <option value="Combustible">Combustible</option>
-                      <option value="Cabina">Cabina</option>
-                      <option value="Hidráulico">Hidráulico</option>
-                    </Select>
+                      onChange={(val) => setDimForm((f) => ({ ...f, cat: val }))}
+                      options={dimFacets?.categorias || []}
+                      placeholder="Todas las categorías..."
+                      emptyText="Sin categorías disponibles"
+                      unitLabel="categorías"
+                      isLoading={loadingDimFacets}
+                      allowFreeInput={false}
+                    />
                   </FormControl>
 
                   <FormControl>
                     <FormLabel fontSize="11px" fontWeight="800" color="gray.700" mb={1}>
                       Alto (mm)
                     </FormLabel>
-                    <Input
-                      size="sm"
-                      borderRadius="lg"
-                      bg="gray.50"
-                      placeholder="Ej. 102"
+                    <KodoMeasureCombobox
                       value={dimForm.alt}
-                      onChange={(e) => setDimForm((f) => ({ ...f, alt: e.target.value }))}
+                      onChange={(val) => setDimForm((f) => ({ ...f, alt: val }))}
+                      options={dimFacets?.altos || []}
+                      placeholder="Ej. 102"
+                      emptyText="Sin alturas coincidentes"
+                      unitLabel="alturas"
+                      isLoading={loadingDimFacets}
+                      inputMode="decimal"
                     />
                   </FormControl>
 
@@ -2470,13 +2478,15 @@ export default function KodoCatalogExplorer() {
                     <FormLabel fontSize="11px" fontWeight="800" color="gray.700" mb={1}>
                       Ø Exterior (mm)
                     </FormLabel>
-                    <Input
-                      size="sm"
-                      borderRadius="lg"
-                      bg="gray.50"
-                      placeholder="Ej. 76"
+                    <KodoMeasureCombobox
                       value={dimForm.od}
-                      onChange={(e) => setDimForm((f) => ({ ...f, od: e.target.value }))}
+                      onChange={(val) => setDimForm((f) => ({ ...f, od: val }))}
+                      options={dimFacets?.ods || []}
+                      placeholder="Ej. 76"
+                      emptyText="Sin Ø exterior coincidente"
+                      unitLabel="Ø ext."
+                      isLoading={loadingDimFacets}
+                      inputMode="decimal"
                     />
                   </FormControl>
 
@@ -2484,13 +2494,15 @@ export default function KodoCatalogExplorer() {
                     <FormLabel fontSize="11px" fontWeight="800" color="gray.700" mb={1}>
                       Ø Interior (mm)
                     </FormLabel>
-                    <Input
-                      size="sm"
-                      borderRadius="lg"
-                      bg="gray.50"
-                      placeholder="Ej. 62"
+                    <KodoMeasureCombobox
                       value={dimForm.id}
-                      onChange={(e) => setDimForm((f) => ({ ...f, id: e.target.value }))}
+                      onChange={(val) => setDimForm((f) => ({ ...f, id: val }))}
+                      options={dimFacets?.ids || []}
+                      placeholder="Ej. 62"
+                      emptyText="Sin Ø interior coincidente"
+                      unitLabel="Ø int."
+                      isLoading={loadingDimFacets}
+                      inputMode="decimal"
                     />
                   </FormControl>
 
@@ -2498,13 +2510,15 @@ export default function KodoCatalogExplorer() {
                     <FormLabel fontSize="11px" fontWeight="800" color="gray.700" mb={1}>
                       Largo (mm)
                     </FormLabel>
-                    <Input
-                      size="sm"
-                      borderRadius="lg"
-                      bg="gray.50"
-                      placeholder="Panel"
+                    <KodoMeasureCombobox
                       value={dimForm.largo}
-                      onChange={(e) => setDimForm((f) => ({ ...f, largo: e.target.value }))}
+                      onChange={(val) => setDimForm((f) => ({ ...f, largo: val }))}
+                      options={dimFacets?.largos || []}
+                      placeholder="Panel"
+                      emptyText="Sin largos coincidentes"
+                      unitLabel="largos"
+                      isLoading={loadingDimFacets}
+                      inputMode="decimal"
                     />
                   </FormControl>
 
@@ -2512,27 +2526,37 @@ export default function KodoCatalogExplorer() {
                     <FormLabel fontSize="11px" fontWeight="800" color="gray.700" mb={1}>
                       Ancho (mm)
                     </FormLabel>
-                    <Input
-                      size="sm"
-                      borderRadius="lg"
-                      bg="gray.50"
-                      placeholder="Panel"
+                    <KodoMeasureCombobox
                       value={dimForm.ancho}
-                      onChange={(e) => setDimForm((f) => ({ ...f, ancho: e.target.value }))}
+                      onChange={(val) => setDimForm((f) => ({ ...f, ancho: val }))}
+                      options={dimFacets?.anchos || []}
+                      placeholder="Panel"
+                      emptyText="Sin anchos coincidentes"
+                      unitLabel="anchos"
+                      isLoading={loadingDimFacets}
+                      inputMode="decimal"
                     />
                   </FormControl>
 
                   <FormControl>
                     <FormLabel fontSize="11px" fontWeight="800" color="gray.700" mb={1}>
-                      Rosca
+                      <Flex align="center" justify="space-between" gap={1}>
+                        <Text as="span">Rosca</Text>
+                        {(dimFacets?.roscas?.length || 0) > 0 && (
+                          <Badge colorScheme="green" variant="subtle" fontSize="9px" borderRadius="full" px={1.5}>
+                            {dimFacets.roscas.length} tipos
+                          </Badge>
+                        )}
+                      </Flex>
                     </FormLabel>
-                    <Input
-                      size="sm"
-                      borderRadius="lg"
-                      bg="gray.50"
-                      placeholder="Ej. 3/4-16 o M20X1.5"
+                    <KodoMeasureCombobox
                       value={dimForm.rosca}
-                      onChange={(e) => setDimForm((f) => ({ ...f, rosca: e.target.value }))}
+                      onChange={(val) => setDimForm((f) => ({ ...f, rosca: val }))}
+                      options={dimFacets?.roscas || []}
+                      placeholder="Ej. 3/4-16 o M20 x 1.5"
+                      emptyText="Sin roscas coincidentes"
+                      unitLabel="roscas"
+                      isLoading={loadingDimFacets}
                     />
                   </FormControl>
 
@@ -2555,32 +2579,53 @@ export default function KodoCatalogExplorer() {
                   </FormControl>
                 </SimpleGrid>
 
-                <Flex justify="flex-end" gap={2} mt={3}>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    color="gray.600"
-                    onClick={() => {
-                      setDimForm({ cat: "", alt: "", od: "", id: "", largo: "", ancho: "", rosca: "", tol: "2" });
-                      setSubmittedDims(null);
-                    }}
-                  >
-                    Limpiar
-                  </Button>
-                  <Button
-                    type="submit"
-                    size="sm"
-                    px={5}
-                    bg="#126C36"
-                    color="white"
-                    _hover={{ bg: "#0e572b" }}
-                    borderRadius="lg"
-                    fontWeight="800"
-                    leftIcon={<Ruler size={14} />}
-                    isLoading={loadingDim || fetchingDim}
-                  >
-                    Buscar por medidas
-                  </Button>
+                <Flex justify="space-between" align="center" wrap="wrap" gap={2} mt={3}>
+                  <HStack spacing={2} flexWrap="wrap">
+                    {dimFacets?.totalCatalogProducts > 0 ? (
+                      <Badge colorScheme="green" variant="subtle" borderRadius="full" px={2.5} py={0.5} fontSize="10.5px">
+                        {dimFacets.matchingCount.toLocaleString("es-PE")} productos coinciden en Kodo
+                      </Badge>
+                    ) : loadingDimFacets ? (
+                      <HStack spacing={1.5}>
+                        <Spinner size="xs" color="green.600" />
+                        <Text fontSize="11px" color="gray.500" fontWeight="600">
+                          Cargando listado completo de medidas Kodo...
+                        </Text>
+                      </HStack>
+                    ) : null}
+                    {fetchingDimFacets && dimFacets?.totalCatalogProducts > 0 && (
+                      <Spinner size="xs" color="green.500" />
+                    )}
+                  </HStack>
+
+                  <HStack spacing={2}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      color="gray.600"
+                      onClick={() => {
+                        setDimForm({ cat: "", alt: "", od: "", id: "", largo: "", ancho: "", rosca: "", tol: "2" });
+                        setSubmittedDims(null);
+                        setDimDisplayLimit(60);
+                      }}
+                    >
+                      Limpiar
+                    </Button>
+                    <Button
+                      type="submit"
+                      size="sm"
+                      px={5}
+                      bg="#126C36"
+                      color="white"
+                      _hover={{ bg: "#0e572b" }}
+                      borderRadius="lg"
+                      fontWeight="800"
+                      leftIcon={<Ruler size={14} />}
+                      isLoading={loadingDim || fetchingDim}
+                    >
+                      Buscar por medidas
+                    </Button>
+                  </HStack>
                 </Flex>
               </Box>
 
@@ -2624,16 +2669,39 @@ export default function KodoCatalogExplorer() {
                           </Text>
                         </Box>
                       ) : (
-                        <SimpleGrid columns={{ base: 1, md: 2, lg: 3 }} spacing={3}>
-                          {dimProducts.map((item) => (
-                            <KodoProductResultCard
-                              key={item.catalogo_id}
-                              item={item}
-                              onOpenDetail={setDetailTarget}
-                              onCopyCode={handleCopyCode}
-                            />
-                          ))}
-                        </SimpleGrid>
+                        <>
+                          <SimpleGrid columns={{ base: 1, md: 2, lg: 3 }} spacing={3}>
+                            {dimProducts.slice(0, dimDisplayLimit).map((item) => (
+                              <KodoProductResultCard
+                                key={item.catalogo_id}
+                                item={item}
+                                onOpenDetail={setDetailTarget}
+                                onCopyCode={handleCopyCode}
+                              />
+                            ))}
+                          </SimpleGrid>
+
+                          {dimProducts.length > dimDisplayLimit && (
+                            <Flex justify="center" gap={2} pt={2}>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                colorScheme="green"
+                                onClick={() => setDimDisplayLimit((prev) => prev + 60)}
+                              >
+                                Mostrar 60 más ({dimProducts.length - dimDisplayLimit} restantes)
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                colorScheme="green"
+                                onClick={() => setDimDisplayLimit(dimProducts.length)}
+                              >
+                                Ver todos ({dimProducts.length})
+                              </Button>
+                            </Flex>
+                          )}
+                        </>
                       )}
                     </>
                   )}
