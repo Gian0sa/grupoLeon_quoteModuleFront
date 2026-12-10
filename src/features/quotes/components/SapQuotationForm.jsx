@@ -45,7 +45,7 @@ import { useClientPointsDelivery } from "../../clients/hooks/queries/clientQueri
 import InvoicesModal from "../../receivable/components/InvoicesModal";
 import { fetchClientByCode } from "../../clients/services/clientService";
 import { axiosInstance } from "../../../shared/lib/axiosInstance";
-import { isSpecialAgreementItem, resolveSpecialDiscountPct, computeSapTqcBreakdown } from "../utils/discountBreakdown";
+import { isSpecialAgreementItem, resolveSpecialDiscountPct, computeSapTqcBreakdown, resolveLiveSapPromo } from "../utils/discountBreakdown";
 import { dedupeViewHistoryLogs } from "../utils/quoteHistoryUtils";
 
 const money = (val, currency = "USD") => {
@@ -379,7 +379,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     return d.toISOString().split("T")[0];
   });
 
-  const { data: rateData } = useExchangeRate({
+  const { data: rateData, refetch: refetchExchangeRate } = useExchangeRate({
     currency: "USD",
     date: docDate || todayIso(),
   });
@@ -617,6 +617,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       approvalStatus === "PEDIDO_EMITIDO" ||
       approvalStatus === "FACTURADO" ||
       approvalStatus === "COMPLETADO" ||
+      approvalStatus === "CERRADO" ||
       approvalStatus === "EMITIDO" ||
       approvalStatus === "EMITIDO_SAP"
     )
@@ -709,10 +710,16 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
   const { dataTransports } = useGetTransports();
   const { dataDeliveryForms } = useGetDeliveryForms();
   const { dataPaymentTypes } = useGetPaymentType();
-  const { promotionsMap } = useGetPromotions();
+  const {
+    promotionsMap,
+    promotionsSapDb,
+    dataUpdatedAt: promotionsUpdatedAt,
+    refetch: refetchPromotions,
+  } = useGetPromotions();
   const {
     specialPricesMap: formSpecialPricesMap = {},
     isLoading: isLoadingClientSpecialPrices,
+    refetch: refetchClientSpecialPrices,
   } = useClientSpecialPrices(clientCardCode);
   const isSyncingClientConvenios = Boolean(clientCardCode && isLoadingClientSpecialPrices);
 
@@ -852,10 +859,59 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     }
   }, [whsCode, setWhsCode]);
 
-  // Sincronizar automáticamente stock en tiempo real desde SAP al cargar cualquier borrador o cotización
+  // Sincronizar automáticamente stock y precios en tiempo real desde SAP al cargar, enfocar o refrescar la cotización
   const lastCheckedStockRef = useRef("");
+  const lastLiveSyncCompletedAtRef = useRef(0);
+  const lastFocusSyncAtRef = useRef(0);
+  const [liveSapSyncTrigger, setLiveSapSyncTrigger] = useState(0);
+  const latestSpecialPricesRef = useRef(formSpecialPricesMap);
+  latestSpecialPricesRef.current = formSpecialPricesMap;
+  const latestPromotionsRef = useRef({ promotionsMap, promotionsSapDb, promotionsUpdatedAt });
+  latestPromotionsRef.current = { promotionsMap, promotionsSapDb, promotionsUpdatedAt };
+  const refetchRefs = useRef({});
+  refetchRefs.current = { refetchExchangeRate, refetchPromotions, refetchClientSpecialPrices, isSellerFieldsLocked, clientCardCode };
+
   useEffect(() => {
-    if (!products || products.length === 0) return;
+    const triggerLiveSapRefresh = ({ forceImmediate = false } = {}) => {
+      const {
+        refetchExchangeRate: refetchRate,
+        refetchPromotions: refetchPromos,
+        refetchClientSpecialPrices: refetchSpecials,
+        isSellerFieldsLocked: locked,
+        clientCardCode: cardCode,
+      } = refetchRefs.current;
+      if (!forceImmediate && Date.now() - lastFocusSyncAtRef.current < 10000) return;
+      lastFocusSyncAtRef.current = Date.now();
+      refetchRate?.();
+      if (!locked) {
+        lastCheckedStockRef.current = "";
+        setLiveSapSyncTrigger((v) => v + 1);
+        refetchPromos?.();
+        if (cardCode) refetchSpecials?.();
+      }
+    };
+
+    const handleWindowFocus = () => triggerLiveSapRefresh({ forceImmediate: false });
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        triggerLiveSapRefresh({ forceImmediate: false });
+      }
+    };
+    const handleManualRefreshEvent = () => triggerLiveSapRefresh({ forceImmediate: true });
+
+    window.addEventListener("focus", handleWindowFocus);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("quoteSapRefreshRequested", handleManualRefreshEvent);
+
+    return () => {
+      window.removeEventListener("focus", handleWindowFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("quoteSapRefreshRequested", handleManualRefreshEvent);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!products || products.length === 0 || isSyncingClientConvenios) return;
 
     const codes = products
       .map((p) => p.code || p.productCode || p.itemCode || p.id)
@@ -863,7 +919,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
 
     if (codes.length === 0) return;
 
-    const currentKey = codes.sort().join(",");
+    const currentKey = [...codes].sort().join(",");
     const needsStockCheck = products.some((p) => p.stock === null || p.stock === undefined || !p.stockChecked);
 
     if (!needsStockCheck && lastCheckedStockRef.current === currentKey) return;
@@ -883,8 +939,12 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
             const rawStk = r.STOCK_DISPONIBLE ?? r.Stock ?? r.OnHand;
             if (codeKey && rawStk !== undefined && rawStk !== null) {
               const livePriceNet = Number(r.PRECIO_LISTA ?? r.PRECIO_VENTA ?? 0);
-              const liveDiscPct = Number(r.DESCUENTO_PCT ?? 0);
-              const liveImporteNet = Number(r.PRECIO_DESCUENTO ?? (liveDiscPct > 0 ? livePriceNet * (1 - liveDiscPct / 100) : livePriceNet));
+              const hasLiveDisc = r.DESCUENTO_PCT !== undefined && r.DESCUENTO_PCT !== null && r.DESCUENTO_PCT !== "";
+              const liveDiscPct = hasLiveDisc ? Number(r.DESCUENTO_PCT) : null;
+              const liveImporteNet = Number(
+                r.PRECIO_DESCUENTO ??
+                (liveDiscPct !== null && liveDiscPct > 0 ? livePriceNet * (1 - liveDiscPct / 100) : livePriceNet)
+              );
               stockMap.set(codeKey, {
                 stock: Number(rawStk),
                 isAgotado: Number(rawStk) === 0,
@@ -892,62 +952,159 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
                 marca: r.MARCA || undefined,
                 sigla: r.SIGLA || undefined,
                 livePriceNet: livePriceNet > 0 ? livePriceNet : null,
-                liveDiscPct: !isNaN(liveDiscPct) && liveDiscPct >= 0 ? liveDiscPct : null,
+                liveDiscPct: liveDiscPct !== null && !isNaN(liveDiscPct) && liveDiscPct >= 0 ? liveDiscPct : null,
                 liveImporteNet: liveImporteNet > 0 ? liveImporteNet : null,
+                rawRecord: { ...r, _promoChecked: true },
               });
             }
           });
 
           if (stockMap.size > 0 && isMounted) {
+            lastLiveSyncCompletedAtRef.current = Date.now();
             if (typeof setProducts === "function") {
+              const specialPricesSnapshot = latestSpecialPricesRef.current || {};
+              const { promotionsMap: promoMapSnapshot, promotionsSapDb: promoDbSnapshot } = latestPromotionsRef.current || {};
+
               setProducts((prevProducts) => {
                 const currentList = Array.isArray(prevProducts) ? prevProducts : products;
-                return currentList.map((p) => {
-                  const pKey = String(p.code || p.productCode || p.itemCode || p.id || "").trim().toUpperCase();
-                  if (stockMap.has(pKey)) {
-                    const info = stockMap.get(pKey);
-                    const hasClientConvenio = Boolean(
-                      formSpecialPricesMap &&
-                      (formSpecialPricesMap[pKey] || formSpecialPricesMap[p.code || p.productCode || p.id])
-                    );
-                    const canRefreshRegularPrice =
-                      !isSellerFieldsLocked &&
-                      !isSyncingClientConvenios &&
-                      !hasClientConvenio &&
-                      !p.isSpecialPrice &&
-                      p.campaignName !== "Convenio Cliente" &&
-                      !p.customPriceConIGV &&
-                      Number(p.lineDiscount || 0) === 0 &&
-                      !(Number(p.promoDiscount || 0) > 0) &&
-                      info.livePriceNet > 0;
+                let hasAnyListChange = false;
 
-                    return {
-                      ...p,
-                      stock: info.stock,
-                      isAgotado: info.isAgotado,
-                      stockChecked: true,
-                      marca: p.marca || info.marca || "",
-                      sigla: p.sigla || info.sigla || "",
-                      ...(canRefreshRegularPrice
-                        ? {
-                            price: info.livePriceNet,
-                            unitPrice: info.livePriceNet,
-                            discount: info.liveDiscPct !== null ? info.liveDiscPct : (p.discount || 0),
-                            baseListDiscount: info.liveDiscPct !== null ? info.liveDiscPct : p.baseListDiscount,
-                            importe: info.liveImporteNet || info.livePriceNet,
-                            isPriceFromSap: true,
-                          }
-                        : {}),
-                    };
+                const nextList = currentList.map((p) => {
+                  const pKey = String(p.code || p.productCode || p.itemCode || p.id || "").trim().toUpperCase();
+                  if (!stockMap.has(pKey)) {
+                    if (p.stockChecked) return p;
+                    hasAnyListChange = true;
+                    return { ...p, stockChecked: true };
                   }
-                  return { ...p, stockChecked: true };
+
+                  const info = stockMap.get(pKey);
+                  const hasClientConvenio = Boolean(
+                    specialPricesSnapshot &&
+                    (specialPricesSnapshot[pKey] || specialPricesSnapshot[p.code || p.productCode || p.id])
+                  );
+                  const isConvenioLine = Boolean(
+                    hasClientConvenio || p.isSpecialPrice || p.campaignName === "Convenio Cliente"
+                  );
+                  const canRefreshSapBase =
+                    !isSellerFieldsLocked &&
+                    !isSyncingClientConvenios &&
+                    !isConvenioLine &&
+                    info.livePriceNet > 0;
+
+                  const nextMarca = p.marca || info.marca || "";
+                  const nextSigla = p.sigla || info.sigla || "";
+
+                  let updatedFields = {};
+                  let priceOrPromoChanged = false;
+
+                  if (
+                    Number(p.stock) !== info.stock ||
+                    Boolean(p.isAgotado) !== info.isAgotado ||
+                    !p.stockChecked ||
+                    (p.marca || "") !== nextMarca ||
+                    (p.sigla || "") !== nextSigla
+                  ) {
+                    updatedFields.stock = info.stock;
+                    updatedFields.isAgotado = info.isAgotado;
+                    updatedFields.stockChecked = true;
+                    updatedFields.marca = nextMarca;
+                    updatedFields.sigla = nextSigla;
+                  }
+
+                  if (canRefreshSapBase) {
+                    const nextDiscPct = info.liveDiscPct !== null ? info.liveDiscPct : Number(p.sapDiscount ?? p.discount ?? 0);
+                    const nextImporte = info.liveImporteNet || info.livePriceNet;
+                    const priceDiffers = Math.abs(Number(p.price ?? p.unitPrice ?? 0) - info.livePriceNet) > 0.0001;
+                    const discDiffers =
+                      Math.abs(Number(p.discount ?? 0) - nextDiscPct) > 0.001 ||
+                      Math.abs(Number(p.sapDiscount ?? 0) - nextDiscPct) > 0.001;
+                    const baseListDiffers = Number(p.baseListDiscount ?? -999) !== Number(nextDiscPct);
+
+                    if (priceDiffers || discDiffers || baseListDiffers || !p.isPriceFromSap) {
+                      updatedFields.price = info.livePriceNet;
+                      updatedFields.unitPrice = info.livePriceNet;
+                      updatedFields.discount = nextDiscPct;
+                      updatedFields.sapDiscount = nextDiscPct;
+                      updatedFields.baseListDiscount = nextDiscPct;
+                      updatedFields.importe = nextImporte;
+                      updatedFields.isPriceFromSap = true;
+                      if (priceDiffers || discDiffers) {
+                        priceOrPromoChanged = true;
+                      }
+                    }
+
+                    if (!p.customPriceConIGV) {
+                      const resolvedPromo = resolveLiveSapPromo(
+                        {
+                          ...info.rawRecord,
+                          ITEM_CODE: pKey,
+                          PRECIO_LISTA: info.livePriceNet,
+                          DESCUENTO_PCT: nextDiscPct,
+                          _promoChecked: true,
+                        },
+                        promoMapSnapshot || {},
+                        promoDbSnapshot || null
+                      );
+                      const livePromoDisc = resolvedPromo ? Number(resolvedPromo.discountPct || 0) : 0;
+                      const livePromoConIGV = resolvedPromo ? Number(resolvedPromo.promoPriceConIGV || resolvedPromo.U_US_PROMO || 0) : null;
+                      const livePromoPrice = resolvedPromo ? Number(resolvedPromo.promoPrice || resolvedPromo.promoPriceNeto || 0) : null;
+                      const liveTotalDisc = resolvedPromo ? Number(resolvedPromo.totalDiscountPct || 0) : nextDiscPct;
+                      const liveCampaign = resolvedPromo
+                        ? (resolvedPromo.campaignName || (livePromoDisc > 0 || (livePromoConIGV || 0) > 0 ? "Oferta del Mes" : undefined))
+                        : undefined;
+
+                      const curPromoDisc = Number(p.promoDiscount || 0);
+                      const curPromoConIGV = Number(p.promoPriceConIGV || p.U_US_PROMO || 0);
+                      if (
+                        Math.abs(curPromoDisc - livePromoDisc) > 0.001 ||
+                        Math.abs(curPromoConIGV - Number(livePromoConIGV || 0)) > 0.001 ||
+                        p.campaignName !== liveCampaign ||
+                        !p.promoChecked
+                      ) {
+                        updatedFields.promoDiscount = livePromoDisc;
+                        updatedFields.promoPrice = livePromoPrice;
+                        updatedFields.promoPriceNeto = livePromoPrice;
+                        updatedFields.promoPriceConIGV = livePromoConIGV;
+                        updatedFields.U_US_PROMO = livePromoConIGV || livePromoPrice || null;
+                        updatedFields.totalDiscountPct = liveTotalDisc;
+                        updatedFields.campaignName = liveCampaign;
+                        updatedFields.promoChecked = true;
+                        if (
+                          Math.abs(curPromoDisc - livePromoDisc) > 0.001 ||
+                          Math.abs(curPromoConIGV - Number(livePromoConIGV || 0)) > 0.001
+                        ) {
+                          priceOrPromoChanged = true;
+                        }
+                      }
+                    }
+                  }
+
+                  if (Object.keys(updatedFields).length === 0) {
+                    return p;
+                  }
+
+                  hasAnyListChange = true;
+                  const nextProduct = { ...p, ...updatedFields };
+                  if (priceOrPromoChanged) {
+                    delete nextProduct.totalPrice;
+                    delete nextProduct.lineTotal;
+                    delete nextProduct.discountedUnitPrice;
+                    delete nextProduct.unitPriceConIGV;
+                    delete nextProduct.PriceAfterVAT;
+                    delete nextProduct.lineTotalConIGV;
+                    delete nextProduct.taxTotal;
+                    delete nextProduct.referentialNetTotal;
+                  }
+                  return nextProduct;
                 });
+
+                return hasAnyListChange ? nextList : prevProducts;
               });
             }
           }
         }
       } catch (err) {
-        console.warn("⚠️ No se pudo refrescar el stock de SAP en vivo:", err);
+        console.warn("⚠️ No se pudo refrescar el stock/precios de SAP en vivo:", err);
       }
     };
 
@@ -955,12 +1112,16 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     return () => {
       isMounted = false;
     };
-  }, [products, setProducts]);
+  }, [products, setProducts, liveSapSyncTrigger, isSellerFieldsLocked, isSyncingClientConvenios]);
 
   // ⚡ Sincronización en tiempo real de Ofertas / Promociones en los artículos de la cotización activa
   useEffect(() => {
     // Si la cotización está bloqueada (solo lectura / ya emitida en SAP) o sincronizando convenios del cliente, no alterar
     if (isSellerFieldsLocked || isSyncingClientConvenios || !products || products.length === 0 || !promotionsMap) return;
+    // Si priceListByItemCodes verificó U_US_PROMO directamente en SAP más recientemente que la última carga de promotionsMap, no pisar
+    if (lastLiveSyncCompletedAtRef.current > 0 && promotionsUpdatedAt && promotionsUpdatedAt < lastLiveSyncCompletedAtRef.current) {
+      return;
+    }
 
     let hasChanges = false;
     const updatedProducts = products.map((p) => {
@@ -972,7 +1133,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       const code = String(p.productCode || p.itemCode || p.code || p.id || "").trim();
       if (!code) return p;
 
-      const livePromo = promotionsMap[code];
+      const livePromo = promotionsMap[code] || promotionsMap[code.toUpperCase()];
       const livePromoDisc = livePromo ? Number(livePromo.discountPct || 0) : 0;
       const livePromoPriceConIGV = livePromo ? Number(livePromo.promoPriceConIGV || livePromo.U_US_PROMO || 0) : null;
       const livePromoPrice = livePromo ? Number(livePromo.promoPrice || livePromo.promoPriceNeto || 0) : null;
@@ -985,7 +1146,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
 
       if (currentPromoDisc !== livePromoDisc || currentPromoPriceConIGV !== (livePromoPriceConIGV || 0) || currentCampaign !== liveCampaign) {
         hasChanges = true;
-        return {
+        const nextProd = {
           ...p,
           promoDiscount: livePromoDisc,
           promoPrice: livePromoPrice,
@@ -995,6 +1156,15 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
           totalDiscountPct: liveTotalDisc,
           campaignName: liveCampaign,
         };
+        delete nextProd.totalPrice;
+        delete nextProd.lineTotal;
+        delete nextProd.discountedUnitPrice;
+        delete nextProd.unitPriceConIGV;
+        delete nextProd.PriceAfterVAT;
+        delete nextProd.lineTotalConIGV;
+        delete nextProd.taxTotal;
+        delete nextProd.referentialNetTotal;
+        return nextProd;
       }
       return p;
     });
@@ -1002,7 +1172,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     if (hasChanges && typeof setProducts === "function") {
       setProducts(updatedProducts);
     }
-  }, [promotionsMap, isSellerFieldsLocked, products, setProducts]);
+  }, [promotionsMap, promotionsUpdatedAt, isSellerFieldsLocked, isSyncingClientConvenios, formSpecialPricesMap, products, setProducts]);
 
   // Cálculos de totales estilo SAP B1 — unificados con la calculadora global
   const totals = useMemo(() => {

@@ -50,7 +50,7 @@ export function OrderTimelineBar({
   const isPendingGerencia = status === "PENDIENTE_GERENCIA";
   const isInReview = status === "ENVIADO" || status === "EN_PROCESO" || status === "PENDIENTE_FACTURACION" || isPendingGerencia;
   const isObserved = status === "OBSERVADO";
-  const isFinalApproved = ["APROBADO", "APROBADO_COMERCIAL", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO"].includes(status);
+  const isFinalApproved = ["APROBADO", "APROBADO_COMERCIAL", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "CERRADO"].includes(status);
   const isFinalRejected = status === "RECHAZADO" || status === "ANULADO" || status === "CANCELADO";
   const isFinalDone = isFinalApproved || isFinalRejected || isObserved;
 
@@ -75,7 +75,7 @@ export function OrderTimelineBar({
   const time1 = formatTime(createdIso || getLogTime(["GENERADO", "BORRADOR", "DRAFT"]));
   const time2 = isSolSent ? formatTime(submittedIso || getLogTime(["ENVIADO", "EN_PROCESO"])) : "—";
   const time3 = (isInReview || isFinalDone) ? formatTime(reviewedIso || getLogTime(["PENDIENTE_GERENCIA", "PENDIENTE_FACTURACION", "VISTO", "APROBADO_COMERCIAL", "APROBADO", "RECHAZADO", "OBSERVADO"])) : "—";
-  const time4 = isFinalDone ? formatTime(completedIso || getLogTime(["APROBADO", "RECHAZADO", "OBSERVADO", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO"])) : "—";
+  const time4 = isFinalDone ? formatTime(completedIso || getLogTime(["APROBADO", "RECHAZADO", "OBSERVADO", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "CERRADO"])) : "—";
 
   // Porcentaje de ciclo
   let progressPct = 25;

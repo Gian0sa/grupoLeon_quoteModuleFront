@@ -12,6 +12,7 @@ const PENDING_STATES = new Set([
 
 const DRAFT_STATES = new Set(["BORRADOR", "DRAFT", "GENERADO"]);
 const INVOICED_STATES = new Set(["FACTURADO", "COMPLETADO"]);
+const CLOSED_STATES = new Set(["CERRADO", "CERRADO_SAP"]);
 const EMITTED_STATES = new Set([
   "EMITIDO",
   "EMITIDO_SAP",
@@ -20,6 +21,8 @@ const EMITTED_STATES = new Set([
   "APROBADO",
   "APROBADO_COMERCIAL",
   "APROBADO_CREDITOS",
+  "CERRADO",
+  "CERRADO_SAP",
 ]);
 
 function safeParseTotals(raw) {
@@ -223,6 +226,11 @@ export const isQuoteOperationalDaily = (q, todayDateStr) => {
   if (INVOICED_STATES.has(status)) {
     const invoicedDate = getQuoteInvoicedDateString(q);
     return invoicedDate ? invoicedDate === today : getQuoteDateString(q) === today;
+  }
+
+  if (CLOSED_STATES.has(status)) {
+    const closedDate = toPeruDateString(q.sapClosedAt || totalsObj?.sapClosedAt) || getQuoteApprovalOrUpdatedDateString(q);
+    return closedDate ? closedDate === today : getQuoteDateString(q) === today;
   }
 
   if (DRAFT_STATES.has(status) && !hasSap) {

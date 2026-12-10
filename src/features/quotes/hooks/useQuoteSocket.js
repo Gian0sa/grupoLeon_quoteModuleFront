@@ -151,6 +151,7 @@ export function useQuoteSocket() {
           "ORDEN_EMITIDA",
           "FACTURADO",
           "COMPLETADO",
+          "CERRADO",
           "APROBADO",
           "APROBADO_COMERCIAL",
           "APROBADO_CREDITOS",

@@ -114,13 +114,24 @@ export function calculateQuoteTotals(products = [], exchangeRate = 3.45, options
       : (p.promoPriceNeto && Number(p.promoPriceNeto) > 0 ? Number(p.promoPriceNeto) : (p.promoPrice && Number(p.promoPrice) > 0 ? Number(p.promoPrice) : null));
     const hasPromoPrice = Boolean(!isOutOfStock && !isSpecial && (targetPromoNeto > 0 || targetPromoPriceConIGV > 0));
 
-    const customPrice = !isOutOfStock && (p.customPriceConIGV || p.unitPriceConIGV || p.PriceAfterVAT) && Number(p.customPriceConIGV || p.unitPriceConIGV || p.PriceAfterVAT) > 0
-      ? Number(p.customPriceConIGV || p.unitPriceConIGV || p.PriceAfterVAT)
-      : null;
-
     // Si la línea proviene directamente de un documento emitido/registrado en SAP:
     // Respetar el total de descuento y montos oficiales aprobados en SAP sin recortarlos
     const isLineFromSap = isSapDoc || Boolean(p.isSapDirect || p.fromSap);
+
+    // En cotizaciones web editables (!isLineFromSap), solo respetar precio bruto explícito (`customPriceConIGV`).
+    // Nunca congelar valores derivados previos (`unitPriceConIGV` / `PriceAfterVAT`), ya que bloquearían
+    // actualizaciones reales de precio, descuento (*1), promoción (U_US_PROMO) o convenio en SAP.
+    const explicitCustomPrice =
+      p.customPriceConIGV !== undefined &&
+      p.customPriceConIGV !== null &&
+      p.customPriceConIGV !== "" &&
+      Number(p.customPriceConIGV) > 0
+        ? Number(p.customPriceConIGV)
+        : null;
+    const rawCustomPrice = explicitCustomPrice ?? (isLineFromSap ? (p.unitPriceConIGV || p.PriceAfterVAT) : null);
+    const customPrice = !isOutOfStock && rawCustomPrice && Number(rawCustomPrice) > 0
+      ? Number(rawCustomPrice)
+      : null;
     let totalDisc;
     if (isOutOfStock) {
       totalDisc = 0;

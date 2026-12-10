@@ -347,6 +347,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
       price: basePrice,
       importe: baseImporte,
       discount: baseDiscount,
+      sapDiscount: baseDiscount,
       baseListDiscount: resolvedBaseListDiscount,
       promoDiscount: isSpecialPrice ? 0 : promoDiscount,
       promoPrice: isSpecialPrice ? null : promoPrice,

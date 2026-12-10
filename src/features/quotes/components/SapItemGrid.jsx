@@ -142,7 +142,7 @@ export default function SapItemGrid({
 
     let hasAnyChange = false;
     const nextProducts = products.map((p) => {
-      if (!p || p.isSpecialPrice || p.campaignName === "Convenio Cliente" || p.customPriceConIGV) {
+      if (!p || (!p.isSpecialPrice && p.customPriceConIGV)) {
         return p;
       }
       const code = String(p.code || p.productCode || p.itemCode || p.id || "").trim();
@@ -150,24 +150,45 @@ export default function SapItemGrid({
       const sp = specialPricesMap[code] || specialPricesMap[code.toUpperCase()];
       if (!sp) return p;
 
-      hasAnyChange = true;
       const spDisc = Number(sp.discountPercent || 0);
       const spPrice = Number(sp.specialPrice || 0);
       const spPriceConIGV = Number(sp.specialPriceConIGV || 0);
       const listPrice = Number(sp.listPrice || p.price || p.unitPrice || 0);
+      const targetListPrice = listPrice > 0 ? listPrice : Number(p.price || 0);
       const rawBaseList = sp.baseListDiscount ?? p.baseListDiscount ?? p.discount ?? null;
       const parsedBaseList =
         rawBaseList !== undefined && rawBaseList !== null && rawBaseList !== "" && !isNaN(Number(rawBaseList))
           ? Number(rawBaseList)
           : null;
       const clampedLineDiscount = Math.min(0, Number(p.lineDiscount || 0));
+      const existingCustom = p.customPriceConIGV && Number(p.customPriceConIGV) > 0 ? Number(p.customPriceConIGV) : null;
+      const shouldKeepCustom = existingCustom !== null && existingCustom >= spPriceConIGV - 0.02;
 
-      return {
+      const needsSync =
+        !p.isSpecialPrice ||
+        p.campaignName !== "Convenio Cliente" ||
+        Math.abs(Number(p.price ?? 0) - targetListPrice) > 0.0001 ||
+        Math.abs(Number(p.unitPrice ?? 0) - targetListPrice) > 0.0001 ||
+        Math.abs(Number(p.discount ?? 0) - spDisc) > 0.001 ||
+        Math.abs(Number(p.sapDiscount ?? 0) - spDisc) > 0.001 ||
+        Math.abs(Number(p.specialDiscount ?? 0) - spDisc) > 0.001 ||
+        Math.abs(Number(p.specialPrice ?? 0) - spPrice) > 0.0001 ||
+        Math.abs(Number(p.specialPriceConIGV ?? 0) - spPriceConIGV) > 0.001 ||
+        Number(p.baseListDiscount ?? -999) !== Number(parsedBaseList ?? -999) ||
+        Number(p.lineDiscount || 0) !== clampedLineDiscount ||
+        Number(p.promoDiscount || 0) !== 0 ||
+        Boolean(p.promoPriceConIGV || p.U_US_PROMO) ||
+        (existingCustom !== null && !shouldKeepCustom);
+
+      if (!needsSync) return p;
+
+      hasAnyChange = true;
+      const nextProd = {
         ...p,
         isSpecialPrice: true,
         campaignName: "Convenio Cliente",
-        price: listPrice > 0 ? listPrice : p.price,
-        unitPrice: listPrice > 0 ? listPrice : p.unitPrice,
+        price: targetListPrice,
+        unitPrice: targetListPrice,
         discount: spDisc,
         sapDiscount: spDisc,
         specialDiscount: spDisc,
@@ -184,6 +205,18 @@ export default function SapItemGrid({
         U_US_PROMO: null,
         importe: spPrice > 0 ? spPrice : p.importe,
       };
+      if (existingCustom !== null && !shouldKeepCustom) {
+        nextProd.customPriceConIGV = null;
+      }
+      delete nextProd.totalPrice;
+      delete nextProd.lineTotal;
+      delete nextProd.discountedUnitPrice;
+      delete nextProd.unitPriceConIGV;
+      delete nextProd.PriceAfterVAT;
+      delete nextProd.lineTotalConIGV;
+      delete nextProd.taxTotal;
+      delete nextProd.referentialNetTotal;
+      return nextProd;
     });
 
     if (hasAnyChange) {
@@ -297,6 +330,7 @@ export default function SapItemGrid({
       isTestFallback: !hasSapPrice,
       isPriceFromSap: hasSapPrice,
       discount: isSpecial ? specialDiscount : (selectedItem.discount || 0),
+      sapDiscount: isSpecial ? specialDiscount : (selectedItem.sapDiscount ?? selectedItem.discount ?? 0),
       baseListDiscount,
       promoDiscount: isSpecial ? 0 : promoDiscount,
       promoPrice: isSpecial ? null : promoPrice,
@@ -339,6 +373,7 @@ export default function SapItemGrid({
       price: Number(sp.listPrice || 0),
       importe: Number(sp.specialPrice || 0),
       discount: Number(sp.discountPercent || 0),
+      sapDiscount: Number(sp.discountPercent || 0),
       baseListDiscount,
       isSpecialPrice: true,
       specialDiscount: Number(sp.discountPercent || 0),
@@ -635,7 +670,7 @@ export default function SapItemGrid({
             const targetSpecialPriceConIGV = isSpecial
               ? (calculatedSpecialPriceConIGV || Number(item.specialPriceConIGV ?? spItem?.specialPriceConIGV ?? 0))
               : 0;
-            const sapDisc = isOutOfStock ? 0 : Number(item.discount || item.sapDiscount || 0);
+            const sapDisc = isOutOfStock ? 0 : Number(item.sapDiscount ?? item.discount ?? 0);
 
             const promoInfo = resolveLiveSapPromo(item, promotionsMap, promotionsSapDb);
             const promoDisc = (isOutOfStock || isSpecial) ? 0 : Number(promoInfo?.discountPct || 0);
@@ -1115,7 +1150,7 @@ export default function SapItemGrid({
                   const targetSpecialPriceConIGV = isSpecial 
                     ? (calculatedSpecialPriceConIGV || Number(item.specialPriceConIGV ?? spItem?.specialPriceConIGV ?? 0))
                     : 0;
-                  const sapDisc = isOutOfStock ? 0 : Number(item.discount || item.sapDiscount || 0);
+                  const sapDisc = isOutOfStock ? 0 : Number(item.sapDiscount ?? item.discount ?? 0);
 
                   const promoInfo = resolveLiveSapPromo(item, promotionsMap, promotionsSapDb);
                   const promoDisc = (isOutOfStock || isSpecial) ? 0 : Number(promoInfo?.discountPct || 0);

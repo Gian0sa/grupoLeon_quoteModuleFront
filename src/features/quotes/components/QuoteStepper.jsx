@@ -31,6 +31,7 @@ export function getStageIndex(status) {
     case "APROBADO":
     case "FACTURADO":
     case "COMPLETADO":
+    case "CERRADO":
     case "PEDIDO_EMITIDO":
     case "ORDEN_EMITIDA":
     case "EMITIDO":

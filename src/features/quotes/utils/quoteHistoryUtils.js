@@ -282,7 +282,7 @@ export function extractQuoteApprovalAudit(quote = {}) {
       totalsObj?.sapDocNum ||
       quote.isSapDirect ||
       totalsObj?.isSapDirect ||
-      ["EMITIDO", "EMITIDO_SAP", "PEDIDO_EMITIDO", "FACTURADO", "COMPLETADO"].includes(
+      ["EMITIDO", "EMITIDO_SAP", "PEDIDO_EMITIDO", "FACTURADO", "COMPLETADO", "CERRADO"].includes(
         String(quote.approvalStatus || quote.state || quote.status || "").toUpperCase().trim()
       )
   );

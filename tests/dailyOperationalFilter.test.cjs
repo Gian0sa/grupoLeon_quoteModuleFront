@@ -144,3 +144,34 @@ test('mergeServerAndLocalNotifications purga alertas locales ya emitidas en serv
   const todayLabel = formatNotificationTimeAgo('2026-11-20T07:20:00.000-05:00', nowDate);
   assert.ok(todayLabel.startsWith('Hoy a las'));
 });
+
+test('isQuoteOperationalDaily y badges distinguen CERRADO (sin factura) de COMPLETADO (Facturado en SAP)', async () => {
+  const { isQuoteOperationalDaily } = await loadDailyFilter();
+  const fs = require('node:fs');
+  const path = require('node:path');
+
+  const closedOrder = {
+    id: 20001,
+    docNumber: 'COT-020001',
+    docDate: '2026-12-10',
+    state: 'CERRADO',
+    approvalStatus: 'CERRADO',
+    sapDocNum: 20001,
+    totals: { sapDocNum: 20001, sapClosedAt: '2026-12-10T14:42:00.000-05:00', hasInvoice: false },
+  };
+  assert.equal(isQuoteOperationalDaily(closedOrder, '2026-12-10'), true);
+  assert.equal(isQuoteOperationalDaily(closedOrder, '2026-12-11'), false);
+
+  const approvalSrc = fs.readFileSync(
+    path.resolve('src/features/quotes/pages/QuoteApprovalPage.jsx'),
+    'utf8'
+  );
+  const drawerSrc = fs.readFileSync(
+    path.resolve('src/features/quotes/components/QuoteDetailDrawer.jsx'),
+    'utf8'
+  );
+  assert.match(approvalSrc, /case "CERRADO":/);
+  assert.match(approvalSrc, /Cerrado en SAP \(Sin Factura\)/);
+  assert.match(drawerSrc, /case "CERRADO":/);
+  assert.match(drawerSrc, /CERRADO EN SAP \(SIN FACTURA\)/);
+});
