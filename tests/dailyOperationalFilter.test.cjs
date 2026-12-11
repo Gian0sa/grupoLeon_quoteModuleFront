@@ -40,6 +40,24 @@ test('isQuoteOperationalDaily muestra facturados el mismo día y los oculta auto
   assert.equal(isQuoteOperationalDaily(facturadoAyer, '2026-11-14'), true);
   assert.equal(isQuoteOperationalDaily(facturadoAyer, '2026-11-20'), false);
 
+  const pendienteAyerAprobadoHoy = {
+    id: 22309,
+    docNumber: 'COT-022309',
+    docDate: '2026-11-19',
+    state: 'COMPLETADO',
+    approvalStatus: 'COMPLETADO',
+    sapDocNum: 22309,
+    approvedAt: '2026-11-20T08:30:00.000-05:00',
+    totals: {
+      sapDocNum: 22309,
+      approvedAt: '2026-11-20T08:30:00.000-05:00',
+      invoicedAt: '2026-11-20T09:15:00.000-05:00',
+    },
+  };
+  // Aprobado/emitido hoy SÍ debe mostrarse hoy; mañana desaparece
+  assert.equal(isQuoteOperationalDaily(pendienteAyerAprobadoHoy, '2026-11-20'), true);
+  assert.equal(isQuoteOperationalDaily(pendienteAyerAprobadoHoy, '2026-11-21'), false);
+
   const emitidoAyerFacturadoHoy = {
     id: 22310,
     docNumber: 'COT-022310',
@@ -55,9 +73,9 @@ test('isQuoteOperationalDaily muestra facturados el mismo día y los oculta auto
     },
   };
 
-  // Hoy (día en que se facturó) SÍ debe mostrarse; mañana (2026-11-21) desaparece
-  assert.equal(isQuoteOperationalDaily(emitidoAyerFacturadoHoy, '2026-11-20'), true);
-  assert.equal(isQuoteOperationalDaily(emitidoAyerFacturadoHoy, '2026-11-21'), false);
+  // Emitido ayer ya se limpia hoy de la vista diaria aunque SAP lo facture hoy (sigue visible al buscar)
+  assert.equal(isQuoteOperationalDaily(emitidoAyerFacturadoHoy, '2026-11-19'), true);
+  assert.equal(isQuoteOperationalDaily(emitidoAyerFacturadoHoy, '2026-11-20'), false);
 
   const pendienteAntiguo = {
     id: 901,
@@ -236,29 +254,35 @@ test('COT-023041: historial FACTURADO de ayer oculta la cotización hoy pese a s
   assert.equal(isQuoteOperationalDaily(cot023041UnverifiedInvoicedAt, '2026-12-11'), false);
 });
 
-test('sapInvoiceDocDate verificado de hoy muestra pedido de ayer solo hoy y lo oculta al día siguiente', async () => {
+test('COT-023041 en produccion: factura SAP postdatada hoy NO revive pedido emitido ayer en la vista diaria', async () => {
   const { isQuoteOperationalDaily, getQuoteInvoicedDateString } = await loadDailyFilter();
 
-  const invoicedTodayForYesterdayOrder = {
-    id: 23099,
-    docNumber: 'COT-023099',
+  const prodCot023041 = {
+    id: 23041,
+    docNumber: 'COT-023041',
     docDate: '2026-12-10',
     state: 'COMPLETADO',
     approvalStatus: 'COMPLETADO',
-    sapDocNum: 23099,
-    sapInvoiceDocDate: '2026-12-11',
+    sapDocNum: 23041,
+    invoicedAt: '2026-12-11T12:00:00.000-05:00',
+    sapClosedAt: '2026-12-10T12:00:00.000-05:00',
     sapInvoiceVerified: true,
     totals: {
-      sapDocNum: 23099,
-      sapInvoiceDocDate: '2026-12-11',
+      sapDocNum: 23041,
+      invoicedAt: '2026-12-11T12:00:00.000-05:00',
+      sapClosedAt: '2026-12-10T12:00:00.000-05:00',
       sapInvoiceVerified: true,
-      approvedAt: '2026-12-10T17:00:00.000-05:00',
     },
+    historyLog: [
+      { status: 'VISTO', timestamp: '2026-12-11T13:14:59.659Z', user: 'Misael Cumapa' },
+      { status: 'EMITIDO', timestamp: '2026-12-10T19:49:49.637Z', user: 'Celia Salazar [SAP: ADM002]' },
+      { status: 'FACTURADO', timestamp: '2026-12-10T21:41:52.453Z', user: 'Sistema SAP B1' },
+    ],
   };
 
-  assert.equal(getQuoteInvoicedDateString(invoicedTodayForYesterdayOrder), '2026-12-11');
-  assert.equal(isQuoteOperationalDaily(invoicedTodayForYesterdayOrder, '2026-12-11'), true);
-  assert.equal(isQuoteOperationalDaily(invoicedTodayForYesterdayOrder, '2026-12-12'), false);
+  assert.equal(getQuoteInvoicedDateString(prodCot023041), '2026-12-11');
+  assert.equal(isQuoteOperationalDaily(prodCot023041, '2026-12-10'), true);
+  assert.equal(isQuoteOperationalDaily(prodCot023041, '2026-12-11'), false);
 });
 
 test('cotizaciones emitidas, cerradas, facturadas y anuladas de ayer desaparecen limpiamente al cambio de día', async () => {

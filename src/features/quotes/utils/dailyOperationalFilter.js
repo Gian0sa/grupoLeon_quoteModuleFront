@@ -260,8 +260,10 @@ function isCancelledStatus(status) {
  * Determina si una cotización cumple la regla operativa de visualización diaria:
  * 1. Pendientes de aprobación: SIEMPRE se muestran hasta ser aprobadas o anuladas.
  * 2. Borradores: SIEMPRE elegibles según sus permisos de propiedad.
- * 3. Facturadas / Completadas en SAP: se muestran durante todo el día calendario (Perú) en que se facturaron; al día siguiente se ocultan.
- * 4. Emitidas / Aprobadas / Anuladas: se muestran durante todo el día calendario de su emisión/anulación; al día siguiente pasan al Histórico.
+ * 3. Emitidas / Aprobadas / Facturadas / Completadas / Cerradas en SAP: se muestran únicamente durante el día
+ *    calendario (Perú) de su documento o emisión/aprobación; al día siguiente se limpian de la vista diaria
+ *    (permanecen en BD hasta la purga mensual y vuelven a mostrarse al consultar/buscar).
+ * 4. Anuladas / Canceladas: se muestran durante todo el día calendario de su anulación o documento.
  */
 export const isQuoteOperationalDaily = (q, todayDateStr) => {
   if (!q) return false;
@@ -276,19 +278,6 @@ export const isQuoteOperationalDaily = (q, todayDateStr) => {
     return getQuoteCancelledDateString(q) === today || getQuoteDateString(q) === today;
   }
 
-  if (INVOICED_STATES.has(status)) {
-    const invoicedDate = getQuoteInvoicedDateString(q);
-    return invoicedDate ? invoicedDate === today : getQuoteDateString(q) === today;
-  }
-
-  if (CLOSED_STATES.has(status)) {
-    const closedDate =
-      toPeruDateString(q.sapClosedAt || totalsObj?.sapClosedAt) ||
-      findHistoryDate(q, ["CERRADO", "CERRADO_SAP"], ["CERRADA EN SAP", "CERRADO EN SAP"]) ||
-      getQuoteApprovalOrUpdatedDateString(q);
-    return closedDate ? closedDate === today : getQuoteDateString(q) === today;
-  }
-
   if (DRAFT_STATES.has(status) && !hasSap) {
     return true;
   }
@@ -297,7 +286,12 @@ export const isQuoteOperationalDaily = (q, todayDateStr) => {
     return true;
   }
 
-  if (EMITTED_STATES.has(status) || hasSap) {
+  if (
+    INVOICED_STATES.has(status) ||
+    CLOSED_STATES.has(status) ||
+    EMITTED_STATES.has(status) ||
+    hasSap
+  ) {
     const approvalDate = getQuoteApprovalOrUpdatedDateString(q);
     if (approvalDate && approvalDate === today) {
       return true;
