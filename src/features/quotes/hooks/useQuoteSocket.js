@@ -3,8 +3,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { socket } from "../../../shared/lib/socket";
 import { clearCachedPromotions } from "../services/promotionService";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
-import { useQuoteStore } from "../stores/quoteStore";
-import { checkIsAdmin, canEmitTaxOnlyToSap, isDraftOwnedByUser, isDraftMasterAdmin } from "../../../shared/utils/permissions";
+import { useQuoteStore, normalizeQuoteClient } from "../stores/quoteStore";
+import { checkIsAdmin, canEmitTaxOnlyToSap, isDraftOwnedByUser, isDraftMasterAdmin, canApproveClientUpdates } from "../../../shared/utils/permissions";
+import { mergeUpdatedSapProfileIntoClient, formatRequestTypeLabel } from "../../clients/utils/clientUpdateDiff";
+import { fetchClientSapProfile } from "../../clients/services/clientService";
 import { useToast } from "@chakra-ui/react";
 import { showLocalNativeNotification, subscribeToPush, playNotificationChime } from "../../../shared/services/pushNotificationService";
 import { isAnnouncementForCurrentUser } from "../../dashboard/utils/announcementUtils";
@@ -738,6 +740,137 @@ export function useQuoteSocket() {
       });
     };
 
+    // 8. Escuchar flujo de solicitudes de actualización de clientes / contactos (Salesforce Approval Process)
+    const handleClientUpdateRequested = (data) => {
+      console.log("⚡ [WS EVENT] client_update:requested recibido:", data);
+      queryClient.invalidateQueries({ queryKey: ["clientUpdateRequests"] });
+      queryClient.invalidateQueries({ queryKey: ["clientSapProfile"] });
+
+      if (!data) return;
+      const authState = useAuthStore.getState();
+      const myUserId = authState.userId ?? localStorage.getItem("userId");
+      const myUsername = String(authState.username || localStorage.getItem("username") || "").trim().toLowerCase();
+      const myRole = authState.role || localStorage.getItem("role");
+
+      const canApprove = canApproveClientUpdates({
+        userId: myUserId,
+        role: myRole,
+        username: myUsername,
+        endpoints: authState.endpoints,
+      });
+
+      const reqUsername = String(data.requestedByName || data.requestedByUsername || "").trim().toLowerCase();
+      const isSelfRequester =
+        (data.requestedByUserId && myUserId && String(data.requestedByUserId) === String(myUserId)) ||
+        (reqUsername && myUsername && reqUsername === myUsername);
+
+      if (canApprove && !isSelfRequester) {
+        const toastId = `ws-client-req-${data.id || data.cardCode}-${data.requestType || "req"}`;
+        if (!displayedToastIdsRef.current.has(toastId) && !toast.isActive(toastId)) {
+          displayedToastIdsRef.current.add(toastId);
+          setTimeout(() => displayedToastIdsRef.current.delete(toastId), 12000);
+          toast({
+            id: toastId,
+            title: "📋 Nueva solicitud de cambio de cliente",
+            description: `${data.requestedByName || data.requestedByUsername || "Un vendedor"} solicitó "${formatRequestTypeLabel(data.requestType)}" para ${data.cardName || data.cardCode || "un cliente"}.`,
+            status: "warning",
+            duration: 7000,
+            isClosable: true,
+            position: "top-right",
+          });
+        }
+      }
+    };
+
+    const handleClientUpdateResolved = (data) => {
+      console.log("⚡ [WS EVENT] client_update:resolved recibido:", data);
+      queryClient.invalidateQueries({ queryKey: ["clientUpdateRequests"] });
+      queryClient.invalidateQueries({ queryKey: ["clientSapProfile"] });
+      queryClient.invalidateQueries({ queryKey: ["deliveryPoints"] });
+      queryClient.invalidateQueries({ queryKey: ["clientByName"] });
+      if (String(data?.status || "").toUpperCase() === "APROBADO") {
+        queryClient.invalidateQueries({ queryKey: ["client"] });
+      }
+
+      if (!data) return;
+      const authState = useAuthStore.getState();
+      const myUserId = authState.userId ?? localStorage.getItem("userId");
+      const myUsername = String(authState.username || localStorage.getItem("username") || "").trim().toLowerCase();
+      const reqUsername = String(data.requestedByName || data.requestedByUsername || "").trim().toLowerCase();
+
+      const isMyRequest =
+        (data.requestedByUserId && myUserId && String(data.requestedByUserId) === String(myUserId)) ||
+        (reqUsername && myUsername && reqUsername === myUsername);
+
+      if (isMyRequest) {
+        const statusUpper = String(data.status || "").toUpperCase();
+        const toastId = `ws-client-res-${data.id || data.cardCode}-${statusUpper}`;
+        if (!displayedToastIdsRef.current.has(toastId) && !toast.isActive(toastId)) {
+          displayedToastIdsRef.current.add(toastId);
+          setTimeout(() => displayedToastIdsRef.current.delete(toastId), 12000);
+
+          if (statusUpper === "APROBADO") {
+            toast({
+              id: toastId,
+              title: "✅ Cambio de cliente aprobado y sincronizado",
+              description: `Tu solicitud para ${data.cardName || data.cardCode || "el cliente"} fue aprobada por ${data.reviewedByName || data.reviewedByUsername || "Administración"} y aplicada en SAP B1.`,
+              status: "success",
+              duration: 7000,
+              isClosable: true,
+              position: "top-right",
+            });
+          } else if (statusUpper === "RECHAZADO") {
+            toast({
+              id: toastId,
+              title: "❌ Solicitud de cambio rechazada",
+              description: `${data.cardName || data.cardCode || "Cliente"}: ${data.reviewComment || "Revisar observaciones en el historial."}`,
+              status: "error",
+              duration: 8000,
+              isClosable: true,
+              position: "top-right",
+            });
+          }
+        }
+      }
+    };
+
+    const handleClientUpdated = (data) => {
+      console.log("⚡ [WS EVENT] client:updated recibido:", data);
+      queryClient.invalidateQueries({ queryKey: ["clientSapProfile"] });
+      queryClient.invalidateQueries({ queryKey: ["clientUpdateRequests"] });
+      queryClient.invalidateQueries({ queryKey: ["client"] });
+      queryClient.invalidateQueries({ queryKey: ["deliveryPoints"] });
+      queryClient.invalidateQueries({ queryKey: ["clientByName"] });
+
+      try {
+        const storeState = useQuoteStore.getState();
+        const activeClient = storeState?.client;
+        const incomingCode = String(data?.cardCode || data?.profile?.CardCode || "").trim().toUpperCase();
+        const activeCode = String(activeClient?.CardCode || activeClient?.cardCode || "").trim().toUpperCase();
+        if (incomingCode && activeCode && incomingCode === activeCode) {
+          if (data?.profile) {
+            const merged = mergeUpdatedSapProfileIntoClient(activeClient, data.profile);
+            storeState.setClient(normalizeQuoteClient(merged) || merged);
+          } else {
+            fetchClientSapProfile(data.cardCode)
+              .then((res) => {
+                if (!res?.profile) return;
+                const latestState = useQuoteStore.getState();
+                const latestClient = latestState?.client;
+                const latestCode = String(latestClient?.CardCode || latestClient?.cardCode || "").trim().toUpperCase();
+                if (latestCode === incomingCode) {
+                  const merged = mergeUpdatedSapProfileIntoClient(latestClient, res.profile);
+                  latestState.setClient(normalizeQuoteClient(merged) || merged);
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      } catch (err) {
+        console.warn("No se pudo fusionar perfil SAP actualizado en store:", err);
+      }
+    };
+
     socket.on("quote:created", handleQuoteCreated);
     socket.on("quote:updated", handleQuoteUpdated);
     socket.on("quote:deleted", handleQuoteDeleted);
@@ -751,6 +884,9 @@ export function useQuoteSocket() {
     socket.on("sap:prices_updated", handleSapPricesUpdated);
     socket.on("ui:header_theme_updated", handleHeaderThemeUpdated);
     socket.on("system:announcement", handleSystemAnnouncement);
+    socket.on("client_update:requested", handleClientUpdateRequested);
+    socket.on("client_update:resolved", handleClientUpdateResolved);
+    socket.on("client:updated", handleClientUpdated);
 
     return () => {
       window.removeEventListener("click", handleNativePermission);
@@ -770,6 +906,9 @@ export function useQuoteSocket() {
       socket.off("sap:prices_updated", handleSapPricesUpdated);
       socket.off("ui:header_theme_updated", handleHeaderThemeUpdated);
       socket.off("system:announcement", handleSystemAnnouncement);
+      socket.off("client_update:requested", handleClientUpdateRequested);
+      socket.off("client_update:resolved", handleClientUpdateResolved);
+      socket.off("client:updated", handleClientUpdated);
     };
   }, [queryClient, toast]);
 }

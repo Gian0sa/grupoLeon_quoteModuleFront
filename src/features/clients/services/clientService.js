@@ -166,3 +166,71 @@ export const updateNewClient = async ({ id, ...clientData }) => {
     const response = await axiosInstance.put(`/reportModule/new-clients/${id}`, clientData);
     return response.data;
 };
+
+/**
+ * Obtiene la ficha completa en vivo de un Socio de Negocio desde SAP B1
+ * junto con sus solicitudes de actualización pendientes e historial reciente.
+ */
+export const fetchClientSapProfile = async (cardCode) => {
+    const cleanCode = String(cardCode || "").trim();
+    if (!cleanCode) {
+        throw new Error("El código de cliente (CardCode) es obligatorio.");
+    }
+    const response = await axiosInstance.get(
+        `/quoteModule/clients/${encodeURIComponent(cleanCode)}/profile`
+    );
+    return response.data;
+};
+
+/**
+ * Crea una solicitud de actualización de cliente/contacto (o aplica directamente
+ * en SAP si el usuario tiene rol aprobador y envía applyImmediately: true).
+ */
+export const createClientUpdateRequest = async (cardCode, payload) => {
+    const cleanCode = String(cardCode || "").trim();
+    if (!cleanCode) {
+        throw new Error("El código de cliente (CardCode) es obligatorio.");
+    }
+    const response = await axiosInstance.post(
+        `/quoteModule/clients/${encodeURIComponent(cleanCode)}/update-requests`,
+        payload
+    );
+    return response.data;
+};
+
+/**
+ * Lista las solicitudes de actualización de clientes (cola de aprobación / mis solicitudes).
+ */
+export const fetchClientUpdateRequests = async ({ status, cardCode } = {}) => {
+    const params = {};
+    if (status && String(status).toUpperCase() !== "TODAS") {
+        params.status = String(status).toUpperCase();
+    }
+    if (cardCode && String(cardCode).trim()) {
+        params.cardCode = String(cardCode).trim();
+    }
+    const response = await axiosInstance.get(`/quoteModule/clients/update-requests`, { params });
+    return response.data;
+};
+
+/**
+ * Aprueba una solicitud pendiente y la sincroniza contra SAP B1 Service Layer.
+ */
+export const approveClientUpdateRequest = async (id, reviewComment = "") => {
+    const response = await axiosInstance.post(
+        `/quoteModule/clients/update-requests/${encodeURIComponent(id)}/approve`,
+        { reviewComment: String(reviewComment || "").trim() }
+    );
+    return response.data;
+};
+
+/**
+ * Rechaza una solicitud pendiente con comentario obligatorio.
+ */
+export const rejectClientUpdateRequest = async (id, reviewComment) => {
+    const response = await axiosInstance.post(
+        `/quoteModule/clients/update-requests/${encodeURIComponent(id)}/reject`,
+        { reviewComment: String(reviewComment || "").trim() }
+    );
+    return response.data;
+};
