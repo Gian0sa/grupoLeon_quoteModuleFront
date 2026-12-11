@@ -800,14 +800,31 @@ export function QuoteApprovalPage() {
   const [currentPeruDate, setCurrentPeruDate] = useState(() => getTodayPeruDateString());
 
   useEffect(() => {
-    const interval = setInterval(() => {
+    const checkPeruDateChange = () => {
       const today = getTodayPeruDateString();
       if (today !== currentPeruDate) {
         setCurrentPeruDate(today);
         queryClient.invalidateQueries({ queryKey: ["quotes"] });
       }
-    }, 30000);
-    return () => clearInterval(interval);
+    };
+
+    checkPeruDateChange();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        checkPeruDateChange();
+      }
+    };
+
+    const interval = setInterval(checkPeruDateChange, 30000);
+    window.addEventListener("focus", checkPeruDateChange);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", checkPeruDateChange);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, [currentPeruDate, queryClient]);
 
   const [processModal, setProcessModal] = useState({
@@ -1109,7 +1126,7 @@ export function QuoteApprovalPage() {
             // 1. Si el servidor indica CANCELADO, ANULADO o COMPLETADO, SIEMPRE prevalece el servidor (estado oficial en SAP/BD).
             // 2. Si el usuario realizó una acción administrativa reciente (OBSERVADO, RECHAZADO, APROBADO) en los últimos 30s, el local prevalece firmemente sobre cualquier caché antiguo del servidor.
             // 3. Una cotización observada solo se considera "corregida" si el servidor tiene un timestamp POSTERIOR al momento en que se observó.
-            const isCancelledOrClosedInServer = sqStatus === "CANCELADO" || sqStatus === "COMPLETADO" || sqStatus === "FACTURADO" || sqStatus === "CERRADO" || sqStatus === "ANULADO" || sq.isCancelled;
+            const isCancelledOrClosedInServer = sqStatus === "CANCELADO" || sqStatus === "COMPLETADO" || sqStatus === "FACTURADO" || sqStatus === "CERRADO" || sqStatus === "CERRADO_SAP" || sqStatus === "ANULADO" || sqStatus === "RECHAZADO" || sq.isCancelled;
             const isObservationCorrected = lqStatus === "OBSERVADO" &&
               (sqStatus === "ENVIADO" || sqStatus === "APROBADO_COMERCIAL" || sqStatus === "APROBADO") &&
               sqUpdatedAt > (lqUpdatedAt + 2000);
@@ -1174,13 +1191,15 @@ export function QuoteApprovalPage() {
               emittedByRole: sq.emittedByRole || matchedLocal.emittedByRole || sq.totals?.emittedByRole || matchedLocal.totals?.emittedByRole || null,
               emittedAt: sq.emittedAt || matchedLocal.emittedAt || sq.totals?.emittedAt || matchedLocal.totals?.emittedAt || null,
               emittedSapUser: sq.emittedSapUser || matchedLocal.emittedSapUser || sq.totals?.emittedSapUser || matchedLocal.totals?.emittedSapUser || null,
-              invoicedAt: sq.invoicedAt || sq.totals?.invoicedAt || matchedLocal.invoicedAt || matchedLocal.totals?.invoicedAt || null,
+              invoicedAt: (finalStatus === "CERRADO" || finalStatus === "CERRADO_SAP" || sq.hasInvoice === false)
+                ? null
+                : (sq.invoicedAt || sq.totals?.invoicedAt || matchedLocal.invoicedAt || matchedLocal.totals?.invoicedAt || null),
               sapClosedAt: sq.sapClosedAt || sq.totals?.sapClosedAt || matchedLocal.sapClosedAt || matchedLocal.totals?.sapClosedAt || null,
               cancelledAt: sq.cancelledAt || sq.totals?.cancelledAt || matchedLocal.cancelledAt || matchedLocal.totals?.cancelledAt || null,
               products: sqItems.length > 0 ? sqItems : lqItems,
               client: sq.client || matchedLocal.client,
               clientName: sq.clientName || matchedLocal.clientName,
-              totals: (sq.totals && (sq.totals.grandTotalUSD || sq.totals.grandTotal || sq.totals.invoicedAt || sq.totals.sapUpdateDateVerified)) ? sq.totals : matchedLocal.totals,
+              totals: (sq.totals && (sq.totals.grandTotalUSD || sq.totals.grandTotal || sq.totals.invoicedAt || sq.totals.sapUpdateDateVerified || sq.totals.sapInvoiceDocDate || sq.totals.sapInvoiceVerified || sq.totals.sapClosedAt || sq.totals.cancelledAt)) ? sq.totals : matchedLocal.totals,
               deliveryForm: cleanDeliveryForm(sq.deliveryForm || matchedLocal.deliveryForm || sq.selectedDeliveryForm || matchedLocal.selectedDeliveryForm || null),
               selectedDeliveryForm: cleanDeliveryForm(sq.selectedDeliveryForm || matchedLocal.selectedDeliveryForm || sq.deliveryForm || matchedLocal.deliveryForm || null),
               transport: sq.transport || matchedLocal.transport || sq.selectedTransport || matchedLocal.selectedTransport || null,
@@ -1327,13 +1346,15 @@ export function QuoteApprovalPage() {
                 emittedByRole: sq.emittedByRole || localMatch.emittedByRole || sq.totals?.emittedByRole || localMatch.totals?.emittedByRole || null,
                 emittedAt: sq.emittedAt || localMatch.emittedAt || sq.totals?.emittedAt || localMatch.totals?.emittedAt || null,
                 emittedSapUser: sq.emittedSapUser || localMatch.emittedSapUser || sq.totals?.emittedSapUser || localMatch.totals?.emittedSapUser || null,
-                invoicedAt: sq.invoicedAt || sq.totals?.invoicedAt || localMatch.invoicedAt || localMatch.totals?.invoicedAt || null,
+                invoicedAt: (finalStatus === "CERRADO" || finalStatus === "CERRADO_SAP" || sq.hasInvoice === false)
+                  ? null
+                  : (sq.invoicedAt || sq.totals?.invoicedAt || localMatch.invoicedAt || localMatch.totals?.invoicedAt || null),
                 sapClosedAt: sq.sapClosedAt || sq.totals?.sapClosedAt || localMatch.sapClosedAt || localMatch.totals?.sapClosedAt || null,
                 cancelledAt: sq.cancelledAt || sq.totals?.cancelledAt || localMatch.cancelledAt || localMatch.totals?.cancelledAt || null,
                 products: (sq.products && sq.products.length > 0) ? sq.products : (localMatch.products || localMatch.items || []),
                 client: sq.client || localMatch.client,
                 clientName: sq.clientName || localMatch.clientName,
-                totals: (sq.totals && (sq.totals.grandTotalUSD || sq.totals.grandTotal || sq.totals.invoicedAt || sq.totals.sapUpdateDateVerified)) ? sq.totals : localMatch.totals,
+                totals: (sq.totals && (sq.totals.grandTotalUSD || sq.totals.grandTotal || sq.totals.invoicedAt || sq.totals.sapUpdateDateVerified || sq.totals.sapInvoiceDocDate || sq.totals.sapInvoiceVerified || sq.totals.sapClosedAt || sq.totals.cancelledAt)) ? sq.totals : localMatch.totals,
                 deliveryForm: cleanDeliveryForm(sq.deliveryForm || localMatch.deliveryForm || sq.selectedDeliveryForm || localMatch.selectedDeliveryForm || null),
                 selectedDeliveryForm: cleanDeliveryForm(sq.selectedDeliveryForm || localMatch.selectedDeliveryForm || sq.deliveryForm || localMatch.deliveryForm || null),
                 transport: sq.transport || localMatch.transport || sq.selectedTransport || localMatch.selectedTransport || null,

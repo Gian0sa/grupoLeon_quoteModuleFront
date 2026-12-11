@@ -188,3 +188,121 @@ test('getTodayPeruDateString y addDaysPeruDateString usan America/Lima incluso d
   assert.equal(toPeruDateString(new Date('2026-12-10T00:00:00.000Z')), '2026-12-10');
   assert.equal(toPeruDateString('2026-12-10'), '2026-12-10');
 });
+
+test('COT-023041: historial FACTURADO de ayer oculta la cotización hoy pese a sapClosedAt o invoicedAt no verificado de hoy', async () => {
+  const { isQuoteOperationalDaily, getQuoteInvoicedDateString } = await loadDailyFilter();
+
+  const cot023041StaleClosed = {
+    id: 23041,
+    docNumber: 'COT-023041',
+    docDate: '2026-12-10',
+    state: 'COMPLETADO',
+    approvalStatus: 'COMPLETADO',
+    sapDocNum: 23041,
+    sapClosedAt: '2026-12-11T08:15:00.000-05:00',
+    totals: {
+      sapDocNum: 23041,
+      sapClosedAt: '2026-12-11T08:15:00.000-05:00',
+    },
+    historyLog: [
+      { status: 'EMITIDO', timestamp: '2026-12-10T15:00:00.000Z', user: 'Admin' },
+      { status: 'FACTURADO', timestamp: '2026-12-10T21:41:00.000Z', user: 'Sistema SAP B1' },
+    ],
+  };
+
+  assert.equal(getQuoteInvoicedDateString(cot023041StaleClosed), '2026-12-10');
+  assert.equal(isQuoteOperationalDaily(cot023041StaleClosed, '2026-12-10'), true);
+  assert.equal(isQuoteOperationalDaily(cot023041StaleClosed, '2026-12-11'), false);
+
+  const cot023041UnverifiedInvoicedAt = {
+    id: 23041,
+    docNumber: 'COT-023041',
+    docDate: '2026-12-10',
+    state: 'COMPLETADO',
+    approvalStatus: 'COMPLETADO',
+    sapDocNum: 23041,
+    invoicedAt: '2026-12-11T08:15:00.000-05:00',
+    totals: {
+      sapDocNum: 23041,
+      invoicedAt: '2026-12-11T08:15:00.000-05:00',
+      sapInvoiceVerified: false,
+    },
+    historyLog: [
+      { status: 'FACTURADO', timestamp: '2026-12-10T21:41:00.000Z', user: 'Sistema SAP B1' },
+    ],
+  };
+
+  assert.equal(getQuoteInvoicedDateString(cot023041UnverifiedInvoicedAt), '2026-12-10');
+  assert.equal(isQuoteOperationalDaily(cot023041UnverifiedInvoicedAt, '2026-12-11'), false);
+});
+
+test('sapInvoiceDocDate verificado de hoy muestra pedido de ayer solo hoy y lo oculta al día siguiente', async () => {
+  const { isQuoteOperationalDaily, getQuoteInvoicedDateString } = await loadDailyFilter();
+
+  const invoicedTodayForYesterdayOrder = {
+    id: 23099,
+    docNumber: 'COT-023099',
+    docDate: '2026-12-10',
+    state: 'COMPLETADO',
+    approvalStatus: 'COMPLETADO',
+    sapDocNum: 23099,
+    sapInvoiceDocDate: '2026-12-11',
+    sapInvoiceVerified: true,
+    totals: {
+      sapDocNum: 23099,
+      sapInvoiceDocDate: '2026-12-11',
+      sapInvoiceVerified: true,
+      approvedAt: '2026-12-10T17:00:00.000-05:00',
+    },
+  };
+
+  assert.equal(getQuoteInvoicedDateString(invoicedTodayForYesterdayOrder), '2026-12-11');
+  assert.equal(isQuoteOperationalDaily(invoicedTodayForYesterdayOrder, '2026-12-11'), true);
+  assert.equal(isQuoteOperationalDaily(invoicedTodayForYesterdayOrder, '2026-12-12'), false);
+});
+
+test('cotizaciones emitidas, cerradas, facturadas y anuladas de ayer desaparecen limpiamente al cambio de día', async () => {
+  const { isQuoteOperationalDaily } = await loadDailyFilter();
+
+  const emittedYesterday = {
+    id: 23101,
+    docNumber: 'COT-023101',
+    docDate: '2026-12-10',
+    state: 'EMITIDO',
+    approvalStatus: 'EMITIDO',
+    sapDocNum: 23101,
+    emittedAt: '2026-12-10T16:00:00.000-05:00',
+  };
+  const closedYesterday = {
+    id: 23102,
+    docNumber: 'COT-023102',
+    docDate: '2026-12-10',
+    state: 'CERRADO',
+    approvalStatus: 'CERRADO',
+    sapDocNum: 23102,
+    sapClosedAt: '2026-12-10T18:30:00.000-05:00',
+  };
+  const invoicedYesterday = {
+    id: 23103,
+    docNumber: 'COT-023103',
+    docDate: '2026-12-10',
+    state: 'FACTURADO',
+    approvalStatus: 'FACTURADO',
+    sapDocNum: 23103,
+    sapInvoiceDocDate: '2026-12-10',
+    sapInvoiceVerified: true,
+  };
+  const cancelledYesterday = {
+    id: 23104,
+    docNumber: 'COT-WEB-023104',
+    docDate: '2026-12-10',
+    state: 'ANULADO',
+    approvalStatus: 'ANULADO',
+    cancelledAt: '2026-12-10T19:00:00.000-05:00',
+  };
+
+  for (const q of [emittedYesterday, closedYesterday, invoicedYesterday, cancelledYesterday]) {
+    assert.equal(isQuoteOperationalDaily(q, '2026-12-10'), true);
+    assert.equal(isQuoteOperationalDaily(q, '2026-12-11'), false);
+  }
+});
