@@ -605,11 +605,40 @@ export function useQuoteSocket() {
       }
     };
 
+    let priceRefreshTimer = null;
+    let pendingForceLive = false;
+    let pendingSocketDetail = {};
+    const scheduleSapPriceRefresh = (data = {}) => {
+      pendingForceLive = true;
+      pendingSocketDetail = { ...pendingSocketDetail, ...(data || {}) };
+      if (priceRefreshTimer) return;
+      priceRefreshTimer = window.setTimeout(() => {
+        priceRefreshTimer = null;
+        clearCachedPromotions();
+        queryClient.invalidateQueries({ queryKey: ["productPromotions"] });
+        queryClient.invalidateQueries({ queryKey: ["productsPriceList"] });
+        queryClient.invalidateQueries({ queryKey: ["clientSpecialPrices"] });
+        queryClient.invalidateQueries({ queryKey: ["exchangeRate"] });
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("quoteSapRefreshRequested", {
+              detail: { forceLive: pendingForceLive, fromSocket: true, ...pendingSocketDetail },
+            })
+          );
+        }
+        pendingForceLive = false;
+        pendingSocketDetail = {};
+      }, 80);
+    };
+
+    const handleSapPricesUpdated = (data) => {
+      console.log("⚡ [WS] Evento sap:prices_updated recibido:", data);
+      scheduleSapPriceRefresh(data);
+    };
+
     const handlePromotionsUpdated = (data) => {
       console.log("⚡ [WS] Evento promotions:updated recibido:", data);
-      clearCachedPromotions();
-      queryClient.invalidateQueries({ queryKey: ["productPromotions"] });
-      queryClient.invalidateQueries({ queryKey: ["productsPriceList"] });
+      scheduleSapPriceRefresh(data);
 
       if (!data) return;
 
@@ -719,6 +748,7 @@ export function useQuoteSocket() {
     socket.on("auth:force_logout", handleForceLogout);
     socket.on("promotions:updated", handlePromotionsUpdated);
     socket.on("promotions:changed", handlePromotionsUpdated);
+    socket.on("sap:prices_updated", handleSapPricesUpdated);
     socket.on("ui:header_theme_updated", handleHeaderThemeUpdated);
     socket.on("system:announcement", handleSystemAnnouncement);
 
@@ -726,6 +756,7 @@ export function useQuoteSocket() {
       window.removeEventListener("click", handleNativePermission);
       window.removeEventListener("touchend", handleNativePermission);
       if (refreshTimer) window.clearTimeout(refreshTimer);
+      if (priceRefreshTimer) window.clearTimeout(priceRefreshTimer);
       socket.off("quote:created", handleQuoteCreated);
       socket.off("quote:updated", handleQuoteUpdated);
       socket.off("quote:deleted", handleQuoteDeleted);
@@ -736,6 +767,7 @@ export function useQuoteSocket() {
       socket.off("auth:force_logout", handleForceLogout);
       socket.off("promotions:updated", handlePromotionsUpdated);
       socket.off("promotions:changed", handlePromotionsUpdated);
+      socket.off("sap:prices_updated", handleSapPricesUpdated);
       socket.off("ui:header_theme_updated", handleHeaderThemeUpdated);
       socket.off("system:announcement", handleSystemAnnouncement);
     };

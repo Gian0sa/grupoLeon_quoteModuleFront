@@ -9,6 +9,7 @@ import {
   Circle,
   Stack
 } from "@chakra-ui/react";
+import { getTodayPeruDateString } from "../../quotes/utils/dailyOperationalFilter";
 
 export default function FiltersWithSummary({
   statuses = [],
@@ -151,7 +152,7 @@ export default function FiltersWithSummary({
                   type="date"
                   size="lg"
                   value={startDate || ""}
-                  max={new Date().toISOString().split("T")[0]} 
+                  max={getTodayPeruDateString()} 
                   onChange={(e) => handleDateChange("start", e.target.value)}
                   bg="white"
                   border="2px solid"
@@ -176,7 +177,7 @@ export default function FiltersWithSummary({
                   type="date"
                   size="lg"
                   value={endDate || ""}
-                  max={new Date().toISOString().split("T")[0]}
+                  max={getTodayPeruDateString()}
                   onChange={(e) => handleDateChange("end", e.target.value)}
                   bg="white"
                   border="2px solid"

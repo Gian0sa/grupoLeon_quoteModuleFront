@@ -129,6 +129,7 @@ import {
   mergeHistoryLogs,
   normalizeActorName,
 } from "../utils/quoteHistoryUtils";
+import { sanitizeQuotePayloadForApi, formatApiErrorMessage } from "../utils/quotePayloadSanitizer";
 
 // Helper seguro para formatear fechas de registro evitando el desfase de zona horaria UTC (-5 horas en Perú)
 export const formatDateDisplay = (dateVal, fallbackIso) => {
@@ -653,7 +654,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
       setLocalQuoteOverride(prevOverride);
       toast({
         title: "Error al actualizar Transferencia Gratuita",
-        description: err?.message || "No se pudo guardar el cambio en la cotización.",
+        description: formatApiErrorMessage(err, "No se pudo guardar el cambio en la cotización."),
         status: "error",
         duration: 3000,
         isClosable: true,
@@ -1668,7 +1669,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
     } catch (err) {
       toast({
         title: "❌ Error al derivar a Gerencia",
-        description: err?.response?.data?.message || err?.message || "No se pudo derivar la cotización a Gerencia (Juan).",
+        description: formatApiErrorMessage(err, "No se pudo derivar la cotización a Gerencia (Juan)."),
         status: "error",
         duration: 6000,
         isClosable: true,
@@ -1876,6 +1877,17 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
         const stk = p.stock !== undefined && p.stock !== null ? Number(p.stock) : (p.stockChecked ? 0 : 1);
         return !isAgotado && stk > 0;
       });
+      if (inStockSanitized.length === 0) {
+        toast({
+          title: "⚠️ Sin artículos con stock disponible",
+          description: "Sin artículos con stock disponible para emitir a SAP. Los productos sin stock corresponden a Demanda Back Order.",
+          status: "warning",
+          duration: 6000,
+          isClosable: true,
+          position: "top-right",
+        });
+        return;
+      }
       const allProductsTaxOnly = inStockSanitized.length > 0 && inStockSanitized.every((p) => isItemTaxOnly(p));
       const freeTransferPaymentType = {
         GroupNum: 96,
@@ -1956,9 +1968,10 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
         })(),
       };
 
-      const res = await axiosInstance.post("/quoteModule/quotes/sap/order", quotePayload, { timeout: 95000 });
+      const outboundSapPayload = sanitizeQuotePayloadForApi(quotePayload, { mode: "sapOrder" });
+      const res = await axiosInstance.post("/quoteModule/quotes/sap/order", outboundSapPayload, { timeout: 95000 });
       const sapData = res.data?.data || res.data || {};
-      const sentPayload = res.data?.sentPayload || sapData._sentPayload || quotePayload;
+      const sentPayload = res.data?.sentPayload || sapData._sentPayload || outboundSapPayload;
       const sapDocNum = sapData.DocNum || sapData.docNum;
       const sapDocEntry = sapData.DocEntry || sapData.docEntry;
 
@@ -2144,12 +2157,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
       }
     } catch (err) {
       console.error("Error sincronizando con SAP:", err);
-      const sapErrMsg = err.response?.data?.error?.message?.value 
-        || err.response?.data?.error?.message 
-        || err.response?.data?.message 
-        || (typeof err.response?.data === "string" ? err.response?.data : null)
-        || err.message 
-        || "No se pudo registrar la cotización en SAP.";
+      const sapErrMsg = formatApiErrorMessage(err, "No se pudo registrar la cotización en SAP.");
 
       const isRateError = typeof sapErrMsg === "string" && (
         sapErrMsg.toLowerCase().includes("tipo de cambio") || 
@@ -2158,7 +2166,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
 
       toast({
         title: isRateError ? "⚠️ Tipo de Cambio Requerido en SAP" : "Error al sincronizar con SAP",
-        description: typeof sapErrMsg === "string" ? sapErrMsg : JSON.stringify(sapErrMsg),
+        description: sapErrMsg,
         status: isRateError ? "warning" : "error",
         duration: 9000,
         isClosable: true,
@@ -3889,12 +3897,20 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 const discountedUnitPrice = (item.discountedUnitPrice && Math.abs(Number(item.discountedUnitPrice) - calculatedNetUnitPrice) <= 0.05)
                   ? Number(item.discountedUnitPrice)
                   : calculatedNetUnitPrice;
-                const rawLineTotal = isTaxOnly ? 0 : (qty * discountedUnitPrice);
                 const listPriceConIGV = Number((Number(item.price || 0) * 1.18).toFixed(2));
                 const fallbackUnitConIGV = Number((Number(discountedUnitPrice.toFixed(2)) + Number((Number(discountedUnitPrice.toFixed(2)) * 0.18).toFixed(2))).toFixed(2));
                 const unitPriceConIGV = (item.unitPriceConIGV && Number(item.unitPriceConIGV) > 0)
                   ? Number(Number(item.unitPriceConIGV).toFixed(2))
                   : fallbackUnitConIGV;
+                const rawLineTotal = isTaxOnly
+                  ? 0
+                  : (item.rawNetLineExact !== undefined && Number(item.rawNetLineExact) > 0
+                      ? Number(item.rawNetLineExact)
+                      : (item.lineTotal !== undefined && Number(item.lineTotal) > 0
+                          ? Number(item.lineTotal)
+                          : (unitPriceConIGV > 0
+                              ? ((qty * unitPriceConIGV) / 1.18)
+                              : (qty * discountedUnitPrice))));
                 const referentialNetLine = (item.referentialNetTotal !== undefined && Number(item.referentialNetTotal) >= 0)
                   ? Number(Number(item.referentialNetTotal).toFixed(2))
                   : Number((qty * discountedUnitPrice).toFixed(2));
@@ -3925,14 +3941,32 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 };
               });
 
-              const reconciledTotals = reconcileLineTotalsWithSap(preparedInStock, subtotalUSD);
+              const taxableNetEntries = [];
+              const taxableNetIndexMap = [];
+              preparedInStock.forEach((entry, idx) => {
+                if (!entry.isTaxOnly) {
+                  taxableNetEntries.push({ rawLineTotal: entry.rawLineTotal });
+                  taxableNetIndexMap.push(idx);
+                }
+              });
+              const reconciledTaxableNets = reconcileLineTotalsWithSap(taxableNetEntries, subtotalUSD);
+              const reconciledNetByIdx = {};
+              taxableNetIndexMap.forEach((origIdx, k) => {
+                reconciledNetByIdx[origIdx] = reconciledTaxableNets[k];
+              });
               const preparedConIGV = preparedInStock.map((entry, idx) => {
-                const lineTotalNum = entry.isTaxOnly ? 0 : (reconciledTotals[idx] ?? Number(entry.rawLineTotal.toFixed(2)));
+                const lineTotalNum = entry.isTaxOnly ? 0 : (reconciledNetByIdx[idx] ?? Number(entry.rawLineTotal.toFixed(2)));
+                const sapOrItemLineConIGV = Number(
+                  entry.item.GrossTotalFC ?? entry.item.GrossTotal ?? entry.item.lineTotalConIGV ?? 0
+                );
+                const fallbackLineConIGV = entry.unitPriceConIGV > 0
+                  ? Number((entry.qty * entry.unitPriceConIGV).toFixed(2))
+                  : (lineTotalNum * 1.18);
                 const rawLineConIGV = entry.isTaxOnly
                   ? Number((entry.item.taxTotal ?? (entry.referentialNetLine * 0.18)).toFixed(2))
-                  : ((entry.item.lineTotalConIGV !== undefined && Number(entry.item.lineTotalConIGV) > 0 && Math.abs(Number(entry.item.lineTotalConIGV) - lineTotalNum * 1.18) <= 0.15)
-                      ? Number(entry.item.lineTotalConIGV)
-                      : (lineTotalNum * 1.18));
+                  : ((sapOrItemLineConIGV > 0 && Math.abs(sapOrItemLineConIGV - lineTotalNum * 1.18) <= 0.15)
+                      ? sapOrItemLineConIGV
+                      : fallbackLineConIGV);
                 return { entry, lineTotalNum, rawLineConIGV };
               });
               const taxOnlyConIGVSum = preparedConIGV.reduce(

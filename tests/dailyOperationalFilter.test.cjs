@@ -175,3 +175,16 @@ test('isQuoteOperationalDaily y badges distinguen CERRADO (sin factura) de COMPL
   assert.match(drawerSrc, /case "CERRADO":/);
   assert.match(drawerSrc, /CERRADO EN SAP \(SIN FACTURA\)/);
 });
+
+test('getTodayPeruDateString y addDaysPeruDateString usan America/Lima incluso después de las 19:00 Lima (00:00+ UTC)', async () => {
+  const { getTodayPeruDateString, addDaysPeruDateString, toPeruDateString } = await loadDailyFilter();
+
+  const lateLimaInstant = new Date('2026-12-11T01:28:32Z'); // 2026-12-10 20:28:32-05:00
+  assert.equal(getTodayPeruDateString(lateLimaInstant), '2026-12-10');
+  assert.equal(addDaysPeruDateString(15, lateLimaInstant), '2026-12-25');
+  assert.equal(toPeruDateString(lateLimaInstant), '2026-12-10');
+
+  // Medianoche UTC exacta preserva fecha calendario sin retroceder -1 día
+  assert.equal(toPeruDateString(new Date('2026-12-10T00:00:00.000Z')), '2026-12-10');
+  assert.equal(toPeruDateString('2026-12-10'), '2026-12-10');
+});

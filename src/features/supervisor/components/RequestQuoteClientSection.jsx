@@ -7,17 +7,17 @@ import {
   Input,
 } from "@chakra-ui/react";
 import ReactSelect from "react-select";
+import { toPeruDateString } from "../../quotes/utils/dailyOperationalFilter";
 
 export function RequestQuoteClientSection({ client }) {
   if (!client) return <Text>Cargando cliente...</Text>;
 
   // Convertir la fecha con seguridad
   const formattedDate = (() => {
-    try {
-      return new Date(client.deliveryDate).toISOString().split("T")[0];
-    } catch {
-      return "";
-    }
+    if (!client.deliveryDate) return "";
+    const parsed = client.deliveryDate instanceof Date ? client.deliveryDate : new Date(client.deliveryDate);
+    if (isNaN(parsed.getTime())) return "";
+    return toPeruDateString(client.deliveryDate);
   })();
 
   return (

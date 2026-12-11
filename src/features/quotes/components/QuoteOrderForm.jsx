@@ -17,6 +17,7 @@ import PackagingHelper from "./PackagingHelper";
 import { lineNet, round2 } from "../utils/quoteCalculations";
 import { useExchangeRate } from "../../dashboard/hooks/queries/dashboardQueries";
 import { useIgvRate, useGetWarehouses, useClientSpecialPrices } from "../hooks/queries/quotesQueries";
+import { getTodayPeruDateString } from "../utils/dailyOperationalFilter";
 
 const MotionBox = motion(Box);
 
@@ -30,7 +31,7 @@ const money = (value, currency = "USD") =>
     maximumFractionDigits: 2,
   });
 
-const todayIso = () => new Date().toISOString().split("T")[0];
+const todayIso = () => getTodayPeruDateString();
 
 export default function QuoteOrderForm({ sellerName }) {
   const {
@@ -243,10 +244,10 @@ export default function QuoteOrderForm({ sellerName }) {
             <Input
               type="date"
               value={docDate || ""}
-              min={new Date().toISOString().split("T")[0]}
+              min={todayIso()}
               onChange={(e) => {
                 const val = e.target.value;
-                const minVal = new Date().toISOString().split("T")[0];
+                const minVal = todayIso();
                 if (val && val < minVal) {
                   setDocDate(minVal);
                 } else {
@@ -267,10 +268,10 @@ export default function QuoteOrderForm({ sellerName }) {
             <Input
               type="date"
               value={docDueDate || ""}
-              min={new Date().toISOString().split("T")[0]}
+              min={todayIso()}
               onChange={(e) => {
                 const val = e.target.value;
-                const minVal = new Date().toISOString().split("T")[0];
+                const minVal = todayIso();
                 if (val && val < minVal) {
                   setDocDueDate(minVal);
                 } else {

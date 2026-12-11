@@ -1,6 +1,7 @@
 import { axiosInstance } from "../../../shared/lib/axiosInstance"
 import { useAuthStore } from "../../auth/stores/useAuthStore"
 import axios from "axios"
+import { sanitizeQuotePayloadForApi, formatApiErrorMessage } from "../utils/quotePayloadSanitizer"
 
 export const getQuotes = async (filters = {}) => {
     try {
@@ -40,7 +41,8 @@ export const getQuoteById = async (id) => {
 
 export const createQuote = async (quote) => {
     try {
-        const response = await axiosInstance.post('/quoteModule/quotes', quote);
+        const outboundPayload = sanitizeQuotePayloadForApi(quote, { mode: "quote" });
+        const response = await axiosInstance.post('/quoteModule/quotes', outboundPayload);
         return response.data;
     } catch (err) {
         const currentSt = String(quote?.approvalStatus || quote?.state || quote?.status || "").toUpperCase();
@@ -66,32 +68,60 @@ export const createQuote = async (quote) => {
         } catch (e) {}
 
         if (isSubmitted) {
-          throw new Error(err?.response?.data?.message || err.message || "Error al conectar con el servidor central para registrar la cotización");
+          throw new Error(formatApiErrorMessage(err, "Error al conectar con el servidor central para registrar la cotización"));
         }
         return quote;
     }
 };
 
 export const createSapQuotation = async (quoteData) => {
-    const response = await axiosInstance.post('/quoteModule/quotes/sap/create', quoteData);
+    const outboundPayload = sanitizeQuotePayloadForApi(quoteData, { mode: "sapOrder" });
+    const response = await axiosInstance.post('/quoteModule/quotes/sap/create', outboundPayload);
     return response.data;
 };
 
 export const createSapOrder = async (quoteData) => {
-    const response = await axiosInstance.post('/quoteModule/quotes/sap/order', quoteData);
+    const outboundPayload = sanitizeQuotePayloadForApi(quoteData, { mode: "sapOrder" });
+    const response = await axiosInstance.post('/quoteModule/quotes/sap/order', outboundPayload);
     return response.data;
 };
 
-export const updateQuote = async (quote) => {
+export const updateQuote = async (quoteOrId, maybePatch = null) => {
+    const isIdArg = typeof quoteOrId === "string" || typeof quoteOrId === "number";
+    const isValidPatch = Boolean(maybePatch) && typeof maybePatch === "object" && !Array.isArray(maybePatch);
+    const isIdAndPatch = isIdArg && isValidPatch;
+
+    if (isIdArg && !isValidPatch) {
+        throw new Error("Datos de actualización de cotización inválidos.");
+    }
+    if (!isIdAndPatch && (!quoteOrId || typeof quoteOrId !== "object" || Array.isArray(quoteOrId))) {
+        throw new Error("Cotización inválida para actualizar.");
+    }
+
+    const quote = isIdAndPatch ? { id: quoteOrId, ...maybePatch } : quoteOrId;
+    const docId = isIdAndPatch ? quoteOrId : (quote?.docNumber || quote?.id);
+
+    if (
+        docId === undefined ||
+        docId === null ||
+        String(docId).trim() === "" ||
+        String(docId) === "undefined" ||
+        String(docId) === "null"
+    ) {
+        throw new Error("Identificador de cotización requerido para actualizar.");
+    }
+
     try {
-        const docId = quote.docNumber || quote.id;
-        const response = await axiosInstance.put(`/quoteModule/quotes/${docId}`, quote);
+        const outboundPayload = sanitizeQuotePayloadForApi(quote, { mode: "quote" });
+        const response = await axiosInstance.put(`/quoteModule/quotes/${docId}`, outboundPayload);
         return response.data;
     } catch (err) {
-        console.warn("ℹ️ Actualización guardada en almacenamiento local seguro.", err.message);
+        if (err?.response && (err.response.status === undefined || err.response.status >= 400)) {
+            throw err;
+        }
+        console.warn("ℹ️ Actualización guardada en almacenamiento local seguro.", err?.message);
         try {
           const localQuotes = JSON.parse(localStorage.getItem("grupoLeon_local_quotes") || "[]");
-          const docId = quote.docNumber || quote.id;
           const existsIdx = localQuotes.findIndex(q => String(q.id || q.docNumber) === String(docId));
           if (existsIdx >= 0) {
             localQuotes[existsIdx] = { ...localQuotes[existsIdx], ...quote };

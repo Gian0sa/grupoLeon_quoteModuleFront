@@ -45,6 +45,357 @@ export const isItemTaxOnly = (p) => Boolean(
   )
 );
 
+/**
+ * Calcula los precios, descuentos, IGV y totales de una sola línea de cotización
+ * siguiendo la regla unificada 18% SUNAT / SAP B1 (Lógica Inversa por línea).
+ * Toda línea gravada con stock (!isOutOfStock && !isTaxOnly) calcula:
+ *   lineTotalConIGV = Number((unitPriceConIGV * qty).toFixed(2))
+ * salvo líneas emitidas en SAP con GrossTotalFC / GrossTotal oficial explícito.
+ */
+export function computeQuoteLinePricing(p = {}, options = {}) {
+  const item = p || {};
+  const isSapDoc = Boolean(options.isSapDoc || options.isSapDirect);
+  const spItem = options.spItem || null;
+  const hasExplicitPromoInfo = Object.prototype.hasOwnProperty.call(options, "promoInfo");
+  const promoInfo = hasExplicitPromoInfo ? options.promoInfo : null;
+
+  const rawQty = (item.quantity === "" || item.quantity === undefined || item.quantity === null)
+    ? (item.Quantity ?? 1)
+    : item.quantity;
+  const parsedQty = Number(rawQty);
+  const qty = Number.isFinite(parsedQty) ? Math.max(0, parsedQty) : 1;
+
+  const isOutOfStock = isItemWithoutStock(item);
+  const isTaxOnly = !isOutOfStock && isItemTaxOnly(item);
+
+  // Detección de artículo de Convenio de Precios Especiales (OSPP SAP)
+  const isSpecial = !isOutOfStock && isSpecialAgreementItem(item, spItem);
+  const specialDisc = isSpecial ? resolveSpecialDiscountPct(item, spItem) : 0;
+  const targetSpecialNetoInput = isSpecial ? Number(item.specialPrice ?? spItem?.specialPrice ?? 0) : 0;
+
+  // Si no tiene stock, no tiene precio ni descuento en el cálculo comercial (Demanda Back Order)
+  const candidatePrice = Number(
+    item.price ?? item.Price ?? item.unitPrice ?? item.UnitPrice ?? item.importe ?? item.itemPrice ?? (isSpecial ? (spItem?.listPrice ?? item.listPrice) : 0) ?? 0
+  );
+  const rawListPrice = Math.max(
+    0,
+    isSpecial && spItem?.listPrice && candidatePrice === 0 ? Number(spItem.listPrice) : candidatePrice
+  );
+  const listPrice = isOutOfStock ? 0 : rawListPrice;
+
+  // Respetar precio de lista y lógica inversa del IGV para artículos de convenio
+  const calculatedSpecialConIGV = isSpecial && listPrice > 0 && specialDisc > 0
+    ? Number((Number((listPrice * 1.18).toFixed(2)) * (1 - specialDisc / 100)).toFixed(2))
+    : null;
+  const rawSpecialConIGV = calculatedSpecialConIGV || item.specialPriceConIGV || item.targetSpecialPriceConIGV || spItem?.specialPriceConIGV || 0;
+  const targetSpecialPriceConIGV = isSpecial && Number(rawSpecialConIGV) > 0
+    ? Number(rawSpecialConIGV)
+    : null;
+  const targetSpecialNeto = isSpecial
+    ? (targetSpecialNetoInput > 0
+        ? targetSpecialNetoInput
+        : (targetSpecialPriceConIGV ? Number((targetSpecialPriceConIGV / 1.18).toFixed(6)) : null))
+    : null;
+  const hasSpecialPrice = Boolean(isSpecial && (targetSpecialNeto > 0 || targetSpecialPriceConIGV > 0 || specialDisc > 0));
+
+  // Descuento base de SAP (%) - Priorizar siempre sapDiscount si existe
+  const sapDisc = isOutOfStock
+    ? 0
+    : Math.max(0, Math.min(100, Number(item.sapDiscount ?? item.discount ?? 0)));
+  // Descuento por Promoción / Oferta del Mes (%)
+  const promoDisc = (isOutOfStock || isSpecial)
+    ? 0
+    : Math.max(
+        0,
+        Math.min(
+          100,
+          Number(hasExplicitPromoInfo ? (promoInfo?.discountPct || 0) : (item.promoDiscount ?? item.PromoDiscount ?? 0))
+        )
+      );
+  // Descuento adicional o ajuste de margen (%)
+  let addDisc = isOutOfStock
+    ? 0
+    : Number(Number(item.lineDiscount ?? item.LineDiscount ?? 0).toFixed(2));
+  if (isNaN(addDisc)) addDisc = 0;
+
+  const grossLine = qty * listPrice;
+
+  // Detección de precio objetivo promocional (U_US_PROMO en SAP = precio final con IGV)
+  const targetPromoPriceConIGV = (!isOutOfStock && !isSpecial)
+    ? (hasExplicitPromoInfo
+        ? (
+            (promoInfo?.promoPriceConIGV && Number(promoInfo.promoPriceConIGV) > 0) ? Number(promoInfo.promoPriceConIGV) :
+            (promoInfo?.U_US_PROMO && Number(promoInfo.U_US_PROMO) > 0) ? Number(promoInfo.U_US_PROMO) :
+            (promoInfo?.promoPrice && Number(promoInfo.promoPrice) > 0 && !promoInfo?.promoPriceNeto) ? Number((Number(promoInfo.promoPrice) * 1.18).toFixed(2)) :
+            null
+          )
+        : (
+            (item.promoPriceConIGV && Number(item.promoPriceConIGV) > 0) ? Number(item.promoPriceConIGV) :
+            (item.U_US_PROMO && Number(item.U_US_PROMO) > 0) ? Number(item.U_US_PROMO) :
+            (item.promoPrice && Number(item.promoPrice) > 0 && !item.promoPriceNeto) ? Number((Number(item.promoPrice) * 1.18).toFixed(2)) :
+            null
+          ))
+    : null;
+  const targetPromoNeto = targetPromoPriceConIGV
+    ? Number((targetPromoPriceConIGV / 1.18).toFixed(6))
+    : ((!isOutOfStock && !isSpecial)
+        ? (hasExplicitPromoInfo
+            ? (promoInfo?.promoPriceNeto && Number(promoInfo.promoPriceNeto) > 0 ? Number(promoInfo.promoPriceNeto) : null)
+            : (item.promoPriceNeto && Number(item.promoPriceNeto) > 0 ? Number(item.promoPriceNeto) : (item.promoPrice && Number(item.promoPrice) > 0 ? Number(item.promoPrice) : null)))
+        : null);
+  const hasPromoPrice = Boolean(!isOutOfStock && !isSpecial && (targetPromoNeto > 0 || targetPromoPriceConIGV > 0));
+  const hasPromo = Boolean(hasPromoPrice || promoDisc > 0);
+
+  // Si la línea proviene directamente de un documento emitido/registrado en SAP:
+  // Respetar el total de descuento y montos oficiales aprobados en SAP sin recortarlos
+  const isLineFromSap = isSapDoc || Boolean(item.isSapDirect || item.fromSap);
+
+  // En cotizaciones web editables (!isLineFromSap), solo respetar precio bruto explícito (`customPriceConIGV`).
+  // Nunca congelar valores derivados previos (`unitPriceConIGV` / `PriceAfterVAT`), ya que bloquearían
+  // actualizaciones reales de precio, descuento (*1), promoción (U_US_PROMO) o convenio en SAP.
+  const explicitCustomPrice =
+    item.customPriceConIGV !== undefined &&
+    item.customPriceConIGV !== null &&
+    item.customPriceConIGV !== "" &&
+    Number(item.customPriceConIGV) > 0
+      ? Number(item.customPriceConIGV)
+      : null;
+  const rawCustomPrice = explicitCustomPrice ?? (isLineFromSap ? (item.unitPriceConIGV || item.PriceAfterVAT) : null);
+  const customPrice = !isOutOfStock && rawCustomPrice && Number(rawCustomPrice) > 0
+    ? Number(rawCustomPrice)
+    : null;
+
+  let totalDisc;
+  let hasExceededDiscountCeiling = false;
+  if (isOutOfStock) {
+    totalDisc = 0;
+  } else if (isLineFromSap && item.discountPercent !== undefined && item.discountPercent !== null) {
+    totalDisc = Math.max(0, Math.min(100, Number(item.discountPercent)));
+    // Si en SAP el descuento total difiere del descuento base y no había addDisc registrado
+    if (addDisc === 0 && (sapDisc + promoDisc) > 0 && Math.abs(totalDisc - (sapDisc + promoDisc)) > 0.01) {
+      addDisc = Number((totalDisc - (sapDisc + promoDisc)).toFixed(2));
+    }
+  } else if (hasSpecialPrice) {
+    // Convenio oficial SAP: El descuento pactado en SAP (ej. 59.35%) es la base.
+    // addDisc solo puede ser <= 0 ("hasta ahí nomás")
+    const clampedAddDisc = Math.min(0, addDisc);
+    totalDisc = Math.max(0, Math.min(specialDisc, Number((specialDisc + clampedAddDisc).toFixed(2))));
+  } else if (hasPromoPrice && targetPromoNeto > 0) {
+    // Si el artículo tiene precio de promoción definido, el descuento total es la reducción exacta desde el precio de lista
+    const promoNetWithAddDisc = Number((targetPromoNeto * (1 - addDisc / 100)).toFixed(6));
+    totalDisc = listPrice > 0
+      ? Math.min(100, Math.max(0, Number((((listPrice - promoNetWithAddDisc) / listPrice) * 100).toFixed(2))))
+      : Number(item.totalDiscountPct || promoInfo?.totalDiscountPct || (sapDisc + promoDisc).toFixed(2));
+  } else {
+    const rawTotalDisc = sapDisc + promoDisc + addDisc;
+    const applicableCeiling = getItemMaxDiscountCeiling({
+      ...item,
+      sapDiscount: sapDisc,
+      promoDiscount: promoDisc,
+      ...(hasPromoPrice ? { promoPriceConIGV: targetPromoPriceConIGV, promoPrice: targetPromoNeto } : {}),
+    });
+    totalDisc = Math.min(applicableCeiling, Math.max(0, rawTotalDisc));
+    if (!customPrice && rawTotalDisc > applicableCeiling + 0.01) {
+      hasExceededDiscountCeiling = true;
+    }
+  }
+
+  // Regla de simulación matemática unificada 18% SUNAT / SAP B1 por línea (Lógica Inversa):
+  let netUnitPrice;
+  let unitTax;
+  let unitPriceConIGV;
+  let resolvedBaseSpecialConIGV = 0;
+
+  if (isOutOfStock) {
+    netUnitPrice = 0;
+    unitTax = 0;
+    unitPriceConIGV = 0;
+  } else if (isLineFromSap && item.finalPrice) {
+    netUnitPrice = Number(Number(item.finalPrice).toFixed(6));
+    unitTax = Number((netUnitPrice * 0.18).toFixed(6));
+    const sapExplicitUnitConIGV = Number(item.unitPriceConIGV || item.PriceAfterVAT || 0);
+    unitPriceConIGV = sapExplicitUnitConIGV > 0
+      ? Number(sapExplicitUnitConIGV.toFixed(2))
+      : Number((netUnitPrice + unitTax).toFixed(2));
+  } else if (hasSpecialPrice && (targetSpecialNeto > 0 || targetSpecialPriceConIGV > 0 || specialDisc > 0)) {
+    // Convenio Oficial SAP B1 (Lógica Inversa oficial)
+    const baseSpecialNeto = targetSpecialNeto > 0
+      ? targetSpecialNeto
+      : (listPrice > 0 && specialDisc > 0 ? Number((listPrice * (1 - specialDisc / 100)).toFixed(6)) : Number((targetSpecialPriceConIGV / 1.18).toFixed(6)));
+    const baseSpecialConIGV = targetSpecialPriceConIGV > 0
+      ? targetSpecialPriceConIGV
+      : (listPrice > 0 && specialDisc > 0 ? Number((Number((listPrice * 1.18).toFixed(2)) * (1 - specialDisc / 100)).toFixed(2)) : Number((baseSpecialNeto * 1.18).toFixed(2)));
+    resolvedBaseSpecialConIGV = baseSpecialConIGV;
+    const clampedAddDisc = Math.min(0, addDisc);
+    if (customPrice && customPrice >= baseSpecialConIGV - 0.02) {
+      unitPriceConIGV = Number(customPrice.toFixed(2));
+      netUnitPrice = Number((unitPriceConIGV / 1.18).toFixed(6));
+      const finalNet2 = Number(netUnitPrice.toFixed(2));
+      unitTax = Number((unitPriceConIGV - finalNet2).toFixed(2));
+      if (listPrice > 0) {
+        totalDisc = Math.min(specialDisc, Math.max(0, Number((((listPrice - netUnitPrice) / listPrice) * 100).toFixed(2))));
+        addDisc = Number((totalDisc - specialDisc).toFixed(2));
+      } else {
+        totalDisc = specialDisc;
+      }
+    } else if (clampedAddDisc === 0) {
+      unitPriceConIGV = Number(baseSpecialConIGV.toFixed(2));
+      netUnitPrice = Number((unitPriceConIGV / 1.18).toFixed(6));
+      const finalNet2 = Number(netUnitPrice.toFixed(2));
+      unitTax = Number((unitPriceConIGV - finalNet2).toFixed(2));
+      if (listPrice > 0 && !isLineFromSap) {
+        totalDisc = Math.min(specialDisc, Math.max(0, Number((((listPrice - netUnitPrice) / listPrice) * 100).toFixed(2))));
+      }
+    } else {
+      netUnitPrice = Number((baseSpecialNeto * (1 - clampedAddDisc / 100)).toFixed(6));
+      const finalNet2 = Number(netUnitPrice.toFixed(2));
+      unitTax = Number((finalNet2 * 0.18).toFixed(2));
+      unitPriceConIGV = Number((finalNet2 + unitTax).toFixed(2));
+      if (listPrice > 0) {
+        totalDisc = Math.min(specialDisc, Math.max(0, Number((((listPrice - netUnitPrice) / listPrice) * 100).toFixed(2))));
+      }
+    }
+  } else if (customPrice) {
+    // Lógica Inversa oficial con IGV
+    unitPriceConIGV = Number(customPrice.toFixed(2));
+    netUnitPrice = Number((unitPriceConIGV / 1.18).toFixed(6));
+    const finalNet2 = Number(netUnitPrice.toFixed(2));
+    unitTax = Number((unitPriceConIGV - finalNet2).toFixed(2));
+    if (!isLineFromSap && listPrice > 0) {
+      totalDisc = Math.min(100, Math.max(0, Number((((listPrice - netUnitPrice) / listPrice) * 100).toFixed(2))));
+    }
+  } else if (hasPromoPrice && targetPromoNeto > 0) {
+    if (targetPromoPriceConIGV > 0 && addDisc === 0) {
+      // U_US_PROMO es el precio final CON IGV: se respeta exacto, igual que lo envía el
+      // backend a SAP (PriceAfterVAT). Partir del neto daba 117.91 en vez de 117.90.
+      unitPriceConIGV = Number(targetPromoPriceConIGV.toFixed(2));
+      netUnitPrice = Number((unitPriceConIGV / 1.18).toFixed(6));
+      const finalNet2 = Number(netUnitPrice.toFixed(2));
+      unitTax = Number((unitPriceConIGV - finalNet2).toFixed(2));
+    } else {
+      netUnitPrice = Number((targetPromoNeto * (1 - addDisc / 100)).toFixed(6));
+      const finalNet2 = Number(netUnitPrice.toFixed(2));
+      unitTax = Number((finalNet2 * 0.18).toFixed(2));
+      unitPriceConIGV = Number((finalNet2 + unitTax).toFixed(2));
+    }
+  } else {
+    netUnitPrice = Number((listPrice * (1 - totalDisc / 100)).toFixed(6));
+    const finalNet2 = Number(netUnitPrice.toFixed(2));
+    unitTax = Number((finalNet2 * 0.18).toFixed(2));
+    unitPriceConIGV = Number((finalNet2 + unitTax).toFixed(2));
+  }
+
+  const finalUnitPrice = Number(netUnitPrice.toFixed(2));
+  const isTaxableInStock = Boolean(!isOutOfStock && !isTaxOnly);
+  const isDirectConIGV = isTaxableInStock;
+
+  const sapGrossTotal = isLineFromSap ? Number(item.GrossTotalFC ?? item.GrossTotal ?? 0) : 0;
+  const sapExplicitNetTotal = isLineFromSap && (item.referentialNetTotal || (!isTaxOnly && (item.subtotal || item.lineTotal)))
+    ? Number(item.referentialNetTotal || item.subtotal || item.lineTotal)
+    : null;
+
+  let referentialLineConIGV = 0;
+  let lineTotalConIGV = 0;
+  let referentialNetLine = 0;
+  let lineTax = 0;
+  let rawNetLineExact = 0;
+
+  if (isOutOfStock) {
+    referentialLineConIGV = 0;
+    lineTotalConIGV = 0;
+    referentialNetLine = 0;
+    lineTax = 0;
+    rawNetLineExact = 0;
+  } else if (isTaxOnly) {
+    referentialNetLine = sapExplicitNetTotal !== null
+      ? Number(sapExplicitNetTotal.toFixed(2))
+      : Number((qty * finalUnitPrice).toFixed(2));
+    lineTax = (isLineFromSap && item.taxTotal !== undefined && Number(item.taxTotal) > 0)
+      ? Number(Number(item.taxTotal).toFixed(2))
+      : Number((referentialNetLine * 0.18).toFixed(2));
+    referentialLineConIGV = Number((referentialNetLine + lineTax).toFixed(2));
+    lineTotalConIGV = lineTax;
+    rawNetLineExact = 0;
+  } else {
+    // Toda línea gravada con stock totaliza exactamente desde unitPriceConIGV * qty (igual que SAP GrossTotalFC)
+    referentialLineConIGV = (isLineFromSap && sapGrossTotal > 0)
+      ? Number(sapGrossTotal.toFixed(2))
+      : Number((unitPriceConIGV * qty).toFixed(2));
+    lineTotalConIGV = referentialLineConIGV;
+    rawNetLineExact = sapExplicitNetTotal !== null
+      ? sapExplicitNetTotal
+      : (lineTotalConIGV / 1.18);
+    referentialNetLine = Number(rawNetLineExact.toFixed(2));
+    lineTax = Number((lineTotalConIGV - referentialNetLine).toFixed(2));
+  }
+
+  const netLine = (isOutOfStock || isTaxOnly) ? 0 : referentialNetLine;
+  const discAmount = (isOutOfStock || isTaxOnly) ? 0 : Math.max(0, grossLine - netLine);
+
+  const isVolumeLine = !isOutOfStock && !isTaxOnly && qty > 100 && totalDisc > APPROVAL_DISCOUNT_THRESHOLD + 0.01;
+
+  const requiresApproval = !isOutOfStock && (
+    isTaxOnly ||
+    (hasSpecialPrice
+      ? (addDisc > 0 || isVolumeLine)
+      : (totalDisc > APPROVAL_DISCOUNT_THRESHOLD + 0.009 || isVolumeLine))
+  );
+
+  const resolvedCampaignName = !isOutOfStock
+    ? (item.campaignName || (hasSpecialPrice ? "Convenio Cliente" : (promoDisc > 0 ? (promoInfo?.campaignName || "Oferta del Mes") : undefined)))
+    : undefined;
+
+  return {
+    ...item,
+    customPriceConIGV: explicitCustomPrice ?? (isLineFromSap ? customPrice : null),
+    quantity: qty,
+    price: listPrice,
+    unitPrice: listPrice,
+    sapDiscount: sapDisc,
+    promoDiscount: promoDisc,
+    campaignName: resolvedCampaignName,
+    lineDiscount: addDisc,
+    discountPercent: Number(totalDisc.toFixed(2)),
+    discount: sapDisc,
+    discountAmount: Number(discAmount.toFixed(2)),
+    discountedUnitPrice: netUnitPrice,
+    finalUnitPrice,
+    unitPriceConIGV,
+    isTaxOnly,
+    taxOnly: isTaxOnly,
+    referentialNetTotal: referentialNetLine,
+    referentialLineConIGV,
+    lineTotal: netLine,
+    totalPrice: netLine,
+    lineTotalConIGV,
+    taxTotal: lineTax,
+    igvLine: lineTax,
+    requiresApproval,
+    isHigherMargin: !isOutOfStock && !isTaxOnly && (addDisc < 0 || Boolean(hasSpecialPrice && customPrice && resolvedBaseSpecialConIGV > 0 && unitPriceConIGV > resolvedBaseSpecialConIGV + 0.009)),
+    isVolumeDiscount: isVolumeLine,
+    isExceedingCeiling: !isOutOfStock && !isTaxOnly && !isLineFromSap && !hasSpecialPrice && (sapDisc + promoDisc + addDisc > MAX_DISCOUNT_CEILING + 0.01),
+    isDirectConIGV,
+    rawNetLineExact,
+    isOutOfStock,
+    isBackOrder: isOutOfStock,
+    isSpecial,
+    hasSpecialPrice,
+    specialDisc,
+    hasPromoPrice,
+    hasPromo,
+    _meta: {
+      grossLine,
+      discAmount,
+      netLine,
+      referentialNetLine,
+      isVolumeLine,
+      hasAdditionalDiscount: !isOutOfStock && addDisc > 0,
+      hasDiscountAboveThreshold: !isOutOfStock && !isTaxOnly && !hasSpecialPrice && totalDisc > APPROVAL_DISCOUNT_THRESHOLD + 0.009,
+      hasExceededDiscountCeiling,
+    },
+  };
+}
+
 export function calculateQuoteTotals(products = [], exchangeRate = 3.45, options = {}) {
   const tc = Number(exchangeRate) || 3.45;
   const isSapDoc = Boolean(options.isSapDoc || options.isSapDirect);
@@ -60,279 +411,48 @@ export function calculateQuoteTotals(products = [], exchangeRate = 3.45, options
   let hasExceededDiscountCeiling = false;
 
   const normalizedProducts = (products || []).map((p) => {
-    const qty = Math.max(0, Number(p.quantity ?? p.Quantity ?? 1));
-    const isOutOfStock = isItemWithoutStock(p);
-    const isTaxOnly = !isOutOfStock && isItemTaxOnly(p);
+    const computed = computeQuoteLinePricing(p, { isSapDoc });
+    const {
+      _meta,
+      finalUnitPrice: _finalUnitPrice,
+      isSpecial: _isSpecial,
+      hasSpecialPrice: _hasSpecialPrice,
+      specialDisc: _specialDisc,
+      hasPromoPrice: _hasPromoPrice,
+      hasPromo: _hasPromo,
+      ...normalizedLine
+    } = computed;
 
-    // Detección de artículo de Convenio de Precios Especiales (OSPP SAP)
-    const isSpecial = !isOutOfStock && isSpecialAgreementItem(p);
-    const specialDisc = isSpecial ? resolveSpecialDiscountPct(p) : 0;
-
-    // Si no tiene stock, no tiene precio ni descuento en el cálculo comercial (Demanda Back Order)
-    const rawListPrice = Math.max(0, Number(p.price ?? p.Price ?? p.unitPrice ?? p.UnitPrice ?? p.importe ?? p.itemPrice ?? (isSpecial ? p.listPrice : 0) ?? 0));
-    const listPrice = isOutOfStock ? 0 : rawListPrice;
-
-    // Respetar precio de lista y lógica inversa del IGV para artículos de convenio
-    const calculatedSpecialConIGV = isSpecial && listPrice > 0 && specialDisc > 0
-      ? Number((Number((listPrice * 1.18).toFixed(2)) * (1 - specialDisc / 100)).toFixed(2))
-      : null;
-    const targetSpecialPriceConIGV = isSpecial && (calculatedSpecialConIGV || p.specialPriceConIGV || p.targetSpecialPriceConIGV) && Number(calculatedSpecialConIGV || p.specialPriceConIGV || p.targetSpecialPriceConIGV) > 0
-      ? Number(calculatedSpecialConIGV || p.specialPriceConIGV || p.targetSpecialPriceConIGV)
-      : null;
-    const targetSpecialNeto = isSpecial
-      ? ((p.specialPrice && Number(p.specialPrice) > 0)
-          ? Number(p.specialPrice)
-          : (targetSpecialPriceConIGV ? Number((targetSpecialPriceConIGV / 1.18).toFixed(6)) : null))
-      : null;
-    const hasSpecialPrice = Boolean(isSpecial && (targetSpecialNeto > 0 || targetSpecialPriceConIGV > 0 || specialDisc > 0));
-
-    // Descuento base de SAP (%) - Priorizar siempre sapDiscount si existe
-    const sapDisc = isOutOfStock
-      ? 0
-      : Math.max(0, Math.min(100, Number(p.sapDiscount ?? p.discount ?? 0)));
-    // Descuento por Promoción / Oferta del Mes (%)
-    const promoDisc = isOutOfStock
-      ? 0
-      : Math.max(0, Math.min(100, Number(p.promoDiscount ?? p.PromoDiscount ?? 0)));
-    // Descuento adicional o ajuste de margen (%)
-    let addDisc = isOutOfStock
-      ? 0
-      : Number(Number(p.lineDiscount ?? p.LineDiscount ?? 0).toFixed(2));
-    if (isNaN(addDisc)) addDisc = 0;
-
-    const grossLine = qty * listPrice;
-    
-    // Detección de precio objetivo promocional (U_US_PROMO en SAP = precio final con IGV)
-    const targetPromoPriceConIGV = (!isOutOfStock && !isSpecial) && (
-      (p.promoPriceConIGV && Number(p.promoPriceConIGV) > 0) ? Number(p.promoPriceConIGV) :
-      (p.U_US_PROMO && Number(p.U_US_PROMO) > 0) ? Number(p.U_US_PROMO) :
-      (p.promoPrice && Number(p.promoPrice) > 0 && !p.promoPriceNeto) ? Number((Number(p.promoPrice) * 1.18).toFixed(2)) :
-      null
-    );
-    const targetPromoNeto = targetPromoPriceConIGV
-      ? Number((targetPromoPriceConIGV / 1.18).toFixed(6))
-      : (p.promoPriceNeto && Number(p.promoPriceNeto) > 0 ? Number(p.promoPriceNeto) : (p.promoPrice && Number(p.promoPrice) > 0 ? Number(p.promoPrice) : null));
-    const hasPromoPrice = Boolean(!isOutOfStock && !isSpecial && (targetPromoNeto > 0 || targetPromoPriceConIGV > 0));
-
-    // Si la línea proviene directamente de un documento emitido/registrado en SAP:
-    // Respetar el total de descuento y montos oficiales aprobados en SAP sin recortarlos
-    const isLineFromSap = isSapDoc || Boolean(p.isSapDirect || p.fromSap);
-
-    // En cotizaciones web editables (!isLineFromSap), solo respetar precio bruto explícito (`customPriceConIGV`).
-    // Nunca congelar valores derivados previos (`unitPriceConIGV` / `PriceAfterVAT`), ya que bloquearían
-    // actualizaciones reales de precio, descuento (*1), promoción (U_US_PROMO) o convenio en SAP.
-    const explicitCustomPrice =
-      p.customPriceConIGV !== undefined &&
-      p.customPriceConIGV !== null &&
-      p.customPriceConIGV !== "" &&
-      Number(p.customPriceConIGV) > 0
-        ? Number(p.customPriceConIGV)
-        : null;
-    const rawCustomPrice = explicitCustomPrice ?? (isLineFromSap ? (p.unitPriceConIGV || p.PriceAfterVAT) : null);
-    const customPrice = !isOutOfStock && rawCustomPrice && Number(rawCustomPrice) > 0
-      ? Number(rawCustomPrice)
-      : null;
-    let totalDisc;
-    if (isOutOfStock) {
-      totalDisc = 0;
-    } else if (isLineFromSap && p.discountPercent !== undefined && p.discountPercent !== null) {
-      totalDisc = Math.max(0, Math.min(100, Number(p.discountPercent)));
-      // Si en SAP el descuento total difiere del descuento base y no había addDisc registrado
-      if (addDisc === 0 && (sapDisc + promoDisc) > 0 && Math.abs(totalDisc - (sapDisc + promoDisc)) > 0.01) {
-        addDisc = Number((totalDisc - (sapDisc + promoDisc)).toFixed(2));
-      }
-    } else if (hasSpecialPrice) {
-      // Convenio oficial SAP: El descuento pactado en SAP (ej. 59.35%) es la base.
-      // addDisc solo puede ser <= 0 ("hasta ahí nomás")
-      const clampedAddDisc = Math.min(0, addDisc);
-      totalDisc = Math.max(0, Math.min(specialDisc, Number((specialDisc + clampedAddDisc).toFixed(2))));
-    } else if (hasPromoPrice && targetPromoNeto > 0) {
-      // Si el artículo tiene precio de promoción definido, el descuento total es la reducción exacta desde el precio de lista
-      const promoNetWithAddDisc = Number((targetPromoNeto * (1 - addDisc / 100)).toFixed(6));
-      totalDisc = listPrice > 0
-        ? Math.min(100, Math.max(0, Number((((listPrice - promoNetWithAddDisc) / listPrice) * 100).toFixed(2))))
-        : Number(p.totalDiscountPct || (sapDisc + promoDisc).toFixed(2));
-    } else {
-      const rawTotalDisc = sapDisc + promoDisc + addDisc;
-      const applicableCeiling = getItemMaxDiscountCeiling({ ...p, sapDiscount: sapDisc, promoDiscount: promoDisc });
-      totalDisc = Math.min(applicableCeiling, Math.max(0, rawTotalDisc));
-      if (rawTotalDisc > applicableCeiling + 0.01) {
-        hasExceededDiscountCeiling = true;
-      }
+    if (_meta.hasExceededDiscountCeiling) {
+      hasExceededDiscountCeiling = true;
     }
-
-    if (!isOutOfStock && addDisc > 0) {
+    if (_meta.hasAdditionalDiscount) {
       hasAdditionalDiscount = true;
     }
-
-    // Regla de simulación matemática unificada 18% SUNAT / SAP B1 por línea (Lógica Inversa):
-    let netUnitPrice;
-    let unitTax;
-    let unitPriceConIGV;
-    let resolvedBaseSpecialConIGV = 0;
-    let isPromoConIGV = false;
-
-    if (isOutOfStock) {
-      netUnitPrice = 0;
-      unitTax = 0;
-      unitPriceConIGV = 0;
-    } else if (isLineFromSap && p.finalPrice) {
-      netUnitPrice = Number(Number(p.finalPrice).toFixed(6));
-      unitTax = Number((netUnitPrice * 0.18).toFixed(6));
-      unitPriceConIGV = Number((netUnitPrice + unitTax).toFixed(2));
-    } else if (hasSpecialPrice && (targetSpecialNeto > 0 || targetSpecialPriceConIGV > 0 || specialDisc > 0)) {
-      // Convenio Oficial SAP B1 (Lógica Inversa oficial)
-      const baseSpecialNeto = targetSpecialNeto > 0 
-        ? targetSpecialNeto 
-        : (listPrice > 0 && specialDisc > 0 ? Number((listPrice * (1 - specialDisc / 100)).toFixed(6)) : Number((targetSpecialPriceConIGV / 1.18).toFixed(6)));
-      const baseSpecialConIGV = targetSpecialPriceConIGV > 0
-        ? targetSpecialPriceConIGV
-        : (listPrice > 0 && specialDisc > 0 ? Number((Number((listPrice * 1.18).toFixed(2)) * (1 - specialDisc / 100)).toFixed(2)) : Number((baseSpecialNeto * 1.18).toFixed(2)));
-      resolvedBaseSpecialConIGV = baseSpecialConIGV;
-      const clampedAddDisc = Math.min(0, addDisc);
-      if (customPrice && customPrice >= baseSpecialConIGV - 0.02) {
-        unitPriceConIGV = Number(customPrice.toFixed(2));
-        netUnitPrice = Number((unitPriceConIGV / 1.18).toFixed(6));
-        const finalNet2 = Number(netUnitPrice.toFixed(2));
-        unitTax = Number((unitPriceConIGV - finalNet2).toFixed(2));
-        if (listPrice > 0) {
-          totalDisc = Math.min(specialDisc, Math.max(0, Number((((listPrice - netUnitPrice) / listPrice) * 100).toFixed(2))));
-          addDisc = Number((totalDisc - specialDisc).toFixed(2));
-        }
-      } else if (clampedAddDisc === 0) {
-        unitPriceConIGV = Number(baseSpecialConIGV.toFixed(2));
-        netUnitPrice = Number((unitPriceConIGV / 1.18).toFixed(6));
-        const finalNet2 = Number(netUnitPrice.toFixed(2));
-        unitTax = Number((unitPriceConIGV - finalNet2).toFixed(2));
-      } else {
-        netUnitPrice = Number((baseSpecialNeto * (1 - clampedAddDisc / 100)).toFixed(6));
-        const finalNet2 = Number(netUnitPrice.toFixed(2));
-        unitTax = Number((finalNet2 * 0.18).toFixed(2));
-        unitPriceConIGV = Number((finalNet2 + unitTax).toFixed(2));
-        if (listPrice > 0) {
-          totalDisc = Math.min(specialDisc, Math.max(0, Number((((listPrice - netUnitPrice) / listPrice) * 100).toFixed(2))));
-        }
-      }
-    } else if (customPrice) {
-      // Lógica Inversa oficial con IGV
-      unitPriceConIGV = Number(customPrice.toFixed(2));
-      netUnitPrice = Number((unitPriceConIGV / 1.18).toFixed(6));
-      const finalNet2 = Number(netUnitPrice.toFixed(2));
-      unitTax = Number((unitPriceConIGV - finalNet2).toFixed(2));
-    } else if (hasPromoPrice && targetPromoNeto > 0) {
-      if (targetPromoPriceConIGV > 0 && addDisc === 0) {
-        // U_US_PROMO es el precio final CON IGV: se respeta exacto, igual que lo envía el
-        // backend a SAP (PriceAfterVAT). Partir del neto daba 117.91 en vez de 117.90.
-        unitPriceConIGV = Number(targetPromoPriceConIGV.toFixed(2));
-        netUnitPrice = Number((unitPriceConIGV / 1.18).toFixed(6));
-        const finalNet2 = Number(netUnitPrice.toFixed(2));
-        unitTax = Number((unitPriceConIGV - finalNet2).toFixed(2));
-      } else {
-        netUnitPrice = Number((targetPromoNeto * (1 - addDisc / 100)).toFixed(6));
-        const finalNet2 = Number(netUnitPrice.toFixed(2));
-        unitTax = Number((finalNet2 * 0.18).toFixed(2));
-        unitPriceConIGV = Number((finalNet2 + unitTax).toFixed(2));
-      }
-      // Con precio de oferta con IGV, la línea se totaliza desde el precio con IGV (como en SAP)
-      isPromoConIGV = targetPromoPriceConIGV > 0;
-    } else {
-      netUnitPrice = Number((listPrice * (1 - totalDisc / 100)).toFixed(6));
-      const finalNet2 = Number(netUnitPrice.toFixed(2));
-      unitTax = Number((finalNet2 * 0.18).toFixed(2));
-      unitPriceConIGV = Number((finalNet2 + unitTax).toFixed(2));
-    }
-
-    const isDirectConIGV = customPrice || (hasSpecialPrice && targetSpecialPriceConIGV > 0 && addDisc <= 0) || isPromoConIGV;
-    const finalUnitPrice = Number(netUnitPrice.toFixed(2));
-    const referentialNetLine = isOutOfStock
-      ? 0
-      : (isLineFromSap && (p.referentialNetTotal || (!isTaxOnly && (p.subtotal || p.lineTotal)))
-        ? Number(Number(p.referentialNetTotal || p.subtotal || p.lineTotal).toFixed(2))
-        : Number((qty * (isDirectConIGV ? netUnitPrice : finalUnitPrice)).toFixed(2)));
-
-    const lineTax = isOutOfStock
-      ? 0
-      : (isLineFromSap && p.taxTotal !== undefined && Number(p.taxTotal) > 0 && isTaxOnly
-        ? Number(Number(p.taxTotal).toFixed(2))
-        : (isDirectConIGV && !isTaxOnly
-          ? Number((unitPriceConIGV * qty - referentialNetLine).toFixed(2))
-          : Number((referentialNetLine * 0.18).toFixed(2))));
-
-    const netLine = (isOutOfStock || isTaxOnly) ? 0 : referentialNetLine;
-    const referentialLineConIGV = isOutOfStock
-      ? 0
-      : (isDirectConIGV ? Number((unitPriceConIGV * qty).toFixed(2)) : Number((referentialNetLine + lineTax).toFixed(2)));
-    const lineTotalConIGV = isOutOfStock
-      ? 0
-      : (isTaxOnly ? lineTax : referentialLineConIGV);
-
-    const discAmount = (isOutOfStock || isTaxOnly) ? 0 : Math.max(0, grossLine - netLine);
-
-    const isVolumeLine = !isOutOfStock && !isTaxOnly && qty > 100 && totalDisc > APPROVAL_DISCOUNT_THRESHOLD + 0.01;
-    if (isVolumeLine) {
+    if (_meta.isVolumeLine) {
       hasVolumeDiscount = true;
     }
-    // Si el artículo proviene de un convenio oficial SAP (OSPP) con precio pactado, no dispara alerta comercial a menos que haya descuento adicional
-    if (!isOutOfStock && !isTaxOnly && !hasSpecialPrice && totalDisc > APPROVAL_DISCOUNT_THRESHOLD + 0.009) {
+    if (_meta.hasDiscountAboveThreshold) {
       hasDiscountAboveThreshold = true;
     }
 
-    if (!isOutOfStock) {
-      if (isTaxOnly) {
+    if (!normalizedLine.isOutOfStock) {
+      if (normalizedLine.isTaxOnly) {
         taxOnlyCount += 1;
-        taxOnlyBaseRefUSD += referentialNetLine;
+        taxOnlyBaseRefUSD += _meta.referentialNetLine;
       } else {
-        grossSubtotalUSD += grossLine;
-        totalDiscountUSD += discAmount;
-        netSubtotalUSD += netLine;
+        grossSubtotalUSD += _meta.grossLine;
+        totalDiscountUSD += _meta.discAmount;
+        netSubtotalUSD += _meta.netLine;
       }
     }
 
-    const requiresApproval = !isOutOfStock && (
-      isTaxOnly ||
-      (hasSpecialPrice 
-        ? (addDisc > 0 || isVolumeLine) 
-        : (totalDisc > APPROVAL_DISCOUNT_THRESHOLD + 0.009 || isVolumeLine))
-    );
-
-    return {
-      ...p,
-      customPriceConIGV: customPrice,
-      quantity: qty,
-      price: listPrice,
-      unitPrice: listPrice,
-      sapDiscount: sapDisc,
-      promoDiscount: promoDisc,
-      campaignName: !isOutOfStock ? (p.campaignName || (hasSpecialPrice ? "Convenio Cliente" : (promoDisc > 0 ? "Oferta del Mes" : undefined))) : undefined,
-      lineDiscount: addDisc,
-      discountPercent: Number(totalDisc.toFixed(2)),
-      discount: sapDisc,
-      discountAmount: Number(discAmount.toFixed(2)),
-      discountedUnitPrice: netUnitPrice,
-      unitPriceConIGV,
-      isTaxOnly,
-      taxOnly: isTaxOnly,
-      referentialNetTotal: referentialNetLine,
-      referentialLineConIGV,
-      lineTotal: netLine,
-      totalPrice: netLine,
-      lineTotalConIGV,
-      taxTotal: lineTax,
-      igvLine: lineTax,
-      requiresApproval,
-      isHigherMargin: !isOutOfStock && !isTaxOnly && (addDisc < 0 || Boolean(hasSpecialPrice && customPrice && resolvedBaseSpecialConIGV > 0 && unitPriceConIGV > resolvedBaseSpecialConIGV + 0.009)),
-      isVolumeDiscount: isVolumeLine,
-      isExceedingCeiling: !isOutOfStock && !isTaxOnly && !isLineFromSap && !hasSpecialPrice && (sapDisc + promoDisc + addDisc > MAX_DISCOUNT_CEILING + 0.01),
-      isDirectConIGV: Boolean(isDirectConIGV && !isOutOfStock && !isTaxOnly),
-      rawNetLineExact: (isOutOfStock || isTaxOnly) ? 0 : (qty * netUnitPrice),
-      isOutOfStock,
-      isBackOrder: isOutOfStock,
-    };
+    return normalizedLine;
   });
 
-  // Reconciliación dinámica por documento para líneas con precio fijo con IGV (Convenio,
-  // Oferta del Mes, precio editado): SAP calcula el Neto del documento desde el Bruto total
-  // (Gross / 1.18) y el IGV como diferencia, absorbiendo el ±0.01 en la línea más cercana a 0.5¢.
+  // Reconciliación dinámica por documento para líneas gravadas con precio c/IGV exacto:
+  // SAP calcula el Neto del documento desde el Bruto total (Gross / 1.18) y el IGV como
+  // diferencia, absorbiendo el ±0.01 en la línea más cercana a 0.5¢.
   const directLines = normalizedProducts.filter((p) => p.isDirectConIGV);
   if (directLines.length > 0) {
     const directGrossSum = Number(directLines.reduce((acc, it) => acc + (it.lineTotalConIGV || 0), 0).toFixed(2));

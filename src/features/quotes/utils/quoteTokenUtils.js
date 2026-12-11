@@ -1,4 +1,5 @@
 import { axiosInstance } from "../../../shared/lib/axiosInstance";
+import { sanitizeQuotePayloadForApi } from "./quotePayloadSanitizer";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -80,9 +81,10 @@ export const createShortQuoteUrl = async (quote) => {
   saveLocalQuote(code, quote);
 
   try {
+    const sanitizedQuote = sanitizeQuotePayloadForApi(quote, { mode: "quote" });
     const response = await axiosInstance.post("/quoteModule/quotes/share", {
       code,
-      quote,
+      quote: sanitizedQuote,
     });
     if (response.data?.code) {
       const finalCode = response.data.code;

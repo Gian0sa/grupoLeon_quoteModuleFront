@@ -36,6 +36,7 @@ if (typeof module.registerHooks === 'function') {
 
 const {
   calculateQuoteTotals,
+  computeQuoteLinePricing,
   resolveOfficialDocumentTotals,
 } = await import('../src/shared/utils/quoteCalculator.js');
 
@@ -158,7 +159,9 @@ test('Actualización real de precio o descuento *1 en SAP NUNCA se queda cachead
   };
 
   const savedTotals = calculateQuoteTotals([initial], COMMERCIAL_RATE_3472);
-  assert.equal(savedTotals.grandTotalUSD, 78.47); // 66.50 + 11.97
+  assert.equal(savedTotals.normalizedProducts[0].unitPriceConIGV, 7.85);
+  assert.equal(savedTotals.normalizedProducts[0].lineTotalConIGV, 78.5);
+  assert.equal(savedTotals.grandTotalUSD, 78.5); // 10 × $7.85 = $78.50 exacto SAP GrossFC
 
   // Cargar borrador guardado via loadQuote (trae totals.normalizedProducts con unitPriceConIGV previo)
   useQuoteStore.getState().loadQuote({
@@ -366,6 +369,170 @@ test('Verificación estática de hooks de actualización automática en SapQuota
   assert.match(formSrc, /updatedFields\.sapDiscount\s*=\s*nextDiscPct/);
   assert.match(formSrc, /window\.addEventListener\("focus"/);
   assert.match(formSrc, /window\.addEventListener\("quoteSapRefreshRequested"/);
+  assert.match(formSrc, /prices:watch_items/);
+  assert.doesNotMatch(formSrc, /setInterval\s*\(/);
   assert.match(gridSrc, /needsSync\s*=/);
   assert.match(gridSrc, /item\.sapDiscount\s*\?\?\s*item\.discount\s*\?\?\s*0/);
+
+  const socketSrc = fs.readFileSync(
+    path.resolve('src/features/quotes/hooks/useQuoteSocket.js'),
+    'utf8'
+  );
+  const queriesSrc = fs.readFileSync(
+    path.resolve('src/features/quotes/hooks/queries/quotesQueries.js'),
+    'utf8'
+  );
+  assert.match(socketSrc, /socket\.on\("sap:prices_updated"/);
+  assert.match(socketSrc, /quoteSapRefreshRequested/);
+  assert.match(queriesSrc, /refetchInterval:\s*false/);
+});
+
+test('Paridad exacta al centavo (unitPriceConIGV * qty === lineTotalConIGV === SAP GrossTotalFC) en artículos regulares *1', () => {
+  const cases = [
+    { code: 'DA-2002', price: 5.04, discount: 43.3, qty: 2, expectedUnit: 3.37, expectedLine: 6.74 },
+    { code: 'DA-270', price: 3.99, discount: 43.3, qty: 2, expectedUnit: 2.67, expectedLine: 5.34 },
+    { code: 'DA-675C', price: 5.25, discount: 43.3, qty: 2, expectedUnit: 3.52, expectedLine: 7.04 },
+    { code: 'DA-9012', price: 6.60, discount: 43.3, qty: 2, expectedUnit: 4.41, expectedLine: 8.82 },
+    { code: 'DA-789C', price: 4.08, discount: 43.3, qty: 3, expectedUnit: 2.73, expectedLine: 8.19 },
+    { code: 'DP-1007', price: 18.75, discount: 43.3, qty: 2, expectedUnit: 12.54, expectedLine: 25.08 },
+    { code: '280001003080', price: 11.73, discount: 43.3, qty: 10, expectedUnit: 7.85, expectedLine: 78.5 },
+    { code: '64020000158', price: 14.34, discount: 43.3, qty: 10, expectedUnit: 9.59, expectedLine: 95.9 },
+  ];
+
+  for (const c of cases) {
+    const rawItem = {
+      id: c.code,
+      code: c.code,
+      price: c.price,
+      unitPrice: c.price,
+      discount: c.discount,
+      sapDiscount: c.discount,
+      quantity: c.qty,
+      stock: 50,
+      stockChecked: true,
+    };
+
+    const linePricing = computeQuoteLinePricing(rawItem);
+    assert.equal(linePricing.unitPriceConIGV, c.expectedUnit, `${c.code} computeQuoteLinePricing unitPriceConIGV`);
+    assert.equal(linePricing.lineTotalConIGV, c.expectedLine, `${c.code} computeQuoteLinePricing lineTotalConIGV`);
+    assert.equal(
+      Number((linePricing.unitPriceConIGV * c.qty).toFixed(2)),
+      linePricing.lineTotalConIGV,
+      `${c.code} unit * qty parity`
+    );
+
+    const pass1 = calculateQuoteTotals([rawItem], COMMERCIAL_RATE_3472);
+    assert.equal(pass1.normalizedProducts[0].unitPriceConIGV, c.expectedUnit, `${c.code} calculateQuoteTotals unit`);
+    assert.equal(pass1.normalizedProducts[0].lineTotalConIGV, c.expectedLine, `${c.code} calculateQuoteTotals line`);
+    assert.equal(pass1.grandTotalUSD, c.expectedLine, `${c.code} calculateQuoteTotals grandTotalUSD`);
+    assert.equal(
+      Number((pass1.subtotalUSD + pass1.igvUSD).toFixed(2)),
+      pass1.grandTotalUSD,
+      `${c.code} subtotal + igv === grandTotal`
+    );
+
+    const pass2 = calculateQuoteTotals(pass1.normalizedProducts, COMMERCIAL_RATE_3472);
+    assert.equal(pass2.subtotalUSD, pass1.subtotalUSD, `${c.code} idempotency subtotalUSD`);
+    assert.equal(pass2.igvUSD, pass1.igvUSD, `${c.code} idempotency igvUSD`);
+    assert.equal(pass2.grandTotalUSD, pass1.grandTotalUSD, `${c.code} idempotency grandTotalUSD`);
+    assert.equal(pass2.grandTotalSOL, pass1.grandTotalSOL, `${c.code} idempotency grandTotalSOL`);
+  }
+
+  // Documento combinado con todas las líneas anteriores + TaxOnly + BackOrder
+  const mixedItems = [
+    ...cases.map((c) => ({
+      id: c.code,
+      code: c.code,
+      price: c.price,
+      unitPrice: c.price,
+      discount: c.discount,
+      sapDiscount: c.discount,
+      quantity: c.qty,
+      stock: 50,
+      stockChecked: true,
+    })),
+    {
+      id: 'FREE-002',
+      code: 'FREE-002',
+      price: 10.0,
+      unitPrice: 10.0,
+      discount: 0,
+      sapDiscount: 0,
+      isTaxOnly: true,
+      taxOnly: true,
+      quantity: 2,
+      stock: 10,
+      stockChecked: true,
+    },
+    {
+      id: 'BACK-002',
+      code: 'BACK-002',
+      price: 30.0,
+      unitPrice: 30.0,
+      discount: 43.3,
+      sapDiscount: 43.3,
+      quantity: 4,
+      stock: 0,
+      isAgotado: true,
+      stockChecked: true,
+    },
+  ];
+
+  const mixedPass1 = calculateQuoteTotals(mixedItems, COMMERCIAL_RATE_3472);
+  const mixedPass2 = calculateQuoteTotals(mixedPass1.normalizedProducts, COMMERCIAL_RATE_3472);
+  assert.equal(mixedPass2.subtotalUSD, mixedPass1.subtotalUSD);
+  assert.equal(mixedPass2.igvUSD, mixedPass1.igvUSD);
+  assert.equal(mixedPass2.grandTotalUSD, mixedPass1.grandTotalUSD);
+  assert.equal(mixedPass2.grandTotalSOL, mixedPass1.grandTotalSOL);
+
+  const expectedTaxableGrossSum = Number(cases.reduce((acc, c) => acc + c.expectedLine, 0).toFixed(2));
+  const expectedTaxOnlySum = 3.6; // 2 * 10.0 * 0.18
+  assert.equal(mixedPass1.grandTotalUSD, Number((expectedTaxableGrossSum + expectedTaxOnlySum).toFixed(2)));
+  assert.equal(Number((mixedPass1.subtotalUSD + mixedPass1.igvUSD).toFixed(2)), mixedPass1.grandTotalUSD);
+});
+
+test('Paridad exacta en calculateQuoteTotals para Promo + addDisc y Convenio + mayor margen', () => {
+  for (const promoPrice of [1.77, 2.17, 6.49]) {
+    const promoWithAddDisc = {
+      id: `PROMO-${promoPrice}`,
+      code: `PROMO-${promoPrice}`,
+      price: 10.0,
+      unitPrice: 10.0,
+      discount: 43.3,
+      sapDiscount: 43.3,
+      U_US_PROMO: promoPrice,
+      promoPriceConIGV: promoPrice,
+      lineDiscount: 5,
+      quantity: 3,
+      stock: 20,
+      stockChecked: true,
+    };
+    const calc = calculateQuoteTotals([promoWithAddDisc], COMMERCIAL_RATE_3472);
+    assert.equal(
+      Number((calc.normalizedProducts[0].unitPriceConIGV * 3).toFixed(2)),
+      calc.normalizedProducts[0].lineTotalConIGV,
+      `Promo ${promoPrice} unit * qty parity`
+    );
+  }
+
+  const convenioHigherMargin = {
+    id: '660100S85B60L',
+    code: '660100S85B60L',
+    price: 168.24,
+    unitPrice: 168.24,
+    discount: 59.35,
+    sapDiscount: 59.35,
+    specialDiscount: 59.35,
+    specialPrice: 68.39,
+    specialPriceConIGV: 80.7,
+    isSpecialPrice: true,
+    campaignName: 'Convenio Cliente',
+    lineDiscount: -5,
+    quantity: 2,
+    stock: 15,
+    stockChecked: true,
+  };
+  const calcConv = calculateQuoteTotals([convenioHigherMargin], COMMERCIAL_RATE_3472);
+  assert.equal(calcConv.normalizedProducts[0].unitPriceConIGV, 84.74);
+  assert.equal(calcConv.normalizedProducts[0].lineTotalConIGV, 169.48);
 });

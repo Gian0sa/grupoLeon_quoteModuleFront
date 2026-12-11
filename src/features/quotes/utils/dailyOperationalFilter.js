@@ -53,28 +53,63 @@ function safeParseHistory(raw) {
 }
 
 /**
- * Obtiene la fecha actual en la zona horaria oficial del negocio (Perú: America/Lima, UTC-5)
- * en formato YYYY-MM-DD.
+ * Obtiene la fecha actual (o de un objeto Date dado) en la zona horaria oficial del negocio
+ * (Perú: America/Lima, UTC-5) en formato YYYY-MM-DD.
  */
-export const getTodayPeruDateString = () => {
+export const getTodayPeruDateString = (date = new Date()) => {
+  const target = date instanceof Date ? date : new Date(date);
+  const safeDate = !isNaN(target.getTime()) ? target : new Date();
   try {
-    return new Date().toLocaleDateString("en-CA", { timeZone: "America/Lima" });
+    return safeDate.toLocaleDateString("en-CA", { timeZone: "America/Lima" });
   } catch {
-    return new Date().toISOString().split("T")[0];
+    const peruShifted = new Date(safeDate.getTime() - 5 * 60 * 60 * 1000);
+    return peruShifted.toISOString().split("T")[0];
   }
 };
 
+/**
+ * Suma o resta días calendario sobre la fecha de referencia en zona horaria de Perú (America/Lima)
+ * y retorna YYYY-MM-DD.
+ */
+export const addDaysPeruDateString = (days = 0, baseDate = new Date()) => {
+  const todayStr = getTodayPeruDateString(baseDate);
+  const [y, m, d] = todayStr.split("-").map(Number);
+  const utcAnchor = new Date(Date.UTC(y, m - 1, d + Number(days || 0)));
+  return utcAnchor.toISOString().split("T")[0];
+};
+
+/**
+ * Convierte una fecha (Date o string ISO / YYYY-MM-DD) a YYYY-MM-DD en America/Lima.
+ * Si recibe un Date en medianoche UTC exacta (00:00:00.000Z) o una cadena YYYY-MM-DD,
+ * preserva la fecha calendario exacta sin desplazar -1 día.
+ * Retorna "" si la entrada es vacía o inválida.
+ */
 export const toPeruDateString = (rawDate) => {
   if (!rawDate) return "";
+  if (rawDate instanceof Date) {
+    if (Number.isNaN(rawDate.getTime())) return "";
+    if (
+      rawDate.getUTCHours() === 0 &&
+      rawDate.getUTCMinutes() === 0 &&
+      rawDate.getUTCSeconds() === 0 &&
+      rawDate.getUTCMilliseconds() === 0
+    ) {
+      return rawDate.toISOString().split("T")[0];
+    }
+    return getTodayPeruDateString(rawDate);
+  }
   const str = String(rawDate).trim();
   if (!str) return "";
   if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
     return str;
   }
+  if (/^\d{4}-\d{2}-\d{2}T00:00:00(\.0+)?(Z)?$/i.test(str)) {
+    return str.split("T")[0];
+  }
   try {
     const d = new Date(str);
     if (!Number.isNaN(d.getTime())) {
-      return d.toLocaleDateString("en-CA", { timeZone: "America/Lima" });
+      return getTodayPeruDateString(d);
     }
   } catch {}
   return str.split("T")[0] || "";

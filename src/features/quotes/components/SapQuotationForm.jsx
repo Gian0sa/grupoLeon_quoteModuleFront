@@ -29,6 +29,7 @@ import { useExchangeRate } from "../../dashboard/hooks/queries/dashboardQueries"
 import { useGetTransports, useGetPaymentType, useGetDeliveryForms, useGetPromotions, useClientSpecialPrices } from "../hooks/queries/quotesQueries";
 import { calculateQuoteTotals, formatThousands, isItemTaxOnly } from "../../../shared/utils/quoteCalculator";
 import { isQuoteMarkedDeleted } from "../pages/QuoteApprovalPage";
+import { getTodayPeruDateString, addDaysPeruDateString, toPeruDateString } from "../utils/dailyOperationalFilter";
 import { useNavigate } from "react-router-dom";
 import QuoteSubmitConfirmModal from "./QuoteSubmitConfirmModal";
 import {
@@ -45,7 +46,9 @@ import { useClientPointsDelivery } from "../../clients/hooks/queries/clientQueri
 import InvoicesModal from "../../receivable/components/InvoicesModal";
 import { fetchClientByCode } from "../../clients/services/clientService";
 import { axiosInstance } from "../../../shared/lib/axiosInstance";
+import { socket } from "../../../shared/lib/socket";
 import { isSpecialAgreementItem, resolveSpecialDiscountPct, computeSapTqcBreakdown, resolveLiveSapPromo } from "../utils/discountBreakdown";
+import { sanitizeQuotePayloadForApi, formatApiErrorMessage } from "../utils/quotePayloadSanitizer";
 import { dedupeViewHistoryLogs } from "../utils/quoteHistoryUtils";
 
 const money = (val, currency = "USD") => {
@@ -66,7 +69,7 @@ const extractPaymentLabel = (pt) => {
   return String(pt).trim();
 };
 
-const todayIso = () => new Date().toISOString().split("T")[0];
+const todayIso = () => getTodayPeruDateString();
 
 export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", isTracking = false }) {
   const toast = useToast();
@@ -373,11 +376,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
   const [validationStepText, setValidationStepText] = useState("Sincronizando datos comerciales, finanzas y logística...");
   const [activeTabIndex, setActiveTabIndex] = useState(0);
   const [docDate, setDocDate] = useState(todayIso());
-  const [docDueDate, setDocDueDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 15);
-    return d.toISOString().split("T")[0];
-  });
+  const [docDueDate, setDocDueDate] = useState(() => addDaysPeruDateString(15));
 
   const { data: rateData, refetch: refetchExchangeRate } = useExchangeRate({
     currency: "USD",
@@ -859,10 +858,11 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     }
   }, [whsCode, setWhsCode]);
 
-  // Sincronizar automáticamente stock y precios en tiempo real desde SAP al cargar, enfocar o refrescar la cotización
+  // Sincronizar automáticamente stock y precios en tiempo real desde SAP cuando SAP detecte cambios o al enfocar la cotización
   const lastCheckedStockRef = useRef("");
   const lastLiveSyncCompletedAtRef = useRef(0);
   const lastFocusSyncAtRef = useRef(0);
+  const forceLiveSyncRef = useRef(false);
   const [liveSapSyncTrigger, setLiveSapSyncTrigger] = useState(0);
   const latestSpecialPricesRef = useRef(formSpecialPricesMap);
   latestSpecialPricesRef.current = formSpecialPricesMap;
@@ -871,8 +871,41 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
   const refetchRefs = useRef({});
   refetchRefs.current = { refetchExchangeRate, refetchPromotions, refetchClientSpecialPrices, isSellerFieldsLocked, clientCardCode };
 
+  const watchedCodesSignature = useMemo(() => {
+    if (isSellerFieldsLocked || !Array.isArray(products) || products.length === 0) return "";
+    return [...new Set(products.map((p) => String(p?.code || p?.productCode || p?.itemCode || p?.id || "").trim()).filter(Boolean))]
+      .sort()
+      .join(",");
+  }, [products, isSellerFieldsLocked]);
+
   useEffect(() => {
-    const triggerLiveSapRefresh = ({ forceImmediate = false } = {}) => {
+    if (!socket) return;
+    const itemCodes = watchedCodesSignature ? watchedCodesSignature.split(",").filter(Boolean) : [];
+    const sendWatch = () => {
+      try {
+        socket.emit("prices:watch_items", {
+          itemCodes,
+          cardCode: itemCodes.length > 0 && clientCardCode ? String(clientCardCode).trim() : null,
+        });
+      } catch (_) {}
+    };
+    sendWatch();
+    socket.on("connect", sendWatch);
+    return () => {
+      socket.off("connect", sendWatch);
+    };
+  }, [watchedCodesSignature, clientCardCode]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        socket?.emit("prices:watch_items", { itemCodes: [], cardCode: null });
+      } catch (_) {}
+    };
+  }, []);
+
+  useEffect(() => {
+    const triggerLiveSapRefresh = ({ forceImmediate = false, forceLive = false } = {}) => {
       const {
         refetchExchangeRate: refetchRate,
         refetchPromotions: refetchPromos,
@@ -880,8 +913,11 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
         isSellerFieldsLocked: locked,
         clientCardCode: cardCode,
       } = refetchRefs.current;
-      if (!forceImmediate && Date.now() - lastFocusSyncAtRef.current < 10000) return;
+      if (!forceImmediate && Date.now() - lastFocusSyncAtRef.current < 2000) return;
       lastFocusSyncAtRef.current = Date.now();
+      if (forceLive) {
+        forceLiveSyncRef.current = true;
+      }
       refetchRate?.();
       if (!locked) {
         lastCheckedStockRef.current = "";
@@ -897,7 +933,8 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
         triggerLiveSapRefresh({ forceImmediate: false });
       }
     };
-    const handleManualRefreshEvent = () => triggerLiveSapRefresh({ forceImmediate: true });
+    const handleManualRefreshEvent = (evt) =>
+      triggerLiveSapRefresh({ forceImmediate: true, forceLive: Boolean(evt?.detail?.forceLive) });
 
     window.addEventListener("focus", handleWindowFocus);
     document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -925,10 +962,12 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     if (!needsStockCheck && lastCheckedStockRef.current === currentKey) return;
 
     let isMounted = true;
+    const useRefreshParam = Boolean(forceLiveSyncRef.current);
+    forceLiveSyncRef.current = false;
     const fetchLiveStock = async () => {
       try {
         lastCheckedStockRef.current = currentKey;
-        const url = `/reportModule/priceListByItemCodes?itemCodes=${encodeURIComponent(codes.join(","))}`;
+        const url = `/reportModule/priceListByItemCodes?itemCodes=${encodeURIComponent(codes.join(","))}${useRefreshParam ? "&refresh=1" : ""}`;
         const res = await axiosInstance.get(url);
         const sapRecords = Array.isArray(res.data) ? res.data : (res.data?.records || []);
 
@@ -1470,7 +1509,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     salesPersonCode: selectedSlpCode || (canSelectSeller ? 20 : undefined),
     docDate,
     docDueDate,
-    deliveryDate: deliveryDate ? (deliveryDate instanceof Date ? deliveryDate.toISOString().split("T")[0] : deliveryDate) : null,
+    deliveryDate: deliveryDate ? (deliveryDate instanceof Date ? toPeruDateString(deliveryDate) : deliveryDate) : null,
     contactPerson,
     refNumber,
     comment,
@@ -1816,8 +1855,8 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       isLetra: allSaveItemsTaxOnly ? false : isLetra,
       creditTerm: allSaveItemsTaxOnly ? "" : creditTerm,
       docDate,
-      docDueDate: deliveryDate ? (deliveryDate instanceof Date ? deliveryDate.toISOString().split("T")[0] : deliveryDate) : docDueDate,
-      deliveryDate: deliveryDate ? (deliveryDate instanceof Date ? deliveryDate.toISOString().split("T")[0] : deliveryDate) : (existingDoc?.deliveryDate || null),
+      docDueDate: deliveryDate ? (deliveryDate instanceof Date ? toPeruDateString(deliveryDate) : deliveryDate) : docDueDate,
+      deliveryDate: deliveryDate ? (deliveryDate instanceof Date ? toPeruDateString(deliveryDate) : deliveryDate) : (existingDoc?.deliveryDate || null),
       comment,
       deliveryForm: selectedDeliveryForm,
       selectedDeliveryForm,
@@ -2738,7 +2777,8 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     } else {
       setValidationStepText(`Emitiendo orden oficial directamente a SAP Service Layer (${inStockProductsForSap.length} artículo(s) con stock)...`);
       try {
-        const res = await axiosInstance.post("/quoteModule/quotes/sap/order", quotePayload, { timeout: 95000 });
+        const outboundSapPayload = sanitizeQuotePayloadForApi(quotePayload, { mode: "sapOrder" });
+        const res = await axiosInstance.post("/quoteModule/quotes/sap/order", outboundSapPayload, { timeout: 95000 });
         const sapData = res.data?.data || res.data || {};
         officialSapDocNum = sapData.DocNum || sapData.docNum;
         officialSapDocEntry = sapData.DocEntry || sapData.docEntry;
@@ -2766,12 +2806,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
         }
 
         if (!officialSapDocNum) {
-          sapErrorMessage = err.response?.data?.error?.message?.value
-            || err.response?.data?.error?.message
-            || err.response?.data?.message
-            || (typeof err.response?.data === "string" ? err.response?.data : null)
-            || err.message
-            || "Error conectando con SAP Service Layer";
+          sapErrorMessage = formatApiErrorMessage(err, "Error conectando con SAP Service Layer");
 
           setIsSendingToValidation(false);
           isExplicitlySubmittingRef.current = false;
@@ -2781,7 +2816,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
           );
           toast({
             title: isRateError ? "⚠️ Tipo de Cambio Requerido en SAP" : "❌ Error al Sincronizar con SAP",
-            description: typeof sapErrorMessage === "string" ? sapErrorMessage : JSON.stringify(sapErrorMessage),
+            description: sapErrorMessage,
             status: isRateError ? "warning" : "error",
             duration: 9000,
             isClosable: true,
@@ -3255,7 +3290,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       setIsSendingToValidation(false);
       toast({
         title: "❌ No se pudo enviar a validación",
-        description: err?.message || "Ocurrió un error al persistir el pedido en el servidor. Por favor verifique su conexión e intente nuevamente.",
+        description: formatApiErrorMessage(err, "Ocurrió un error al persistir el pedido en el servidor. Por favor verifique su conexión e intente nuevamente."),
         status: "error",
         duration: 6000,
         isClosable: true,
@@ -3308,7 +3343,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       setIsSendingToValidation(false);
       toast({
         title: "❌ No se pudo enviar a Gerencia (Juan)",
-        description: err?.message || "Ocurrió un error al guardar la pre-aprobación. Por favor intenta nuevamente.",
+        description: formatApiErrorMessage(err, "Ocurrió un error al guardar la pre-aprobación. Por favor intenta nuevamente."),
         status: "error",
         duration: 6000,
         isClosable: true,
