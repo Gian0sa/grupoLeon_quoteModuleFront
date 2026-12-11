@@ -3,6 +3,8 @@
  * Evita la visualización de JSON crudo {"TrnspCode"...} y textos fijos quemados.
  */
 
+import { getTodayPeruDateString } from "../../features/quotes/utils/dailyOperationalFilter.js";
+
 export const isPickupInStoreForm = (form) => {
   if (!form) return false;
   let parsed = form;
@@ -723,16 +725,10 @@ export const formatCheckBank = (val) => {
 };
 
 /**
- * Obtiene la fecha actual en la zona horaria oficial del negocio (Perú: America/Lima, UTC-5)
+ * Re-exporta la fecha actual en la zona horaria oficial del negocio (Perú: America/Lima, UTC-5)
  * en formato YYYY-MM-DD.
  */
-export const getTodayPeruDateString = () => {
-  try {
-    return new Date().toLocaleDateString("en-CA", { timeZone: "America/Lima" });
-  } catch {
-    return new Date().toISOString().split("T")[0];
-  }
-};
+export { getTodayPeruDateString };
 
 /**
  * Obtiene la fecha representativa de un documento o cotización en formato YYYY-MM-DD

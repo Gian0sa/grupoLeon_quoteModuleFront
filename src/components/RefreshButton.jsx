@@ -26,7 +26,10 @@ export function RefreshButton({
     if (isRefreshing) return;
     setIsRefreshing(true);
     onRefreshStart?.();
-    
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("quoteSapRefreshRequested"));
+    }
+
     if (fullReload) {
       setTimeout(() => {
         window.location.reload();

@@ -293,7 +293,7 @@ export const isQuoteFromSap = (q) => {
   
   if (q.isSapDirect || q.isSap || q.totals?.isSapDirect) return true;
   if (sapDocNum && Number(sapDocNum) > 0) return true;
-  if (status === "CANCELADO" || status === "COMPLETADO" || status.includes("CANCELADO EN SAP")) return true;
+  if (status === "CANCELADO" || status === "COMPLETADO" || status === "CERRADO" || status.includes("CANCELADO EN SAP")) return true;
   if (Array.isArray(q.historyLog)) {
     const hasSapLog = q.historyLog.some(h => h.note && (h.note.includes("SAP Service Layer") || h.note.includes("DocNum: #") || h.note.includes("Emitida en SAP")));
     if (hasSapLog) return true;
@@ -312,7 +312,7 @@ export const isQuoteEmittedToSap = (q) => {
   }
   const rawSap = q.sapDocNum || q.totals?.sapDocNum || (q.DocNum && !String(q.DocNum).startsWith("COT-") ? q.DocNum : null);
   if (rawSap && !isNaN(Number(rawSap)) && Number(rawSap) > 0) return true;
-  if (["EMITIDO", "EMITIDO_SAP", "PEDIDO_EMITIDO", "FACTURADO", "COMPLETADO"].includes(status)) return true;
+  if (["EMITIDO", "EMITIDO_SAP", "PEDIDO_EMITIDO", "FACTURADO", "COMPLETADO", "CERRADO"].includes(status)) return true;
   if (q.isSapDirect || q.totals?.isSapDirect) return true;
   return false;
 };
@@ -950,7 +950,7 @@ export function QuoteApprovalPage() {
   // Jerarquía de estados: el mayor índice tiene mayor prioridad (más avanzado en el flujo)
   const STATUS_PRIORITY = [
     "BORRADOR", "GENERADO", "ENVIADO", "EN_PROCESO", "EN_EDICION",
-    "OBSERVADO", "RECHAZADO", "PENDIENTE_GERENCIA", "APROBADO_COMERCIAL", "EN_FACTURACION", "ANULADO", "FACTURADO", "APROBADO", "EMITIDO", "EMITIDO_SAP", "PEDIDO_EMITIDO"
+    "OBSERVADO", "RECHAZADO", "PENDIENTE_GERENCIA", "APROBADO_COMERCIAL", "EN_FACTURACION", "ANULADO", "FACTURADO", "APROBADO", "EMITIDO", "EMITIDO_SAP", "PEDIDO_EMITIDO", "CERRADO"
   ];
   const getStatusPriority = (s) => STATUS_PRIORITY.indexOf(String(s || "BORRADOR").toUpperCase());
 
@@ -1109,7 +1109,7 @@ export function QuoteApprovalPage() {
             // 1. Si el servidor indica CANCELADO, ANULADO o COMPLETADO, SIEMPRE prevalece el servidor (estado oficial en SAP/BD).
             // 2. Si el usuario realizó una acción administrativa reciente (OBSERVADO, RECHAZADO, APROBADO) en los últimos 30s, el local prevalece firmemente sobre cualquier caché antiguo del servidor.
             // 3. Una cotización observada solo se considera "corregida" si el servidor tiene un timestamp POSTERIOR al momento en que se observó.
-            const isCancelledOrClosedInServer = sqStatus === "CANCELADO" || sqStatus === "COMPLETADO" || sqStatus === "FACTURADO" || sqStatus === "ANULADO" || sq.isCancelled;
+            const isCancelledOrClosedInServer = sqStatus === "CANCELADO" || sqStatus === "COMPLETADO" || sqStatus === "FACTURADO" || sqStatus === "CERRADO" || sqStatus === "ANULADO" || sq.isCancelled;
             const isObservationCorrected = lqStatus === "OBSERVADO" &&
               (sqStatus === "ENVIADO" || sqStatus === "APROBADO_COMERCIAL" || sqStatus === "APROBADO") &&
               sqUpdatedAt > (lqUpdatedAt + 2000);
@@ -2478,7 +2478,7 @@ export function QuoteApprovalPage() {
       } else if (selectedTab === "ENVIADO") {
         if (!["ENVIADO", "EN_PROCESO", "PENDIENTE_APROBACION", "OBSERVADO", "EN_EDICION", "PENDIENTE_FACTURACION", "EN_FACTURACION", "PENDIENTE_GERENCIA"].includes(currentStatus)) return false;
       } else if (selectedTab === "APROBADO" || selectedTab === "APROBADO_COMERCIAL") {
-        if (!["APROBADO", "APROBADO_COMERCIAL", "APROBADO_CREDITOS", "EMITIDO", "EMITIDO_SAP", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO"].includes(currentStatus) || isCancelled) return false;
+        if (!["APROBADO", "APROBADO_COMERCIAL", "APROBADO_CREDITOS", "EMITIDO", "EMITIDO_SAP", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "CERRADO"].includes(currentStatus) || isCancelled) return false;
       } else if (selectedTab === "ANULADO" || selectedTab === "RECHAZADO") {
         if (!isCancelled) return false;
       }
@@ -2570,7 +2570,7 @@ export function QuoteApprovalPage() {
       } else {
         res.ALL++;
         if (["ENVIADO", "EN_PROCESO", "PENDIENTE_APROBACION", "OBSERVADO", "EN_EDICION", "PENDIENTE_FACTURACION", "EN_FACTURACION", "PENDIENTE_GERENCIA"].includes(st)) res.ENVIADO++;
-        else if (["APROBADO", "APROBADO_COMERCIAL", "APROBADO_CREDITOS", "EMITIDO", "EMITIDO_SAP", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO"].includes(st)) res.APROBADO++;
+        else if (["APROBADO", "APROBADO_COMERCIAL", "APROBADO_CREDITOS", "EMITIDO", "EMITIDO_SAP", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "CERRADO"].includes(st)) res.APROBADO++;
       }
     });
     return res;
@@ -2696,7 +2696,8 @@ export function QuoteApprovalPage() {
           );
         }
         case "FACTURADO":
-        case "COMPLETADO":
+        case "COMPLETADO": {
+          const invRef = q?.sapInvoiceNumAtCard || q?.totals?.sapInvoiceNumAtCard;
           return (
             <Badge
               bg="#eff6ff"
@@ -2711,10 +2712,40 @@ export function QuoteApprovalPage() {
               letterSpacing="normal"
               fontFamily="Arial, sans-serif"
               whiteSpace="nowrap"
+              title={invRef ? `Facturado en SAP (${invRef})` : "Facturado en SAP"}
             >
               🧾 3. Facturado en SAP ✓
             </Badge>
           );
+        }
+        case "CERRADO":
+        case "CERRADO_SAP": {
+          const hasDlv = Boolean(q?.sapHasDelivery || q?.totals?.sapHasDelivery);
+          const dlvNum = q?.sapDeliveryDocNum || q?.totals?.sapDeliveryDocNum;
+          return (
+            <Badge
+              bg="#fff7ed"
+              color="#c2410c"
+              border="1.5px solid #fdba74"
+              px={2.5}
+              py={0.5}
+              borderRadius="full"
+              fontSize="11px"
+              fontWeight="800"
+              textTransform="none"
+              letterSpacing="normal"
+              fontFamily="Arial, sans-serif"
+              whiteSpace="nowrap"
+              title={
+                hasDlv && dlvNum
+                  ? `Orden cerrada en SAP con Entrega #${dlvNum} (pendiente de facturación)`
+                  : "Orden cerrada manualmente en SAP sin factura emitida"
+              }
+            >
+              🔒 Cerrado en SAP (Sin Factura)
+            </Badge>
+          );
+        }
         case "APROBADO_COMERCIAL":
         case "EMITIDO":
         case "EMITIDO_SAP":
@@ -3043,7 +3074,7 @@ export function QuoteApprovalPage() {
     const canVerifyRow = isPendingGerenciaRow ? canApproveTaxOnlySap : (isAdminUser && (isPendingApproval || isPendingBilling));
     const isSap = isQuoteFromSap(q);
     const isAlreadyAnulado = isCancelledState(status);
-    const isApprovedOrder = status === "APROBADO" || status === "APROBADO_COMERCIAL" || status === "FACTURADO" || status === "PEDIDO_EMITIDO" || status === "EMITIDO" || status === "EMITIDO_SAP" || status === "COMPLETADO" || Boolean(q.sapDocNum);
+    const isApprovedOrder = status === "APROBADO" || status === "APROBADO_COMERCIAL" || status === "FACTURADO" || status === "PEDIDO_EMITIDO" || status === "EMITIDO" || status === "EMITIDO_SAP" || status === "COMPLETADO" || status === "CERRADO" || Boolean(q.sapDocNum);
     const lockCheck = checkQuoteLock(docId, authUserId, authUsername) || (q?.id ? checkQuoteLock(q.id, authUserId, authUsername) : { isLocked: false, isOwnLock: false, hasActiveLock: false });
     const isLockedByOther = Boolean(lockCheck.isLocked);
 

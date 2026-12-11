@@ -8,6 +8,7 @@
  */
 
 import { isSpecialAgreementItem, computeSapTqcBreakdown } from "./discountBreakdown.js";
+import { getTodayPeruDateString, toPeruDateString } from "./dailyOperationalFilter.js";
 
 /**
  * Diccionario maestro con la explicación técnica y empresarial de cada campo en SAP B1
@@ -326,15 +327,10 @@ export function buildCanonicalSapPayload(quote = {}) {
   const products = q.products || q.items || [];
   const totals = q.totals || {};
 
-  // Formato de fechas YYYY-MM-DD
+  // Formato de fechas YYYY-MM-DD (zona horaria Perú America/Lima)
   const formatDate = (val) => {
-    if (!val) return new Date().toISOString().split("T")[0];
-    if (val instanceof Date) return val.toISOString().split("T")[0];
-    const s = String(val).trim();
-    if (s.includes("T")) return s.split("T")[0];
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-    const d = new Date(s);
-    return !isNaN(d.getTime()) ? d.toISOString().split("T")[0] : new Date().toISOString().split("T")[0];
+    if (!val) return getTodayPeruDateString();
+    return toPeruDateString(val) || getTodayPeruDateString();
   };
 
   const docDate = formatDate(q.docDate || q.createdAt);

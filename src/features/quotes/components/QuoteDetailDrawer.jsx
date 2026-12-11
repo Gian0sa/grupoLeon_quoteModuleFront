@@ -129,6 +129,7 @@ import {
   mergeHistoryLogs,
   normalizeActorName,
 } from "../utils/quoteHistoryUtils";
+import { sanitizeQuotePayloadForApi, formatApiErrorMessage } from "../utils/quotePayloadSanitizer";
 
 // Helper seguro para formatear fechas de registro evitando el desfase de zona horaria UTC (-5 horas en Perú)
 export const formatDateDisplay = (dateVal, fallbackIso) => {
@@ -369,7 +370,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
       const serverStatus = serverQuote.approvalStatus || serverQuote.status;
       const upperServerStatus = String(serverStatus || "").toUpperCase().trim();
       // Solo actualizar estado si el servidor tiene un avance real posterior (ej. SAP emitido)
-      if (serverStatus && ["APROBADO", "APROBADO_COMERCIAL", "EMITIDO", "EMITIDO_SAP", "COMPLETADO", "FACTURADO"].includes(serverStatus)) {
+      if (serverStatus && ["APROBADO", "APROBADO_COMERCIAL", "EMITIDO", "EMITIDO_SAP", "COMPLETADO", "FACTURADO", "CERRADO"].includes(serverStatus)) {
         freshestStatus = serverStatus;
       } else if (UNAPPROVED_STATUSES.includes(upperServerStatus)) {
         freshestStatus = serverStatus;
@@ -548,7 +549,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
   const isQuoteAlreadyEmitted = Boolean(
     effectiveQuote?.sapDocNum ||
     effectiveQuote?.DocNum ||
-    ["EMITIDO", "FACTURADO", "COMPLETADO", "ANULADO", "RECHAZADO", "CANCELADO"].includes(upperQuoteStatus)
+    ["EMITIDO", "FACTURADO", "COMPLETADO", "CERRADO", "ANULADO", "RECHAZADO", "CANCELADO"].includes(upperQuoteStatus)
   );
   const canToggleTaxOnly =
     (isRoleAdmin || (!isSellerUser && roleUpper === "FACTURACION")) && !isQuoteAlreadyEmitted;
@@ -653,7 +654,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
       setLocalQuoteOverride(prevOverride);
       toast({
         title: "Error al actualizar Transferencia Gratuita",
-        description: err?.message || "No se pudo guardar el cambio en la cotización.",
+        description: formatApiErrorMessage(err, "No se pudo guardar el cambio en la cotización."),
         status: "error",
         duration: 3000,
         isClosable: true,
@@ -678,7 +679,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
   React.useEffect(() => {
     if (!isOpen || !stockCodesKey) return;
     const rawSt = String(effectiveQuote?.approvalStatus || effectiveQuote?.state || effectiveQuote?.status || quote?.approvalStatus || quote?.status || "").toUpperCase();
-    const isDocFinished = ["EMITIDO", "EMITIDO_SAP", "PEDIDO_EMITIDO", "FACTURADO", "COMPLETADO", "RECHAZADO", "ANULADO"].includes(rawSt) || Boolean(effectiveQuote?.sapDocNum || effectiveQuote?.totals?.sapDocNum);
+    const isDocFinished = ["EMITIDO", "EMITIDO_SAP", "PEDIDO_EMITIDO", "FACTURADO", "COMPLETADO", "CERRADO", "RECHAZADO", "ANULADO"].includes(rawSt) || Boolean(effectiveQuote?.sapDocNum || effectiveQuote?.totals?.sapDocNum);
     if (isDocFinished) return;
 
     let isMounted = true;
@@ -880,7 +881,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
   const clientRuc = effectiveQuote.clientRuc || effectiveQuote.clientDocument || client.LicTradNum || client.FederalTaxID || client.clientRuc || client.CardCode || "—";
   const clientAddress = formatClientFullAddress(client, effectiveQuote.clientAddress) || effectiveQuote.clientAddress || client.Address || client.address || "—";
   const sellerName = formatQuoteSellerName(effectiveQuote, sellersList);
-  const isApprovedQuote = ["APROBADO", "APROBADO_COMERCIAL", "EMITIDO", "EMITIDO_SAP", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO"].includes(String(status).toUpperCase());
+  const isApprovedQuote = ["APROBADO", "APROBADO_COMERCIAL", "EMITIDO", "EMITIDO_SAP", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "CERRADO"].includes(String(status).toUpperCase());
   const isPendingGerencia = String(status).toUpperCase() === "PENDIENTE_GERENCIA";
   const isPendingQuote = ["ENVIADO", "PENDIENTE_APROBACION", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA"].includes(String(status).toUpperCase());
   const isDrawerLockedByOther = Boolean(drawerLockCheck.isLocked);
@@ -970,7 +971,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
         });
       }
 
-      if (["APROBADO", "APROBADO_COMERCIAL", "EMITIDO", "EMITIDO_SAP", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO"].includes(currentRawStatus) || effectiveQuote.approvedBy || effectiveQuote.sapDocNum || effectiveQuote.DocNum) {
+      if (["APROBADO", "APROBADO_COMERCIAL", "EMITIDO", "EMITIDO_SAP", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "CERRADO"].includes(currentRawStatus) || effectiveQuote.approvedBy || effectiveQuote.sapDocNum || effectiveQuote.DocNum) {
         logs.push({
           status: "APROBADO",
           timestamp: effectiveQuote.approvedAt || effectiveQuote.evaluatedAt || effectiveQuote.updatedAt || createdTime,
@@ -992,7 +993,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
 
     // 🛡️ REGLA: Si la cotización ya fue enviada formalmente a validación o SAP,
     // no mostramos registros internos de borrador previo para mantener limpia y oficial la línea de tiempo
-    const isSubmittedOrBeyond = ["ENVIADO", "PENDIENTE_APROBACION", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "APROBADO", "APROBADO_COMERCIAL", "EMITIDO", "EMITIDO_SAP", "FACTURADO", "OBSERVADO", "RECHAZADO"].includes(
+    const isSubmittedOrBeyond = ["ENVIADO", "PENDIENTE_APROBACION", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "APROBADO", "APROBADO_COMERCIAL", "EMITIDO", "EMITIDO_SAP", "FACTURADO", "CERRADO", "OBSERVADO", "RECHAZADO"].includes(
       String(effectiveQuote.approvalStatus || effectiveQuote.status || effectiveQuote.state || "").toUpperCase().trim()
     );
 
@@ -1140,15 +1141,15 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
   };
 
   const createdIso = effectiveQuote.createdAt || historyLog[0]?.timestamp || (effectiveQuote.docDate ? `${effectiveQuote.docDate}T12:00:00.000Z` : null);
-  const solicitudIso = findLogIso(["ENVIADO", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "APROBADO", "APROBADO_COMERCIAL", "RECHAZADO", "OBSERVADO", "EN_EDICION", "EMITIDO", "EMITIDO_SAP", "COMPLETADO", "PEDIDO_EMITIDO"]) || (isDirectSap ? createdIso : null);
-  const revisionIso = findLogIso(["EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "APROBADO", "APROBADO_COMERCIAL", "RECHAZADO", "OBSERVADO", "EN_EDICION", "VISTO", "EMITIDO", "EMITIDO_SAP", "COMPLETADO", "PEDIDO_EMITIDO"]) || (isDirectSap ? createdIso : null);
-  const finalIso = findLogIso(["APROBADO", "APROBADO_COMERCIAL", "RECHAZADO", "OBSERVADO", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "EMITIDO", "EMITIDO_SAP"]) || (isDirectSap ? createdIso : null);
+  const solicitudIso = findLogIso(["ENVIADO", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "APROBADO", "APROBADO_COMERCIAL", "RECHAZADO", "OBSERVADO", "EN_EDICION", "EMITIDO", "EMITIDO_SAP", "COMPLETADO", "CERRADO", "PEDIDO_EMITIDO"]) || (isDirectSap ? createdIso : null);
+  const revisionIso = findLogIso(["EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "APROBADO", "APROBADO_COMERCIAL", "RECHAZADO", "OBSERVADO", "EN_EDICION", "VISTO", "EMITIDO", "EMITIDO_SAP", "COMPLETADO", "CERRADO", "PEDIDO_EMITIDO"]) || (isDirectSap ? createdIso : null);
+  const finalIso = findLogIso(["APROBADO", "APROBADO_COMERCIAL", "RECHAZADO", "OBSERVADO", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "CERRADO", "EMITIDO", "EMITIDO_SAP"]) || (isDirectSap ? createdIso : null);
   const observedIso = effectiveQuote.observedAt || findLogIso(["OBSERVADO", "EN_EDICION"]);
 
   // Estados de etapas del Stepper con colores vibrantes
-  const isSolSent = ["ENVIADO", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "APROBADO", "APROBADO_COMERCIAL", "RECHAZADO", "OBSERVADO", "EN_EDICION", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "EMITIDO", "EMITIDO_SAP"].includes(status) || isApprovedQuote || isDirectSap;
+  const isSolSent = ["ENVIADO", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "APROBADO", "APROBADO_COMERCIAL", "RECHAZADO", "OBSERVADO", "EN_EDICION", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "CERRADO", "EMITIDO", "EMITIDO_SAP"].includes(status) || isApprovedQuote || isDirectSap;
   const isObserved = status === "OBSERVADO" || status === "EN_EDICION";
-  const isFinalApproved = ["APROBADO", "APROBADO_COMERCIAL", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "EMITIDO", "EMITIDO_SAP"].includes(status);
+  const isFinalApproved = ["APROBADO", "APROBADO_COMERCIAL", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "CERRADO", "EMITIDO", "EMITIDO_SAP"].includes(status);
   const isFinalRejected = ["RECHAZADO", "ANULADO", "CANCELADO"].includes(status);
   const isFinalDone = isFinalApproved || isFinalRejected || isObserved;
   const isInReview = ["ENVIADO", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA"].includes(status) && !isFinalDone;
@@ -1209,6 +1210,28 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
           subdescIcon: Receipt,
           timeInStage: "Facturado en SAP"
         };
+      case "CERRADO":
+      case "CERRADO_SAP": {
+        const hasDlv = Boolean(effectiveQuote.sapHasDelivery || effectiveQuote.totals?.sapHasDelivery);
+        const dlvNum = effectiveQuote.sapDeliveryDocNum || effectiveQuote.totals?.sapDeliveryDocNum;
+        return {
+          bg: "orange.50",
+          border: "orange.300",
+          color: "orange.800",
+          titleColor: "orange.900",
+          iconColor: "orange.600",
+          badgeScheme: "orange",
+          icon: Lock,
+          title: "Cerrado en SAP (Sin Factura)",
+          subtitle: "ORDEN DE VENTA CERRADA EN SAP B1 SIN FACTURAR",
+          desc: hasDlv && dlvNum
+            ? `Orden de venta #${effectiveQuote.sapDocNum || effectiveQuote.DocNum || "—"} cerrada por Entrega #${dlvNum} en SAP Business One, pero aún no tiene factura emitida.`
+            : `Orden de venta #${effectiveQuote.sapDocNum || effectiveQuote.DocNum || "—"} cerrada manualmente en SAP Business One sin comprobante de factura emitido.`,
+          subdesc: "No registra factura activa (OINV) en SAP.",
+          subdescIcon: Lock,
+          timeInStage: "Cerrado (Sin Factura)"
+        };
+      }
       case "PEDIDO_EMITIDO":
       case "EMITIDO":
       case "EMITIDO_SAP":
@@ -1646,7 +1669,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
     } catch (err) {
       toast({
         title: "❌ Error al derivar a Gerencia",
-        description: err?.response?.data?.message || err?.message || "No se pudo derivar la cotización a Gerencia (Juan).",
+        description: formatApiErrorMessage(err, "No se pudo derivar la cotización a Gerencia (Juan)."),
         status: "error",
         duration: 6000,
         isClosable: true,
@@ -1854,6 +1877,17 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
         const stk = p.stock !== undefined && p.stock !== null ? Number(p.stock) : (p.stockChecked ? 0 : 1);
         return !isAgotado && stk > 0;
       });
+      if (inStockSanitized.length === 0) {
+        toast({
+          title: "⚠️ Sin artículos con stock disponible",
+          description: "Sin artículos con stock disponible para emitir a SAP. Los productos sin stock corresponden a Demanda Back Order.",
+          status: "warning",
+          duration: 6000,
+          isClosable: true,
+          position: "top-right",
+        });
+        return;
+      }
       const allProductsTaxOnly = inStockSanitized.length > 0 && inStockSanitized.every((p) => isItemTaxOnly(p));
       const freeTransferPaymentType = {
         GroupNum: 96,
@@ -1934,9 +1968,10 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
         })(),
       };
 
-      const res = await axiosInstance.post("/quoteModule/quotes/sap/order", quotePayload, { timeout: 95000 });
+      const outboundSapPayload = sanitizeQuotePayloadForApi(quotePayload, { mode: "sapOrder" });
+      const res = await axiosInstance.post("/quoteModule/quotes/sap/order", outboundSapPayload, { timeout: 95000 });
       const sapData = res.data?.data || res.data || {};
-      const sentPayload = res.data?.sentPayload || sapData._sentPayload || quotePayload;
+      const sentPayload = res.data?.sentPayload || sapData._sentPayload || outboundSapPayload;
       const sapDocNum = sapData.DocNum || sapData.docNum;
       const sapDocEntry = sapData.DocEntry || sapData.docEntry;
 
@@ -2122,12 +2157,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
       }
     } catch (err) {
       console.error("Error sincronizando con SAP:", err);
-      const sapErrMsg = err.response?.data?.error?.message?.value 
-        || err.response?.data?.error?.message 
-        || err.response?.data?.message 
-        || (typeof err.response?.data === "string" ? err.response?.data : null)
-        || err.message 
-        || "No se pudo registrar la cotización en SAP.";
+      const sapErrMsg = formatApiErrorMessage(err, "No se pudo registrar la cotización en SAP.");
 
       const isRateError = typeof sapErrMsg === "string" && (
         sapErrMsg.toLowerCase().includes("tipo de cambio") || 
@@ -2136,7 +2166,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
 
       toast({
         title: isRateError ? "⚠️ Tipo de Cambio Requerido en SAP" : "Error al sincronizar con SAP",
-        description: typeof sapErrMsg === "string" ? sapErrMsg : JSON.stringify(sapErrMsg),
+        description: sapErrMsg,
         status: isRateError ? "warning" : "error",
         duration: 9000,
         isClosable: true,
@@ -2590,7 +2620,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                           </>
                         )}
                         <Badge
-                          colorScheme={(status === "COMPLETADO" || status === "FACTURADO") ? "blue" : (sapDoc ? "teal" : "green")}
+                          colorScheme={(status === "COMPLETADO" || status === "FACTURADO") ? "blue" : (status === "CERRADO" ? "orange" : (sapDoc ? "teal" : "green"))}
                           variant="solid"
                           px={3}
                           py={1}
@@ -2604,6 +2634,11 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                             <>
                               <Receipt className="w-3.5 h-3.5" />
                               <Text as="span">FACTURADO EN SAP</Text>
+                            </>
+                          ) : status === "CERRADO" ? (
+                            <>
+                              <Lock className="w-3.5 h-3.5" />
+                              <Text as="span">CERRADO EN SAP (SIN FACTURA)</Text>
                             </>
                           ) : (
                             sapDoc ? "ORDEN DE VENTA EMITIDA EN SAP" : "ORDEN APROBADA"
@@ -3319,6 +3354,11 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                             <Receipt className="w-3 h-3" />
                             <Text as="span">FACTURADO EN SAP</Text>
                           </>
+                        ) : status === "CERRADO" ? (
+                          <>
+                            <Lock className="w-3 h-3" />
+                            <Text as="span">CERRADO (SIN FACTURA)</Text>
+                          </>
                         ) : (
                           status
                         )}
@@ -3857,12 +3897,20 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 const discountedUnitPrice = (item.discountedUnitPrice && Math.abs(Number(item.discountedUnitPrice) - calculatedNetUnitPrice) <= 0.05)
                   ? Number(item.discountedUnitPrice)
                   : calculatedNetUnitPrice;
-                const rawLineTotal = isTaxOnly ? 0 : (qty * discountedUnitPrice);
                 const listPriceConIGV = Number((Number(item.price || 0) * 1.18).toFixed(2));
                 const fallbackUnitConIGV = Number((Number(discountedUnitPrice.toFixed(2)) + Number((Number(discountedUnitPrice.toFixed(2)) * 0.18).toFixed(2))).toFixed(2));
                 const unitPriceConIGV = (item.unitPriceConIGV && Number(item.unitPriceConIGV) > 0)
                   ? Number(Number(item.unitPriceConIGV).toFixed(2))
                   : fallbackUnitConIGV;
+                const rawLineTotal = isTaxOnly
+                  ? 0
+                  : (item.rawNetLineExact !== undefined && Number(item.rawNetLineExact) > 0
+                      ? Number(item.rawNetLineExact)
+                      : (item.lineTotal !== undefined && Number(item.lineTotal) > 0
+                          ? Number(item.lineTotal)
+                          : (unitPriceConIGV > 0
+                              ? ((qty * unitPriceConIGV) / 1.18)
+                              : (qty * discountedUnitPrice))));
                 const referentialNetLine = (item.referentialNetTotal !== undefined && Number(item.referentialNetTotal) >= 0)
                   ? Number(Number(item.referentialNetTotal).toFixed(2))
                   : Number((qty * discountedUnitPrice).toFixed(2));
@@ -3893,14 +3941,32 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 };
               });
 
-              const reconciledTotals = reconcileLineTotalsWithSap(preparedInStock, subtotalUSD);
+              const taxableNetEntries = [];
+              const taxableNetIndexMap = [];
+              preparedInStock.forEach((entry, idx) => {
+                if (!entry.isTaxOnly) {
+                  taxableNetEntries.push({ rawLineTotal: entry.rawLineTotal });
+                  taxableNetIndexMap.push(idx);
+                }
+              });
+              const reconciledTaxableNets = reconcileLineTotalsWithSap(taxableNetEntries, subtotalUSD);
+              const reconciledNetByIdx = {};
+              taxableNetIndexMap.forEach((origIdx, k) => {
+                reconciledNetByIdx[origIdx] = reconciledTaxableNets[k];
+              });
               const preparedConIGV = preparedInStock.map((entry, idx) => {
-                const lineTotalNum = entry.isTaxOnly ? 0 : (reconciledTotals[idx] ?? Number(entry.rawLineTotal.toFixed(2)));
+                const lineTotalNum = entry.isTaxOnly ? 0 : (reconciledNetByIdx[idx] ?? Number(entry.rawLineTotal.toFixed(2)));
+                const sapOrItemLineConIGV = Number(
+                  entry.item.GrossTotalFC ?? entry.item.GrossTotal ?? entry.item.lineTotalConIGV ?? 0
+                );
+                const fallbackLineConIGV = entry.unitPriceConIGV > 0
+                  ? Number((entry.qty * entry.unitPriceConIGV).toFixed(2))
+                  : (lineTotalNum * 1.18);
                 const rawLineConIGV = entry.isTaxOnly
                   ? Number((entry.item.taxTotal ?? (entry.referentialNetLine * 0.18)).toFixed(2))
-                  : ((entry.item.lineTotalConIGV !== undefined && Number(entry.item.lineTotalConIGV) > 0 && Math.abs(Number(entry.item.lineTotalConIGV) - lineTotalNum * 1.18) <= 0.15)
-                      ? Number(entry.item.lineTotalConIGV)
-                      : (lineTotalNum * 1.18));
+                  : ((sapOrItemLineConIGV > 0 && Math.abs(sapOrItemLineConIGV - lineTotalNum * 1.18) <= 0.15)
+                      ? sapOrItemLineConIGV
+                      : fallbackLineConIGV);
                 return { entry, lineTotalNum, rawLineConIGV };
               });
               const taxOnlyConIGVSum = preparedConIGV.reduce(
@@ -4704,7 +4770,19 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                         tagScheme = "green";
                                         tagText = "APROBADO";
                                         NodeIconComponent = CheckCircle2;
-                                      } else if (log.status === "EMITIDO" || log.status === "EMITIDO_SAP" || log.status === "FACTURADO" || log.status === "PEDIDO_EMITIDO") {
+                                      } else if (log.status === "CERRADO") {
+                                        dotColor = "#ea580c";
+                                        bgCircle = "#fff7ed";
+                                        tagScheme = "orange";
+                                        tagText = "CERRADO SAP";
+                                        NodeIconComponent = Lock;
+                                      } else if (log.status === "FACTURADO") {
+                                        dotColor = "#1d4ed8";
+                                        bgCircle = "#eff6ff";
+                                        tagScheme = "blue";
+                                        tagText = "FACTURADO SAP";
+                                        NodeIconComponent = Receipt;
+                                      } else if (log.status === "EMITIDO" || log.status === "EMITIDO_SAP" || log.status === "PEDIDO_EMITIDO") {
                                         dotColor = "#0284c7";
                                         bgCircle = "#f0f9ff";
                                         tagScheme = "blue";

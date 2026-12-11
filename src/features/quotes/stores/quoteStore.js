@@ -52,11 +52,35 @@ export const normalizeQuoteItem = (item) => {
   const customPriceConIGV = item.customPriceConIGV !== undefined && item.customPriceConIGV !== null && item.customPriceConIGV !== "" && !isNaN(Number(item.customPriceConIGV))
     ? Number(item.customPriceConIGV)
     : undefined;
-  const fallbackTotalDisc = Math.max(0, Math.min(Math.max(80.0, discount), Number((discount + lineDiscount).toFixed(2))));
-  const discountedUnitPrice = customPriceConIGV && customPriceConIGV > 0
-    ? Number((customPriceConIGV / 1.18).toFixed(6))
-    : Number((price * (1 - fallbackTotalDisc / 100)).toFixed(6));
-  const totalDisc = customPriceConIGV && customPriceConIGV > 0 && price > 0
+  const isLineFromSap = Boolean(item.isSapDirect || item.fromSap);
+  const promoPriceConIGVNum = !isSpecialPrice
+    ? Number(item.promoPriceConIGV || item.U_US_PROMO || 0)
+    : 0;
+  const effectiveSapDisc = isSpecialPrice ? specialDiscount : sapDiscount;
+  const effectiveAddDisc = isSpecialPrice ? Math.min(0, lineDiscount) : lineDiscount;
+  const maxCeiling = isSpecialPrice ? Math.max(55.0, specialDiscount) : (promoPriceConIGVNum > 0 ? 100 : Math.max(80.0, effectiveSapDisc));
+  const fallbackTotalDisc = Math.max(0, Math.min(maxCeiling, Number((effectiveSapDisc + effectiveAddDisc).toFixed(2))));
+
+  let discountedUnitPrice;
+  if (customPriceConIGV && customPriceConIGV > 0) {
+    discountedUnitPrice = Number((customPriceConIGV / 1.18).toFixed(6));
+  } else if (isSpecialPrice && (Number(specialPriceConIGV || 0) > 0 || Number(specialPrice || 0) > 0 || specialDiscount > 0)) {
+    const spConIgv = Number(specialPriceConIGV || 0);
+    const spNet = Number(specialPrice || 0);
+    if (effectiveAddDisc === 0 && spConIgv > 0) {
+      discountedUnitPrice = Number((spConIgv / 1.18).toFixed(6));
+    } else if (spNet > 0) {
+      discountedUnitPrice = Number((spNet * (1 - effectiveAddDisc / 100)).toFixed(6));
+    } else {
+      discountedUnitPrice = Number((price * (1 - fallbackTotalDisc / 100)).toFixed(6));
+    }
+  } else if (!isSpecialPrice && promoPriceConIGVNum > 0) {
+    discountedUnitPrice = Number(((promoPriceConIGVNum / 1.18) * (1 - lineDiscount / 100)).toFixed(6));
+  } else {
+    discountedUnitPrice = Number((price * (1 - fallbackTotalDisc / 100)).toFixed(6));
+  }
+
+  const totalDisc = (customPriceConIGV || promoPriceConIGVNum > 0) && price > 0
     ? Math.max(0, Math.min(100, Number((((price - discountedUnitPrice) / price) * 100).toFixed(2))))
     : fallbackTotalDisc;
 
@@ -81,8 +105,25 @@ export const normalizeQuoteItem = (item) => {
   const marca = item.marca || item.Marca || "";
   const isAgotado = Boolean(item.isAgotado || (item.stockChecked && stock === 0));
 
+  const baseItem = { ...item };
+  if (!isLineFromSap) {
+    // No arrastrar campos derivados cacheados en borradores/ítems editables
+    delete baseItem.unitPriceConIGV;
+    delete baseItem.PriceAfterVAT;
+  }
+
+  const computedLineTotal = Number((discountedUnitPrice * (Number(quantity) || 1)).toFixed(2));
+  const preservedSapTotalPrice =
+    isLineFromSap && item.totalPrice !== undefined && !isNaN(Number(item.totalPrice)) && Number(item.totalPrice) > 0
+      ? Number(item.totalPrice)
+      : computedLineTotal;
+  const preservedSapLineTotal =
+    isLineFromSap && item.lineTotal !== undefined && !isNaN(Number(item.lineTotal)) && Number(item.lineTotal) > 0
+      ? Number(item.lineTotal)
+      : computedLineTotal;
+
   return {
-    ...item,
+    ...baseItem,
     id,
     code,
     productCode: code,
@@ -105,16 +146,8 @@ export const normalizeQuoteItem = (item) => {
     customPriceConIGV,
     discountPercent: Number(totalDisc.toFixed(2)),
     discountedUnitPrice,
-    totalPrice: item.totalPrice !== undefined && !isNaN(Number(item.totalPrice)) && Number(item.totalPrice) > 0
-      ? Number(item.totalPrice)
-      : (item.lineTotal !== undefined && !isNaN(Number(item.lineTotal)) && Number(item.lineTotal) > 0
-        ? Number(item.lineTotal)
-        : Number((discountedUnitPrice * (Number(quantity) || 1)).toFixed(2))),
-    lineTotal: item.lineTotal !== undefined && !isNaN(Number(item.lineTotal)) && Number(item.lineTotal) > 0
-      ? Number(item.lineTotal)
-      : (item.totalPrice !== undefined && !isNaN(Number(item.totalPrice)) && Number(item.totalPrice) > 0
-        ? Number(item.totalPrice)
-        : Number((discountedUnitPrice * (Number(quantity) || 1)).toFixed(2))),
+    totalPrice: preservedSapTotalPrice,
+    lineTotal: preservedSapLineTotal,
     quantity: quantity === "" ? "" : (isNaN(Number(quantity)) || Number(quantity) < 1 ? 1 : Math.min(999999, Math.floor(Number(quantity)))),
     stock,
     stockChecked: item.stockChecked !== undefined ? item.stockChecked : (rawStock !== undefined && rawStock !== null),
@@ -615,7 +648,44 @@ export const useQuoteStore = create((set, get) => {
           const pProductCode = String(product.productCode || "").trim().toUpperCase();
           const pItemCode = String(product.itemCode || "").trim().toUpperCase();
           if (pCode === targetKey || pId === targetKey || pProductCode === targetKey || pItemCode === targetKey) {
-            return normalizeQuoteItem({ ...product, ...updatedFields });
+            const nextItem = { ...product, ...updatedFields };
+            const hasPriceInputsUpdate =
+              updatedFields &&
+              typeof updatedFields === "object" &&
+              [
+                "price", "unitPrice", "Price", "UnitPrice",
+                "discount", "Discount", "sapDiscount", "baseListDiscount",
+                "lineDiscount", "LineDiscount",
+                "promoDiscount", "promoPrice", "promoPriceNeto", "promoPriceConIGV", "U_US_PROMO",
+                "specialDiscount", "specialPrice", "specialPriceConIGV", "isSpecialPrice",
+                "customPriceConIGV", "quantity", "Quantity",
+                "isTaxOnly", "taxOnly", "TaxOnly", "stock", "isAgotado",
+              ].some((k) => Object.prototype.hasOwnProperty.call(updatedFields, k));
+
+            if (hasPriceInputsUpdate) {
+              if (
+                Object.prototype.hasOwnProperty.call(updatedFields, "discount") &&
+                !Object.prototype.hasOwnProperty.call(updatedFields, "sapDiscount") &&
+                !nextItem.isSpecialPrice
+              ) {
+                nextItem.sapDiscount = updatedFields.discount;
+              }
+              for (const derivedKey of [
+                "totalPrice",
+                "lineTotal",
+                "discountedUnitPrice",
+                "unitPriceConIGV",
+                "PriceAfterVAT",
+                "lineTotalConIGV",
+                "taxTotal",
+                "referentialNetTotal",
+              ]) {
+                if (!Object.prototype.hasOwnProperty.call(updatedFields, derivedKey)) {
+                  delete nextItem[derivedKey];
+                }
+              }
+            }
+            return normalizeQuoteItem(nextItem);
           }
           return product;
         }),
@@ -666,18 +736,30 @@ export const useQuoteStore = create((set, get) => {
         ? quoteData.products
         : (Array.isArray(quoteData.items) && quoteData.items.length > 0 ? quoteData.items : totalsProducts);
 
+      const isSapDirectQuote = Boolean(quoteData?.isSapDirect || quoteData?.fromSap);
       const mergedList = rawList.map((item) => {
         const key = String(item.code || item.productCode || item.id || item.itemCode || "").trim().toUpperCase();
         const tp = totalsProductMap.get(key);
         if (tp) {
-          return {
+          const merged = {
             ...tp,
             ...item,
             customPriceConIGV: item.customPriceConIGV ?? tp.customPriceConIGV,
-            unitPriceConIGV: item.unitPriceConIGV ?? tp.unitPriceConIGV,
-            lineTotalConIGV: item.lineTotalConIGV ?? tp.lineTotalConIGV,
             lineDiscount: item.lineDiscount ?? tp.lineDiscount,
           };
+          if (isSapDirectQuote) {
+            merged.unitPriceConIGV = item.unitPriceConIGV ?? tp.unitPriceConIGV;
+            merged.lineTotalConIGV = item.lineTotalConIGV ?? tp.lineTotalConIGV;
+          } else {
+            delete merged.unitPriceConIGV;
+            delete merged.PriceAfterVAT;
+            delete merged.lineTotalConIGV;
+            delete merged.totalPrice;
+            delete merged.lineTotal;
+            delete merged.discountedUnitPrice;
+            delete merged.taxTotal;
+          }
+          return merged;
         }
         return item;
       });
