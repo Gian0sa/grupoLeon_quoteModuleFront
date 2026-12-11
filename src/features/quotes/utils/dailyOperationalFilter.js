@@ -171,22 +171,40 @@ export const getQuoteApprovalOrUpdatedDateString = (q) => {
 export const getQuoteInvoicedDateString = (q) => {
   if (!q) return "";
   const totalsObj = safeParseTotals(q.totals);
-  const rawInvoiced =
-    q.invoicedAt ||
-    q.sapClosedAt ||
-    totalsObj?.invoicedAt ||
-    totalsObj?.sapClosedAt;
-  if (rawInvoiced) {
-    const resolved = toPeruDateString(rawInvoiced);
-    if (resolved) return resolved;
+
+  const explicitDocDate = q.sapInvoiceDocDate || totalsObj?.sapInvoiceDocDate;
+  if (explicitDocDate) {
+    const resolvedDocDate = toPeruDateString(explicitDocDate);
+    if (resolvedDocDate) return resolvedDocDate;
   }
 
+  const rawInvoiced = q.invoicedAt || totalsObj?.invoicedAt;
+  const invoicedDate = rawInvoiced ? toPeruDateString(rawInvoiced) : "";
   const fromHistory = findHistoryDate(
     q,
     ["FACTURADO", "COMPLETADO"],
     ["FACTURADA", "CERRADA EN SAP"]
   );
-  if (fromHistory) return fromHistory;
+
+  if (
+    invoicedDate &&
+    fromHistory &&
+    totalsObj?.sapInvoiceVerified !== true &&
+    q.sapInvoiceVerified !== true &&
+    fromHistory < invoicedDate
+  ) {
+    return fromHistory;
+  }
+
+  if (invoicedDate || fromHistory) {
+    return invoicedDate || fromHistory;
+  }
+
+  const rawClosed = q.sapClosedAt || totalsObj?.sapClosedAt;
+  if (rawClosed) {
+    const resolvedClosed = toPeruDateString(rawClosed);
+    if (resolvedClosed) return resolvedClosed;
+  }
 
   return getQuoteApprovalOrUpdatedDateString(q);
 };
@@ -264,7 +282,10 @@ export const isQuoteOperationalDaily = (q, todayDateStr) => {
   }
 
   if (CLOSED_STATES.has(status)) {
-    const closedDate = toPeruDateString(q.sapClosedAt || totalsObj?.sapClosedAt) || getQuoteApprovalOrUpdatedDateString(q);
+    const closedDate =
+      toPeruDateString(q.sapClosedAt || totalsObj?.sapClosedAt) ||
+      findHistoryDate(q, ["CERRADO", "CERRADO_SAP"], ["CERRADA EN SAP", "CERRADO EN SAP"]) ||
+      getQuoteApprovalOrUpdatedDateString(q);
     return closedDate ? closedDate === today : getQuoteDateString(q) === today;
   }
 
