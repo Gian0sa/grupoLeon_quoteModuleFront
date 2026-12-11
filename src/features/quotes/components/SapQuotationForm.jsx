@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import ClientAutocomplete from "./ClientAutocomplete";
 import AddContactPersonModal from "./AddContactPersonModal";
+import { mergeUpdatedSapProfileIntoClient } from "../../clients/utils/clientUpdateDiff";
 import SapItemGrid from "./SapItemGrid";
 import { NewSellTerms } from "./NewSellTerms";
 import { SapQuoteDocumentModal } from "./SapQuoteDocumentModal";
@@ -801,8 +802,9 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       [];
     if (Array.isArray(rawList) && rawList.length > 0) {
       return rawList
+        .filter((c) => String(c.Active || "").toUpperCase() !== "TNO")
         .map((c) => ({
-          code: c.InternalCode || c.code || c.Name || c.name,
+          code: c.InternalCode ?? c.code ?? c.Name ?? c.name,
           name: c.Name || `${c.FirstName || ""} ${c.LastName || ""}`.trim() || c.name || "",
           position: c.Position || c.title || "",
         }))
@@ -3409,7 +3411,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
               flexShrink={0}
               gap={1}
               onClick={() => setIsAddContactModalOpen(true)}
-              title="Registrar nueva persona de contacto en SAP"
+              title="Gestionar o registrar personas de contacto en SAP"
             >
               <UserPlus size={11} style={{ flexShrink: 0 }} />
               <Box as="span" ml={0.5}>Nuevo</Box>
@@ -5234,6 +5236,37 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
         isOpen={isAddContactModalOpen}
         onClose={() => setIsAddContactModalOpen(false)}
         client={client}
+        selectedContactName={contactPerson}
+        onClientSynced={(updatedProfile, selectedName) => {
+          if (client && updatedProfile) {
+            const merged = mergeUpdatedSapProfileIntoClient(client, updatedProfile);
+            setClient(normalizeQuoteClient(merged) || merged);
+            const activeContacts = (updatedProfile.ContactEmployees || []).filter(
+              (c) => String(c.Active || "").toUpperCase() !== "TNO"
+            );
+            if (typeof setContactPerson === "function") {
+              if (selectedName && activeContacts.some((c) => c.Name === selectedName)) {
+                setContactPerson(selectedName);
+              } else if (contactPerson && !activeContacts.some((c) => c.Name === contactPerson)) {
+                if (activeContacts.length === 0) {
+                  setContactPerson("");
+                } else {
+                  const defaultActive =
+                    updatedProfile.ContactPerson &&
+                    activeContacts.some((c) => c.Name === updatedProfile.ContactPerson)
+                      ? updatedProfile.ContactPerson
+                      : activeContacts[0]?.Name || "";
+                  setContactPerson(defaultActive);
+                }
+              }
+            }
+          }
+          queryClient.invalidateQueries({ queryKey: ["client"] });
+          queryClient.invalidateQueries({ queryKey: ["clientDeliveryPoints"] });
+          queryClient.invalidateQueries({ queryKey: ["deliveryPoints"] });
+          queryClient.invalidateQueries({ queryKey: ["clientByName"] });
+          queryClient.invalidateQueries({ queryKey: ["clientUpdateRequests"] });
+        }}
         onSuccess={(result) => {
           const newContactName = result?.contact?.Name || result?.contactPerson || "";
           const updatedContacts = Array.isArray(result?.contactEmployees)

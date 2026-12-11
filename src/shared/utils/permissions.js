@@ -171,6 +171,73 @@ export function useCanForceUnlockQuote() {
 }
 
 /**
+ * Determina si un usuario puede aprobar solicitudes de actualización de clientes/contactos
+ * y sincronizarlas directamente con SAP B1 Service Layer.
+ * Alineado estrictamente con el backend:
+ * - Permite: MASTER_ADMIN_IDS, roles ADMIN/ADMINISTRADOR/GERENCIA/GERENTE/MASTER/FACTURACION,
+ *   o permisos explícitos ('*', 'PUT:/PROFILE/ADMIN/:USERID', 'PUT /PROFILE/ADMIN/:USERID').
+ * - Para VENDEDOR/ASESOR/COMERCIAL (fuera de MASTER_ADMIN_IDS): solo permite si tiene '*'.
+ * - NO usa heurística por subcadena de username para evitar 403 en backend.
+ */
+export function canApproveClientUpdates({ userId, role, endpoints = [] } = {}) {
+  const numericId = Number(userId);
+  if (!Number.isNaN(numericId) && numericId > 0 && MASTER_ADMIN_IDS.includes(numericId)) {
+    return true;
+  }
+
+  const normalizedEndpoints = (Array.isArray(endpoints) ? endpoints : [])
+    .map((e) => String(e || "").toUpperCase().trim())
+    .filter(Boolean);
+
+  const hasWildcardPermission = normalizedEndpoints.includes("*");
+  const hasExplicitAdminPermission =
+    hasWildcardPermission ||
+    normalizedEndpoints.includes("PUT:/PROFILE/ADMIN/:USERID") ||
+    normalizedEndpoints.includes("PUT /PROFILE/ADMIN/:USERID");
+
+  const roleUpper = String(role || "").toUpperCase().trim();
+  if (
+    roleUpper.includes("VENDEDOR") ||
+    roleUpper.includes("ASESOR") ||
+    roleUpper.includes("COMERCIAL")
+  ) {
+    return hasWildcardPermission;
+  }
+
+  if (
+    roleUpper === "ADMIN" ||
+    roleUpper === "ADMINISTRADOR" ||
+    roleUpper.startsWith("ADMIN") ||
+    roleUpper.includes("GERENC") ||
+    roleUpper.includes("GERENT") ||
+    roleUpper === "MASTER" ||
+    roleUpper.includes("FACTUR")
+  ) {
+    return true;
+  }
+
+  return hasExplicitAdminPermission;
+}
+
+/**
+ * Hook reactivo para determinar si el usuario en sesión puede aprobar cambios
+ * de clientes/contactos en SAP B1 (Administración, Gerencia y Facturación).
+ */
+export function useCanApproveClientUpdates() {
+  const userId = useAuthStore((state) => state.userId);
+  const role = useAuthStore((state) => state.role);
+  const username = useAuthStore((state) => state.username);
+  const endpoints = useAuthStore((state) => state.endpoints);
+
+  return canApproveClientUpdates({
+    userId: userId ?? localStorage.getItem("userId"),
+    role: role || localStorage.getItem("role"),
+    username: username || localStorage.getItem("username"),
+    endpoints,
+  });
+}
+
+/**
  * Propiedad estricta de borradores por creador real (userId / createdByUsername).
  * NUNCA compara por sellerName ("001.Ofic Administración") para garantizar que
  * dos cuentas de Facturación (ej. Angela y Celia) NO vean ni borren borradores entre sí.

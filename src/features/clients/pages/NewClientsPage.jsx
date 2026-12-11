@@ -32,12 +32,13 @@ import {
   Alert,
   AlertIcon,
 } from "@chakra-ui/react";
-import { FiSearch, FiEdit, FiUser, FiMail, FiPhone, FiFileText, FiUserPlus } from "react-icons/fi";
+import { FiSearch, FiEdit, FiEdit2, FiUser, FiMail, FiPhone, FiFileText, FiUserPlus } from "react-icons/fi";
 import { BackButton } from "../../../components/BackButton";
 import { useNewClientsQuery, useUpdateNewClientMutation } from "../hooks/queries/clientQueries";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { TopHeaderBanner } from "../../../components/TopHeaderBanner";
 import CreateBusinessPartnerModal from "../components/CreateBusinessPartnerModal";
+import EditBusinessPartnerModal from "../components/EditBusinessPartnerModal";
 
 export function NewClientsPage() {
   const toast = useToast();
@@ -46,6 +47,7 @@ export function NewClientsPage() {
   const updateMutation = useUpdateNewClientMutation();
 
   const [isCreatePartnerOpen, setIsCreatePartnerOpen] = useState(false);
+  const [sapEditClient, setSapEditClient] = useState(null);
 
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedClient, setSelectedClient] = useState(null);
@@ -324,7 +326,7 @@ export function NewClientsPage() {
                               <Badge colorScheme={incomplete ? "orange" : "green"} px={2} py={0.5} borderRadius="sm">
                                 {incomplete ? "Incompleto" : "Completo"}
                               </Badge>
-                              <Tooltip label="Editar datos">
+                              <Tooltip label="Editar datos locales">
                                 <IconButton
                                   size="sm"
                                   icon={<FiEdit />}
@@ -334,6 +336,26 @@ export function NewClientsPage() {
                                   aria-label="Editar cliente"
                                 />
                               </Tooltip>
+                              {client.sapCode && String(client.sapCode).trim() !== "" && String(client.sapCode).trim().toUpperCase() !== "N/A" && (
+                                <Tooltip label="Ver / Editar ficha del cliente en SAP B1">
+                                  <Button
+                                    size="xs"
+                                    variant="outline"
+                                    colorScheme="green"
+                                    leftIcon={<FiEdit2 size={11} />}
+                                    onClick={() =>
+                                      setSapEditClient({
+                                        CardCode: String(client.sapCode).trim(),
+                                        CardName: client.fullName || client.sapCode,
+                                        LicTradNum: client.documentNumber || "",
+                                      })
+                                    }
+                                    fontWeight="700"
+                                  >
+                                    SAP
+                                  </Button>
+                                </Tooltip>
+                              )}
                             </HStack>
                           </Flex>
 
@@ -463,6 +485,16 @@ export function NewClientsPage() {
         onClose={() => setIsCreatePartnerOpen(false)}
         salesPersonCode={salesEmployeeCode}
         onSuccess={() => {
+          refetchNewClients();
+        }}
+      />
+
+      {/* Modal para ver / editar cliente existente en SAP B1 */}
+      <EditBusinessPartnerModal
+        isOpen={Boolean(sapEditClient)}
+        onClose={() => setSapEditClient(null)}
+        client={sapEditClient}
+        onClientSynced={() => {
           refetchNewClients();
         }}
       />

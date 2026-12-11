@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useMemo } from "react";
 import {
-  Box, Flex, Input, Button, Text, VStack, HStack, Spinner, Badge
+  Box, Flex, Input, Button, Text, VStack, HStack, Spinner, Badge, Tooltip
 } from "@chakra-ui/react";
-import { FiSearch, FiX, FiCheckCircle, FiUserPlus } from "react-icons/fi";
+import { FiSearch, FiX, FiCheckCircle, FiUserPlus, FiEdit2 } from "react-icons/fi";
 import { useClientQueries, useClientQueriesByName } from "../../clients/hooks/queries/clientQueries";
 import { adaptClientFromApi } from "../../clients/adapters/clientAdapter";
 import { fetchClientByCode } from "../../clients/services/clientService";
@@ -10,12 +10,15 @@ import { useDebounce } from "../../../shared/hooks/useDebounce";
 import { normalizeQuoteClient } from "../stores/quoteStore";
 import { formatClientFullAddress } from "../../../shared/utils/quoteLogisticsFormatters";
 import CreateBusinessPartnerModal from "../../clients/components/CreateBusinessPartnerModal";
+import EditBusinessPartnerModal from "../../clients/components/EditBusinessPartnerModal";
+import { mergeUpdatedSapProfileIntoClient } from "../../clients/utils/clientUpdateDiff";
 
 export default function ClientAutocomplete({ client, setClient, debtSummary, onClear }) {
   const [searchInput, setSearchInput] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [isSearchingByCode, setIsSearchingByCode] = useState(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isEditClientModalOpen, setIsEditClientModalOpen] = useState(false);
 
   // Debounce de 500ms para evitar saturar el Service Layer en cada pulsación
   const debouncedSearchInput = useDebounce(searchInput, 500);
@@ -182,19 +185,42 @@ export default function ClientAutocomplete({ client, setClient, debtSummary, onC
           <Badge bg="#166534" color="white" px={2} py={0.2} borderRadius="full" fontSize="9px" fontWeight="700">
             Cliente Seleccionado
           </Badge>
-          <Button
-            size="xs"
-            colorScheme="red"
-            variant="ghost"
-            borderRadius="full"
-            onClick={handleClear}
-            leftIcon={<FiX />}
-            fontWeight="700"
-            h="22px"
-            fontSize="10px"
-          >
-            Cambiar Cliente
-          </Button>
+          <HStack spacing={1}>
+            {normalizedClient.CardCode && (
+              <Tooltip label="Ver / Editar datos del cliente en SAP" hasArrow>
+                <Button
+                  size="xs"
+                  colorScheme="green"
+                  variant="ghost"
+                  bg="#f0fdf4"
+                  color="#166534"
+                  _hover={{ bg: "#dcfce7" }}
+                  borderRadius="full"
+                  onClick={() => setIsEditClientModalOpen(true)}
+                  leftIcon={<FiEdit2 size={11} />}
+                  fontWeight="700"
+                  h="22px"
+                  fontSize="10px"
+                  px={2}
+                >
+                  Editar
+                </Button>
+              </Tooltip>
+            )}
+            <Button
+              size="xs"
+              colorScheme="red"
+              variant="ghost"
+              borderRadius="full"
+              onClick={handleClear}
+              leftIcon={<FiX />}
+              fontWeight="700"
+              h="22px"
+              fontSize="10px"
+            >
+              Cambiar Cliente
+            </Button>
+          </HStack>
         </Flex>
 
         <Text fontWeight="800" fontSize={{ base: "xs", md: "sm" }} color="gray.900" mb={0.5} wordBreak="break-word">
@@ -213,7 +239,18 @@ export default function ClientAutocomplete({ client, setClient, debtSummary, onC
           </Text>
         )}
 
-
+        <EditBusinessPartnerModal
+          isOpen={isEditClientModalOpen}
+          onClose={() => setIsEditClientModalOpen(false)}
+          client={normalizedClient}
+          initialTab={0}
+          onClientSynced={(updatedProfile) => {
+            if (typeof setClient === "function" && updatedProfile) {
+              const merged = mergeUpdatedSapProfileIntoClient(client, updatedProfile);
+              setClient(normalizeQuoteClient(merged) || merged);
+            }
+          }}
+        />
       </Box>
     );
   }
