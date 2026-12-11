@@ -115,6 +115,51 @@ export {
   isQuoteOperationalDaily,
 };
 
+const QUOTE_PASTEL_BADGES = {
+  sapOrder: {
+    bg: "#ecfdf5",
+    color: "#065f46",
+    border: "1px solid",
+    borderColor: "#a7f3d0",
+  },
+  taxOnly: {
+    bg: "#fdf2f8",
+    color: "#9d174d",
+    border: "1px solid",
+    borderColor: "#fbcfe8",
+  },
+  additionalDiscount: {
+    bg: "#f5f3ff",
+    color: "#6d28d9",
+    border: "1px solid",
+    borderColor: "#ddd6fe",
+  },
+  overdueDebt: {
+    bg: "#fef2f2",
+    color: "#b91c1c",
+    border: "1px solid",
+    borderColor: "#fecaca",
+  },
+  upToDateDebt: {
+    bg: "#f0f9ff",
+    color: "#0369a1",
+    border: "1px solid",
+    borderColor: "#bae6fd",
+  },
+  creditOverflow: {
+    bg: "#fff1f2",
+    color: "#9f1239",
+    border: "1px solid",
+    borderColor: "#fecdd3",
+  },
+  outOfStock: {
+    bg: "#fff7ed",
+    color: "#9a3412",
+    border: "1px solid",
+    borderColor: "#fed7aa",
+  },
+};
+
 const isDraftState = (status) => {
   if (!status) return true;
   const s = String(status).toUpperCase().trim();
@@ -4079,23 +4124,19 @@ export function QuoteApprovalPage() {
                               </Badge>
                             )}
                             {!isDraftState(status) && sapDocNum && (
-                              <Badge colorScheme="green" variant="solid" bg="#15803d" color="white" fontSize="9px" px={2} py={0.5} borderRadius="md" fontWeight="900" boxShadow="xs">
+                              <Badge {...QUOTE_PASTEL_BADGES.sapOrder} fontSize="9.5px" px={2} py={0.5} borderRadius="md" fontWeight="800">
                                 🏛️ Orden SAP: #{sapDocNum}
                               </Badge>
                             )}
 
                             {hasTaxOnly && (
                               <Badge
-                                colorScheme="pink"
-                                variant="solid"
-                                bg="#be185d"
-                                color="white"
-                                fontSize="9px"
+                                {...QUOTE_PASTEL_BADGES.taxOnly}
+                                fontSize="9.5px"
                                 px={2}
                                 py={0.5}
                                 borderRadius="md"
-                                fontWeight="900"
-                                boxShadow="xs"
+                                fontWeight="800"
                                 title="Cotización con artículos en Transferencia Gratuita (Solo IGV 18%)"
                               >
                                 🎁 TRANSFERENCIA GRATUITA (SOLO IGV)
@@ -4103,7 +4144,7 @@ export function QuoteApprovalPage() {
                             )}
 
                             {hasAdditionalDiscount && (
-                              <Badge colorScheme="purple" variant="solid" fontSize="9px" px={2} py={0.5} borderRadius="md" fontWeight="900" boxShadow="xs">
+                              <Badge {...QUOTE_PASTEL_BADGES.additionalDiscount} fontSize="9.5px" px={2} py={0.5} borderRadius="md" fontWeight="800">
                                 ⚡ DESCUENTO ADICIONAL APLICADO
                               </Badge>
                             )}
@@ -4112,16 +4153,12 @@ export function QuoteApprovalPage() {
                               const isOverdue = Boolean(q.hasOverdueDebt || q.totals?.hasOverdueDebt || (typeof q.debtSummary === 'string' && q.debtSummary.toLowerCase().includes("vencida:") && !q.debtSummary.includes("$0.00")));
                               return (
                                 <Badge
-                                  colorScheme={isOverdue ? "red" : "blue"}
-                                  variant="solid"
-                                  bg={isOverdue ? "#dc2626" : "#0284c7"}
-                                  color="white"
-                                  fontSize="9px"
+                                  {...(isOverdue ? QUOTE_PASTEL_BADGES.overdueDebt : QUOTE_PASTEL_BADGES.upToDateDebt)}
+                                  fontSize="9.5px"
                                   px={2}
                                   py={0.5}
                                   borderRadius="md"
-                                  fontWeight="900"
-                                  boxShadow="xs"
+                                  fontWeight="800"
                                   title={q.debtSummary || q.totals?.debtSummary || (isOverdue ? "Cliente con deuda vencida" : "Cliente al día con saldo por vencer")}
                                 >
                                   {isOverdue ? "⚠️ DEUDA VENCIDA" : "🗓️ AL DÍA (POR VENCER)"}
@@ -4131,16 +4168,12 @@ export function QuoteApprovalPage() {
 
                             {(q.exceedsCreditLimit || q.totals?.exceedsCreditLimit) && (
                               <Badge
-                                colorScheme="red"
-                                variant="solid"
-                                bg="#991b1b"
-                                color="white"
-                                fontSize="9px"
+                                {...QUOTE_PASTEL_BADGES.creditOverflow}
+                                fontSize="9.5px"
                                 px={2}
                                 py={0.5}
                                 borderRadius="md"
-                                fontWeight="900"
-                                boxShadow="xs"
+                                fontWeight="800"
                                 title={`Límite de crédito SAP excedido por +$${formatThousands(q.creditOverflowAmount || q.totals?.creditOverflow || 0)} USD`}
                               >
                                 💳 SOBREGIRO CRÉDITO {Number(q.creditOverflowAmount || q.totals?.creditOverflow || 0) > 0 ? `(+$${formatThousands(q.creditOverflowAmount || q.totals?.creditOverflow)} USD)` : ""}
@@ -4181,7 +4214,7 @@ export function QuoteApprovalPage() {
                               </Badge>
                             )}
                             {q.items?.some(i => i.stock === 0) && (
-                              <Badge colorScheme="red" variant="solid" fontSize="9px" px={1.5} py={0.5} borderRadius="md" fontWeight="900">
+                              <Badge {...QUOTE_PASTEL_BADGES.outOfStock} fontSize="9.5px" px={1.5} py={0.5} borderRadius="md" fontWeight="800">
                                 ⚠️ AGOTADOS
                               </Badge>
                             )}
@@ -4326,7 +4359,7 @@ export function QuoteApprovalPage() {
                           </Badge>
                         )}
                         {!isDraftState(status) && sapDocNum && (
-                          <Badge colorScheme="green" variant="solid" bg="#15803d" color="white" fontSize="9px" px={2} py={0.5} borderRadius="md" fontWeight="900" boxShadow="xs">
+                          <Badge {...QUOTE_PASTEL_BADGES.sapOrder} fontSize="9.5px" px={2} py={0.5} borderRadius="md" fontWeight="800">
                             🏛️ Orden SAP: #{sapDocNum}
                           </Badge>
                         )}
@@ -4357,16 +4390,12 @@ export function QuoteApprovalPage() {
 
                       {hasTaxOnly && (
                         <Badge
-                          colorScheme="pink"
-                          variant="solid"
-                          bg="#be185d"
-                          color="white"
-                          fontSize="9px"
+                          {...QUOTE_PASTEL_BADGES.taxOnly}
+                          fontSize="9.5px"
                           px={2}
                           py={0.5}
                           borderRadius="md"
-                          fontWeight="900"
-                          boxShadow="xs"
+                          fontWeight="800"
                           maxW="full"
                           whiteSpace="normal"
                           wordBreak="break-word"
@@ -4377,7 +4406,7 @@ export function QuoteApprovalPage() {
                       )}
 
                       {hasAdditionalDiscount && (
-                        <Badge colorScheme="purple" variant="solid" fontSize="9px" px={2} py={0.5} borderRadius="md" fontWeight="900" boxShadow="xs" maxW="full" whiteSpace="normal">
+                        <Badge {...QUOTE_PASTEL_BADGES.additionalDiscount} fontSize="9.5px" px={2} py={0.5} borderRadius="md" fontWeight="800" maxW="full" whiteSpace="normal">
                           ⚡ DESCUENTO ADICIONAL
                         </Badge>
                       )}
@@ -4385,16 +4414,12 @@ export function QuoteApprovalPage() {
                         const isOverdue = Boolean(q.hasOverdueDebt || q.totals?.hasOverdueDebt || (typeof q.debtSummary === 'string' && q.debtSummary.toLowerCase().includes("vencida:") && !q.debtSummary.includes("$0.00")));
                         return (
                           <Badge
-                            colorScheme={isOverdue ? "red" : "blue"}
-                            variant="solid"
-                            bg={isOverdue ? "#dc2626" : "#0284c7"}
-                            color="white"
-                            fontSize="9px"
+                            {...(isOverdue ? QUOTE_PASTEL_BADGES.overdueDebt : QUOTE_PASTEL_BADGES.upToDateDebt)}
+                            fontSize="9.5px"
                             px={2}
                             py={0.5}
                             borderRadius="md"
-                            fontWeight="900"
-                            boxShadow="xs"
+                            fontWeight="800"
                             title={q.debtSummary || q.totals?.debtSummary || (isOverdue ? "Cliente con deuda vencida" : "Cliente al día con saldo por vencer")}
                           >
                             {isOverdue ? "⚠️ DEUDA VENCIDA" : "🗓️ AL DÍA (POR VENCER)"}
@@ -4403,16 +4428,12 @@ export function QuoteApprovalPage() {
                       })()}
                       {(q.exceedsCreditLimit || q.totals?.exceedsCreditLimit) && (
                         <Badge
-                          colorScheme="red"
-                          variant="solid"
-                          bg="#991b1b"
-                          color="white"
-                          fontSize="9px"
+                          {...QUOTE_PASTEL_BADGES.creditOverflow}
+                          fontSize="9.5px"
                           px={2}
                           py={0.5}
                           borderRadius="md"
-                          fontWeight="900"
-                          boxShadow="xs"
+                          fontWeight="800"
                           maxW="full"
                           whiteSpace="normal"
                           wordBreak="break-word"
@@ -4422,7 +4443,7 @@ export function QuoteApprovalPage() {
                         </Badge>
                       )}
                       {q.items?.some(i => i.stock === 0) && (
-                        <Badge colorScheme="red" variant="solid" fontSize="9px" px={1.5} py={0.5} borderRadius="md" fontWeight="900">
+                        <Badge {...QUOTE_PASTEL_BADGES.outOfStock} fontSize="9.5px" px={1.5} py={0.5} borderRadius="md" fontWeight="800">
                           ⚠️ AGOTADOS
                         </Badge>
                       )}
