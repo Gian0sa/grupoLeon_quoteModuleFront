@@ -1,6 +1,7 @@
 import { Box, VStack, Flex, Spinner, useColorModeValue } from "@chakra-ui/react";
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { useActiveVisitByVendor } from "../../checkinout/hooks/queries/visitLogQueries";
 
@@ -20,6 +21,11 @@ import { useSyncQueueContext } from "../context/SyncQueueProvider";
 
 import { useDisclosure, useToast } from "@chakra-ui/react";
 import { NewClientModal } from "../components/NewClientModal";
+import EditBusinessPartnerModal from "../../clients/components/EditBusinessPartnerModal";
+import { fetchClientSapProfile } from "../../clients/services/clientService";
+import { detectSellerContactInClient } from "../../clients/utils/sellerContactDetector";
+import { mergeUpdatedSapProfileIntoClient } from "../../clients/utils/clientUpdateDiff";
+import { adaptClientFromApi } from "../../clients/adapters/clientAdapter";
 import { getLocation } from "../utils/deviceUtils";
 import { getCheckinDraftOwner, readCheckinDraft, saveCheckinDraft, clearCheckinDraft, consumeCameraRecovery } from "../utils/checkinSession";
 import { sendDeviceTelemetry } from "../services/telemetryService";
@@ -34,6 +40,9 @@ export default function VisitLogPage() {
     const draftSnapshotRef = useRef(null);
     const draftCompletedRef = useRef(false);
     const { isOpen, onOpen, onClose } = useDisclosure();
+    const [isEditClientModalOpen, setIsEditClientModalOpen] = useState(false);
+    const lastAlertedSapCodeRef = useRef("");
+    const queryClient = useQueryClient();
 
     const pageBg = useColorModeValue("gray.50", "gray.900");
 
@@ -100,6 +109,51 @@ export default function VisitLogPage() {
     } = useClientImage(
         selectedClient?.type === "SAP" ? selectedClient?.sapCode : null
     );
+
+    const selectedSapCodeForCheckIn =
+        !hasActiveCheckIn &&
+        selectedClient?.type === "SAP" &&
+        selectedClient?.sapCode &&
+        !String(selectedClient.sapCode).startsWith("CL-TEMP")
+            ? selectedClient.sapCode
+            : null;
+
+    const { data: sapProfileResponse } = useQuery({
+        queryKey: ["clientSapProfile", selectedSapCodeForCheckIn],
+        queryFn: () => fetchClientSapProfile(selectedSapCodeForCheckIn),
+        enabled: Boolean(selectedSapCodeForCheckIn),
+        staleTime: 60 * 1000,
+        refetchOnWindowFocus: false,
+        retry: 1,
+    });
+
+    const sellerContactDetection = useMemo(() => {
+        if (!selectedSapCodeForCheckIn) return { hasSellerData: false };
+        return detectSellerContactInClient(sapProfileResponse?.profile || selectedClient);
+    }, [selectedSapCodeForCheckIn, sapProfileResponse?.profile, selectedClient]);
+
+    useEffect(() => {
+        if (!selectedSapCodeForCheckIn) {
+            lastAlertedSapCodeRef.current = "";
+            return;
+        }
+        if (
+            sapProfileResponse?.profile &&
+            sellerContactDetection.hasSellerData &&
+            lastAlertedSapCodeRef.current !== selectedSapCodeForCheckIn
+        ) {
+            lastAlertedSapCodeRef.current = selectedSapCodeForCheckIn;
+            toast({
+                title: "Actualizar datos del cliente",
+                description: sellerContactDetection.shortReasonText || "Tiene datos de vendedor en SAP.",
+                status: "warning",
+                duration: 3200,
+                isClosable: true,
+                position: "top",
+                containerStyle: { maxWidth: "340px" },
+            });
+        }
+    }, [selectedSapCodeForCheckIn, sapProfileResponse?.profile, sellerContactDetection, toast]);
 
     const { submit, isCreatingVisit, isPending, isSubmitting } = useVisitSubmit({
         username,
@@ -183,6 +237,20 @@ export default function VisitLogPage() {
     }, [hasActiveCheckIn, activeVisit, selectedClient]);
 
     const handleSubmit = (type) => {
+        if (type === "IN" && sellerContactDetection.hasSellerData) {
+            toast({
+                title: "Actualiza los datos del cliente",
+                description: sellerContactDetection.shortReasonText || "Reemplaza el correo/teléfono de vendedor antes de Check-In.",
+                status: "warning",
+                duration: 3500,
+                isClosable: true,
+                position: "top",
+                containerStyle: { maxWidth: "340px" },
+            });
+            setIsEditClientModalOpen(true);
+            return;
+        }
+
         submit(type, {
             onSuccess: async (_, type) => {
                 draftCompletedRef.current = true;
@@ -250,6 +318,8 @@ export default function VisitLogPage() {
                             dataNewClients={dataNewClients}
                             selectedClient={selectedClient}
                             hasActiveCheckIn={hasActiveCheckIn}
+                            sellerContactAlert={sellerContactDetection}
+                            onOpenUpdateClient={() => setIsEditClientModalOpen(true)}
                             onSelectClient={handleSelectClient}
                             onSelectTempClient={handleSelectTempClient}
                             onCreateNewClient={(rawSearch) => {
@@ -289,6 +359,8 @@ export default function VisitLogPage() {
                             isPending={isPending}
                             selectedClient={selectedClient}
                             activeVisit={activeVisit}
+                            contactUpdateAlert={sellerContactDetection}
+                            onOpenUpdateClient={() => setIsEditClientModalOpen(true)}
                             onCheckIn={() => handleSubmit("IN")}
                             onCheckOut={() => handleSubmit("OUT")}
                             onNavigateHistory={handleNavigateHistory}
@@ -313,6 +385,36 @@ export default function VisitLogPage() {
                         onClose();
                     }}
                 />
+
+                {selectedSapCodeForCheckIn && (
+                    <EditBusinessPartnerModal
+                        isOpen={isEditClientModalOpen}
+                        onClose={() => setIsEditClientModalOpen(false)}
+                        client={selectedClient}
+                        focusSellerContactUpdate={true}
+                        contactOnlyMode={true}
+                        onClientSynced={(updatedProfile) => {
+                            if (updatedProfile) {
+                                queryClient.setQueryData(
+                                    ["clientSapProfile", selectedSapCodeForCheckIn],
+                                    (prev) => ({ ...(prev || {}), profile: updatedProfile })
+                                );
+                                const mergedRaw = mergeUpdatedSapProfileIntoClient(
+                                    selectedClient?.raw || selectedClient,
+                                    updatedProfile
+                                );
+                                const reAdapted = adaptClientFromApi(mergedRaw?.raw || mergedRaw);
+                                if (reAdapted) {
+                                    setSelectedClient({
+                                        ...reAdapted,
+                                        type: "SAP",
+                                        isTemporary: false,
+                                    });
+                                }
+                            }
+                        }}
+                    />
+                )}
             </Box>
         </Box>
     );

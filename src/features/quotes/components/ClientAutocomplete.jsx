@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
-  Box, Flex, Input, Button, Text, VStack, HStack, Spinner, Badge, Tooltip
+  Box, Flex, Input, Button, Text, VStack, HStack, Spinner, Badge, Tooltip, useToast
 } from "@chakra-ui/react";
 import { FiSearch, FiX, FiCheckCircle, FiUserPlus, FiEdit2 } from "react-icons/fi";
 import { useClientQueries, useClientQueriesByName } from "../../clients/hooks/queries/clientQueries";
@@ -12,13 +12,69 @@ import { formatClientFullAddress } from "../../../shared/utils/quoteLogisticsFor
 import CreateBusinessPartnerModal from "../../clients/components/CreateBusinessPartnerModal";
 import EditBusinessPartnerModal from "../../clients/components/EditBusinessPartnerModal";
 import { mergeUpdatedSapProfileIntoClient } from "../../clients/utils/clientUpdateDiff";
+import { detectSellerContactInClient } from "../../clients/utils/sellerContactDetector";
 
-export default function ClientAutocomplete({ client, setClient, debtSummary, onClear }) {
+export default function ClientAutocomplete({
+  client,
+  setClient,
+  debtSummary,
+  onClear,
+  externalEditOpen,
+  onExternalEditOpenChange,
+}) {
+  const toast = useToast();
   const [searchInput, setSearchInput] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [isSearchingByCode, setIsSearchingByCode] = useState(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isEditClientModalOpen, setIsEditClientModalOpen] = useState(false);
+  const [contactOnlyModal, setContactOnlyModal] = useState(false);
+  const lastAlertedCardCodeRef = useRef("");
+
+  const editModalOpen = Boolean(externalEditOpen) || isEditClientModalOpen;
+  const isContactOnlyActive = Boolean(externalEditOpen) || contactOnlyModal;
+  const setEditModalOpen = (nextVal, contactOnly = false) => {
+    setContactOnlyModal(Boolean(nextVal && contactOnly));
+    setIsEditClientModalOpen(Boolean(nextVal));
+    if (!nextVal && typeof onExternalEditOpenChange === "function") {
+      onExternalEditOpenChange(false);
+    }
+  };
+
+  const sellerContactDetection = useMemo(
+    () => detectSellerContactInClient(client?.raw || client),
+    [client]
+  );
+
+  useEffect(() => {
+    const cardCode = client?.CardCode || client?.cardCode || client?.raw?.CardCode || "";
+    if (!cardCode) {
+      lastAlertedCardCodeRef.current = "";
+      return;
+    }
+    const hasContactSnapshot =
+      Boolean(client?.creditChecked) ||
+      client?.raw?.EmailAddress !== undefined ||
+      client?.raw?.Cellular !== undefined ||
+      client?.raw?.Phone1 !== undefined;
+
+    if (
+      hasContactSnapshot &&
+      sellerContactDetection.hasSellerData &&
+      lastAlertedCardCodeRef.current !== cardCode
+    ) {
+      lastAlertedCardCodeRef.current = cardCode;
+      toast({
+        title: "Actualizar datos del cliente",
+        description: sellerContactDetection.shortReasonText || "Tiene datos de vendedor en SAP.",
+        status: "warning",
+        duration: 3200,
+        isClosable: true,
+        position: "top",
+        containerStyle: { maxWidth: "340px" },
+      });
+    }
+  }, [client, sellerContactDetection, toast]);
 
   // Debounce de 500ms para evitar saturar el Service Layer en cada pulsación
   const debouncedSearchInput = useDebounce(searchInput, 500);
@@ -196,7 +252,7 @@ export default function ClientAutocomplete({ client, setClient, debtSummary, onC
                   color="#166534"
                   _hover={{ bg: "#dcfce7" }}
                   borderRadius="full"
-                  onClick={() => setIsEditClientModalOpen(true)}
+                  onClick={() => setEditModalOpen(true, false)}
                   leftIcon={<FiEdit2 size={11} />}
                   fontWeight="700"
                   h="22px"
@@ -239,11 +295,54 @@ export default function ClientAutocomplete({ client, setClient, debtSummary, onC
           </Text>
         )}
 
+        {sellerContactDetection.hasSellerData && (
+          <Flex
+            mt={2}
+            px={2.5}
+            py={1.5}
+            bg="#fffbeb"
+            borderRadius="lg"
+            border="1px solid"
+            borderColor="#f59e0b"
+            borderLeft="3px solid #d97706"
+            align="center"
+            justify="space-between"
+            gap={2}
+            wrap="wrap"
+          >
+            <Box minW="0" flex="1">
+              <Text fontSize="10.5px" fontWeight="800" color="#92400e" lineHeight="1.2">
+                Actualizar contacto del cliente
+              </Text>
+              <Text fontSize="10px" color="#78350f" noOfLines={2} lineHeight="1.2" mt={0.5}>
+                {sellerContactDetection.shortReasonText || sellerContactDetection.reasonText}
+              </Text>
+            </Box>
+            <Button
+              size="xs"
+              h="24px"
+              px={2.5}
+              bg="#d97706"
+              color="white"
+              _hover={{ bg: "#b45309" }}
+              borderRadius="md"
+              fontSize="10px"
+              fontWeight="800"
+              flexShrink={0}
+              onClick={() => setEditModalOpen(true, true)}
+            >
+              Actualizar
+            </Button>
+          </Flex>
+        )}
+
         <EditBusinessPartnerModal
-          isOpen={isEditClientModalOpen}
-          onClose={() => setIsEditClientModalOpen(false)}
+          isOpen={editModalOpen}
+          onClose={() => setEditModalOpen(false, false)}
           client={normalizedClient}
           initialTab={0}
+          focusSellerContactUpdate={isContactOnlyActive}
+          contactOnlyMode={isContactOnlyActive}
           onClientSynced={(updatedProfile) => {
             if (typeof setClient === "function" && updatedProfile) {
               const merged = mergeUpdatedSapProfileIntoClient(client, updatedProfile);

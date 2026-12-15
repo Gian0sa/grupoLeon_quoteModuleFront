@@ -87,6 +87,11 @@ const REQUEST_TYPE_META = {
     shortLabel: "Desactivar Contacto",
     colorScheme: "orange",
   },
+  DELETE_CONTACT: {
+    label: "Eliminación de Contacto",
+    shortLabel: "Eliminar Contacto",
+    colorScheme: "red",
+  },
   FREEZE_CLIENT: {
     label: "Inactivación / Congelación",
     shortLabel: "Inactivar Cliente",
@@ -387,6 +392,18 @@ export function extractRequestDiffRows(request = {}) {
         label: `Contacto (${normalizeText(contact.Name || `#${contact.InternalCode ?? ""}`)})`,
         before: "Activo (tYES)",
         after: "Inactivo (tNO)",
+      },
+    ];
+  }
+
+  if (type === "DELETE_CONTACT") {
+    const contact = proposed.contact && typeof proposed.contact === "object" ? proposed.contact : {};
+    return [
+      {
+        field: "Contact.Delete",
+        label: `Contacto (${normalizeText(contact.Name || `#${contact.InternalCode ?? ""}`)})`,
+        before: "Registrado en SAP",
+        after: "Eliminado permanentemente de SAP",
       },
     ];
   }

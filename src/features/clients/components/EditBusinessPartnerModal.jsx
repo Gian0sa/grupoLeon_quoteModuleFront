@@ -61,6 +61,11 @@ import {
   computeAddressDiff,
 } from "../utils/clientUpdateDiff";
 import {
+  detectSellerContactInClient,
+  isSellerEmail,
+  isSellerPhone,
+} from "../utils/sellerContactDetector";
+import {
   SAP_PERU_DEPARTMENTS,
   getProvincesByDepartment,
   UBIGEO_DISTRICTS,
@@ -110,6 +115,8 @@ export default function EditBusinessPartnerModal({
   onClose,
   client,
   onClientSynced,
+  focusSellerContactUpdate = false,
+  contactOnlyMode = false,
 }) {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -164,6 +171,12 @@ export default function EditBusinessPartnerModal({
   });
 
   const sapProfile = profileResponse?.profile || null;
+  const sellerContactDetection = useMemo(
+    () => detectSellerContactInClient(sapProfile),
+    [sapProfile]
+  );
+  const contactSectionRef = useRef(null);
+  const didAutoFocusSellerRef = useRef(false);
   const bpAddresses = useMemo(() => {
     const raw = Array.isArray(sapProfile?.BPAddresses) ? [...sapProfile.BPAddresses] : [];
     // Mostrar siempre FISCAL (bo_BillTo) primero, seguido de puntos de entrega (bo_ShipTo)
@@ -220,6 +233,7 @@ export default function EditBusinessPartnerModal({
   isEditingRef.current = isEditing;
   const selectedAddrIdxRef = useRef(selectedAddressIdx);
   selectedAddrIdxRef.current = selectedAddressIdx;
+  const hasUserEditedRef = useRef(false);
 
   const hydrateFromProfile = (prof, addrIdx = 0) => {
     if (!prof) return;
@@ -273,6 +287,8 @@ export default function EditBusinessPartnerModal({
 
     if (isOpen) {
       isEditingRef.current = false;
+      hasUserEditedRef.current = false;
+      didAutoFocusSellerRef.current = false;
       setView("FORM");
       setIsEditing(false);
       setIsEditingAddress(false);
@@ -283,8 +299,18 @@ export default function EditBusinessPartnerModal({
       setPendingAction(null);
       setErrorMsg("");
       setIsSaving(false);
-      if (sapProfile) {
+      if (sapProfile && String(sapProfile.CardCode || "").toUpperCase() === String(cardCode || "").toUpperCase()) {
         hydrateFromProfile(sapProfile, 0);
+      } else {
+        setHeaderForm({
+          CardName: "",
+          U_VS_NOMCOM: "",
+          U_TQC_TPSN: "",
+          Cellular: "",
+          EmailAddress: "",
+          ContactPerson: "",
+          Notes: "",
+        });
       }
       if (justOpened && cardCode) {
         refetch();
@@ -293,10 +319,28 @@ export default function EditBusinessPartnerModal({
   }, [isOpen, cardCode]);
 
   useEffect(() => {
-    if (sapProfile && !isEditingRef.current) {
+    if (sapProfile && (!isEditingRef.current || !hasUserEditedRef.current)) {
       hydrateFromProfile(sapProfile, selectedAddrIdxRef.current);
     }
   }, [sapProfile]);
+
+  useEffect(() => {
+    if (
+      isOpen &&
+      (focusSellerContactUpdate || contactOnlyMode) &&
+      sapProfile &&
+      !didAutoFocusSellerRef.current &&
+      (contactOnlyMode || sellerContactDetection.hasSellerData)
+    ) {
+      didAutoFocusSellerRef.current = true;
+      hydrateFromProfile(sapProfile, 0);
+      isEditingRef.current = true;
+      setIsEditing(true);
+      setTimeout(() => {
+        contactSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 150);
+    }
+  }, [isOpen, focusSellerContactUpdate, contactOnlyMode, sapProfile, sellerContactDetection.hasSellerData]);
 
   const handleSafeClose = () => {
     isEditingRef.current = false;
@@ -445,6 +489,18 @@ export default function EditBusinessPartnerModal({
       setErrorMsg("El correo principal no tiene un formato válido.");
       return;
     }
+    if (sellerContactDetection.hasSellerData) {
+      if (cleanCellular && isSellerPhone(cleanCellular)) {
+        setErrorMsg("El teléfono móvil ingresado sigue perteneciendo a un vendedor o a la empresa. Ingresa el teléfono real del cliente.");
+        contactSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+      if (isSellerEmail(cleanEmail)) {
+        setErrorMsg("El correo principal ingresado sigue perteneciendo a un vendedor o a la empresa. Ingresa el correo real del cliente.");
+        contactSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+    }
 
     const sapMaxChecks = [
       { label: "Razón Social / Nombre", val: String(headerForm.CardName || "").trim(), max: 200 },
@@ -469,9 +525,16 @@ export default function EditBusinessPartnerModal({
       return;
     }
 
+    const clearSellerPhone1 =
+      sapProfile.Phone1 && isSellerPhone(sapProfile.Phone1) ? { Phone1: "" } : {};
+    const clearSellerPhone2 =
+      sapProfile.Phone2 && isSellerPhone(sapProfile.Phone2) ? { Phone2: "" } : {};
+
     const headerDiff = computeClientHeaderDiff(sapProfile, {
       ...sapProfile,
       ...headerForm,
+      ...clearSellerPhone1,
+      ...clearSellerPhone2,
       CardName: String(headerForm.CardName || "").trim().toUpperCase(),
       U_VS_NOMCOM: String(headerForm.U_VS_NOMCOM || "").trim().toUpperCase(),
       ContactPerson: String(headerForm.ContactPerson || "").trim().toUpperCase(),
@@ -688,7 +751,7 @@ export default function EditBusinessPartnerModal({
       onClose={handleSafeClose}
       closeOnOverlayClick={false}
       closeOnEsc={false}
-      size={{ base: "full", md: "4xl" }}
+      size={{ base: "full", md: contactOnlyMode ? "3xl" : "4xl" }}
       scrollBehavior="inside"
       isCentered
     >
@@ -866,7 +929,23 @@ export default function EditBusinessPartnerModal({
                 </Alert>
               )}
 
-              {/* Barra de Estado / Lápiz */}
+              {sellerContactDetection.hasSellerData && (
+                <Alert status="warning" bg="#fffbeb" border="1px solid" borderColor="#f59e0b" borderRadius="lg" py={2} px={3} fontSize="11px">
+                  <AlertIcon color="#d97706" boxSize={4} />
+                  <Box>
+                    <Text fontWeight="800" color="#92400e" lineHeight="1.2">
+                      Actualiza los canales de contacto con los datos reales del cliente
+                    </Text>
+                    <Text color="#78350f" fontSize="10.5px" lineHeight="1.25" mt={0.5}>
+                      {sellerContactDetection.shortReasonText || sellerContactDetection.reasonText}
+                    </Text>
+                  </Box>
+                </Alert>
+              )}
+
+              {!contactOnlyMode && (
+                <>
+                  {/* Barra de Estado / Lápiz */}
               <Flex
                 justify="space-between"
                 align="center"
@@ -1528,74 +1607,122 @@ export default function EditBusinessPartnerModal({
                   </Box>
                 )}
               </Box>
+                </>
+              )}
 
               {/* ── SECCIÓN 3: CANALES DE CONTACTO DIRECTO ── */}
-              <Box bg="white" p={4} borderRadius="xl" border="1px solid" borderColor="gray.200" boxShadow="xs">
-                <Flex align="center" gap={2} mb={3}>
-                  <Flex w="24px" h="24px" borderRadius="md" bg="#dcfce7" color="#166534" align="center" justify="center" flexShrink={0}>
-                    <Phone size={13} />
+              <Box
+                ref={contactSectionRef}
+                bg="white"
+                p={4}
+                borderRadius="xl"
+                border={sellerContactDetection.hasSellerData ? "2px solid" : "1px solid"}
+                borderColor={sellerContactDetection.hasSellerData ? "#f59e0b" : "gray.200"}
+                boxShadow={sellerContactDetection.hasSellerData ? "0 0 0 3px rgba(245, 158, 11, 0.12)" : "xs"}
+              >
+                <Flex align="center" justify="space-between" wrap="wrap" gap={2} mb={3}>
+                  <Flex align="center" gap={2}>
+                    <Flex w="24px" h="24px" borderRadius="md" bg="#dcfce7" color="#166534" align="center" justify="center" flexShrink={0}>
+                      <Phone size={13} />
+                    </Flex>
+                    <Text fontSize="11.5px" fontWeight="900" color="#166534" textTransform="uppercase" letterSpacing="wider">
+                      3. Canales de Contacto Directo
+                    </Text>
                   </Flex>
-                  <Text fontSize="11.5px" fontWeight="900" color="#166534" textTransform="uppercase" letterSpacing="wider">
-                    3. Canales de Contacto Directo
-                  </Text>
+                  {sellerContactDetection.hasSellerData && (
+                    <Badge bg="#fef3c7" color="#92400e" border="1px solid" borderColor="#fcd34d" fontSize="9.5px" px={2} py={0.5} borderRadius="md" fontWeight="800">
+                      ACTUALIZAR CON DATOS DEL CLIENTE
+                    </Badge>
+                  )}
                 </Flex>
 
-                <Grid templateColumns={{ base: "1fr", sm: "repeat(2, 1fr)", md: "1fr 1.3fr 1.3fr" }} gap={3}>
+                <Grid templateColumns={{ base: "1fr", sm: "repeat(2, 1fr)", md: "0.9fr 1.5fr 1.2fr" }} gap={3} alignItems="start">
                   <FormControl isRequired>
-                    <FormLabel fontSize="xs" fontWeight="700" color="gray.700" mb={1}>
-                      Teléfono Móvil
-                    </FormLabel>
+                    <Flex align="center" minH={{ base: "auto", md: "20px" }} mb={1}>
+                      <FormLabel fontSize="xs" fontWeight="700" color="gray.700" m={0} whiteSpace="nowrap">
+                        Teléfono Móvil
+                      </FormLabel>
+                    </Flex>
                     <Input
                       size="sm"
                       borderRadius="md"
                       maxLength={20}
-                      placeholder="905468311"
+                      placeholder={fieldsLocked ? "Sin teléfono registrado" : "Ej. 999 999 999"}
                       value={headerForm.Cellular}
-                      onChange={(e) =>
-                        !fieldsLocked && setHeaderForm((p) => ({ ...p, Cellular: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        if (!fieldsLocked) {
+                          hasUserEditedRef.current = true;
+                          setHeaderForm((p) => ({ ...p, Cellular: e.target.value }));
+                        }
+                      }}
                       {...fieldProps}
+                      {...(!fieldsLocked && isSellerPhone(headerForm.Cellular)
+                        ? { borderColor: "#f59e0b", bg: "#fffbeb" }
+                        : {})}
                     />
+                    {(isSellerPhone(headerForm.Cellular) || (sellerContactDetection.hasSellerPhone && headerForm.Cellular === (sapProfile?.Cellular || sapProfile?.Phone1 || ""))) && (
+                      <Text fontSize="10px" fontWeight="700" color="orange.700" mt={1}>
+                        Dato de vendedor — reemplazar
+                      </Text>
+                    )}
                   </FormControl>
 
                   <FormControl isRequired>
-                    <FormLabel fontSize="xs" fontWeight="700" color="gray.700" mb={1}>
-                      Correo Principal
-                    </FormLabel>
+                    <Flex align="center" minH={{ base: "auto", md: "20px" }} mb={1}>
+                      <FormLabel fontSize="xs" fontWeight="700" color="gray.700" m={0} whiteSpace="nowrap">
+                        Correo Principal
+                      </FormLabel>
+                    </Flex>
                     <Input
                       size="sm"
                       borderRadius="md"
                       type="email"
                       maxLength={100}
-                      placeholder="correo@empresa.com"
+                      placeholder={fieldsLocked ? "Sin correo registrado" : "correo@cliente.com"}
                       value={headerForm.EmailAddress}
-                      onChange={(e) =>
-                        !fieldsLocked && setHeaderForm((p) => ({ ...p, EmailAddress: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        if (!fieldsLocked) {
+                          hasUserEditedRef.current = true;
+                          setHeaderForm((p) => ({ ...p, EmailAddress: e.target.value }));
+                        }
+                      }}
                       {...fieldProps}
+                      {...(!fieldsLocked && isSellerEmail(headerForm.EmailAddress)
+                        ? { borderColor: "#f59e0b", bg: "#fffbeb" }
+                        : {})}
                     />
+                    {isSellerEmail(headerForm.EmailAddress) && (
+                      <Text fontSize="10px" fontWeight="700" color="orange.700" mt={1}>
+                        Dato de vendedor — reemplazar
+                      </Text>
+                    )}
                   </FormControl>
 
                   <FormControl gridColumn={{ base: "auto", sm: "span 2", md: "auto" }}>
-                    <FormLabel fontSize="xs" fontWeight="700" color="gray.700" mb={1}>
-                      Contacto Principal en Empresa
-                    </FormLabel>
+                    <Flex align="center" minH={{ base: "auto", md: "20px" }} mb={1}>
+                      <FormLabel fontSize="xs" fontWeight="700" color="gray.700" m={0} whiteSpace="nowrap">
+                        Contacto Principal en Empresa
+                      </FormLabel>
+                    </Flex>
                     <Input
                       size="sm"
                       borderRadius="md"
                       textTransform="uppercase"
                       maxLength={90}
-                      placeholder="KEVIN MORI"
+                      placeholder={fieldsLocked ? "Sin contacto registrado" : "Nombre del contacto"}
                       value={headerForm.ContactPerson}
-                      onChange={(e) =>
-                        !fieldsLocked &&
-                        setHeaderForm((p) => ({ ...p, ContactPerson: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        if (!fieldsLocked) {
+                          hasUserEditedRef.current = true;
+                          setHeaderForm((p) => ({ ...p, ContactPerson: e.target.value }));
+                        }
+                      }}
                       {...fieldProps}
                     />
                   </FormControl>
                 </Grid>
 
+                {!contactOnlyMode && (
                 <FormControl mt={3}>
                   <Flex justify="space-between" align="center" mb={1}>
                     <FormLabel fontSize="xs" fontWeight="700" color="gray.700" m={0}>
@@ -1614,16 +1741,21 @@ export default function EditBusinessPartnerModal({
                     maxLength={100}
                     placeholder="Observaciones de despacho, horarios de atención..."
                     value={headerForm.Notes}
-                    onChange={(e) =>
-                      !fieldsLocked && setHeaderForm((p) => ({ ...p, Notes: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      if (!fieldsLocked) {
+                        hasUserEditedRef.current = true;
+                        setHeaderForm((p) => ({ ...p, Notes: e.target.value }));
+                      }
+                    }}
                     {...fieldProps}
                   />
                 </FormControl>
+                )}
               </Box>
 
               {/* Inactivar / Reactivar seguro */}
-              <Flex
+              {!contactOnlyMode && (
+                <Flex
                 justify="space-between"
                 align="center"
                 wrap="wrap"
@@ -1649,6 +1781,7 @@ export default function EditBusinessPartnerModal({
                   {isClientFrozen ? "Reactivar Cliente en SAP" : "Inactivar / Congelar Cliente"}
                 </Button>
               </Flex>
+              )}
             </VStack>
           )}
         </ModalBody>

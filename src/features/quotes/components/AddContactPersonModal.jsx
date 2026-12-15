@@ -27,6 +27,7 @@ import {
   UserPlus,
   Pencil,
   UserX,
+  Trash2,
   CheckCircle2,
   ArrowLeft,
   Users,
@@ -59,10 +60,11 @@ export default function AddContactPersonModal({
 
   // Vistas del modal: 'LIST' | 'NEW' | 'EDIT' | 'CONFIRM'
   const [view, setView] = useState("NEW");
-  const [confirmKind, setConfirmKind] = useState("ADD"); // 'ADD' | 'EDIT' | 'DEACTIVATE'
+  const [confirmKind, setConfirmKind] = useState("ADD"); // 'ADD' | 'EDIT' | 'DEACTIVATE' | 'DELETE'
   const [editingContact, setEditingContact] = useState(null);
   const [isEditUnlocked, setIsEditUnlocked] = useState(false);
   const [deactivatingContact, setDeactivatingContact] = useState(null);
+  const [deletingContact, setDeletingContact] = useState(null);
 
   // 4 campos esenciales
   const [name, setName] = useState("");
@@ -97,6 +99,7 @@ export default function AddContactPersonModal({
     clearFormFields();
     setEditingContact(null);
     setDeactivatingContact(null);
+    setDeletingContact(null);
     setIsEditUnlocked(false);
     setIsSaving(false);
 
@@ -164,6 +167,7 @@ export default function AddContactPersonModal({
     clearFormFields();
     setEditingContact(null);
     setDeactivatingContact(null);
+    setDeletingContact(null);
     setIsEditUnlocked(true);
     setView("NEW");
   };
@@ -171,6 +175,7 @@ export default function AddContactPersonModal({
   const openEditForm = (contact, unlockImmediately = false) => {
     setErrorMsg("");
     setDeactivatingContact(null);
+    setDeletingContact(null);
     setEditingContact(contact);
     setIsEditUnlocked(Boolean(unlockImmediately));
     setName(String(contact.Name || "").toUpperCase());
@@ -183,9 +188,20 @@ export default function AddContactPersonModal({
   const openDeactivateConfirm = (contact) => {
     setErrorMsg("");
     setEditingContact(null);
+    setDeletingContact(null);
     setIsEditUnlocked(false);
     setDeactivatingContact(contact);
     setConfirmKind("DEACTIVATE");
+    setView("CONFIRM");
+  };
+
+  const openDeleteConfirm = (contact) => {
+    setErrorMsg("");
+    setEditingContact(null);
+    setDeactivatingContact(null);
+    setIsEditUnlocked(false);
+    setDeletingContact(contact);
+    setConfirmKind("DELETE");
     setView("CONFIRM");
   };
 
@@ -287,6 +303,36 @@ export default function AddContactPersonModal({
         return;
       }
 
+      if (confirmKind === "DELETE" && deletingContact) {
+        const res = await createClientUpdateRequest(cardCode, {
+          requestType: "DELETE_CONTACT",
+          proposedChanges: {
+            contact: {
+              InternalCode: deletingContact.InternalCode,
+              Name: deletingContact.Name,
+            },
+          },
+          applyImmediately: true,
+        });
+
+        if (res?.profile) {
+          setSapProfile(res.profile);
+          if (typeof onClientSynced === "function") {
+            onClientSynced(res.profile, "");
+          }
+          toast({
+            title: "Contacto eliminado de SAP",
+            description: `${deletingContact.Name} fue eliminado permanentemente de SAP B1.`,
+            status: "success",
+            duration: 3500,
+            isClosable: true,
+          });
+          setDeletingContact(null);
+          setView((res.profile.ContactEmployees || []).length > 0 ? "LIST" : "NEW");
+        }
+        return;
+      }
+
       const cleanName = name.trim().toUpperCase();
       const cleanPos = position.trim().toUpperCase();
       const cleanMobile = mobilePhone.trim();
@@ -382,9 +428,13 @@ export default function AddContactPersonModal({
         isReadOnly: false,
       };
 
+  const isDestructiveConfirm = confirmKind === "DEACTIVATE" || confirmKind === "DELETE";
+
   const headerTitle =
     view === "CONFIRM"
-      ? confirmKind === "DEACTIVATE"
+      ? confirmKind === "DELETE"
+        ? "Confirmar Eliminación en SAP"
+        : confirmKind === "DEACTIVATE"
         ? "Confirmar Desactivación en SAP"
         : confirmKind === "EDIT"
         ? "Confirmar Cambios de Contacto"
@@ -460,7 +510,7 @@ export default function AddContactPersonModal({
               </Box>
             )}
 
-            {(!hasBpPhone || !hasBpEmail) && view !== "LIST" && confirmKind !== "DEACTIVATE" && (
+            {(!hasBpPhone || !hasBpEmail) && view !== "LIST" && !isDestructiveConfirm && (
               <Box p={2.5} bg="#fffbeb" border="1px solid #fde68a" borderRadius="lg">
                 <Text fontSize="11px" color="#92400e" fontWeight="600">
                   💡 Este cliente antiguo tiene vacío el {!hasBpPhone ? "teléfono" : ""}
@@ -576,6 +626,24 @@ export default function AddContactPersonModal({
                                   borderColor="red.200"
                                   _hover={{ bg: "red.600", color: "white", borderColor: "red.600" }}
                                   onClick={() => openDeactivateConfirm(c)}
+                                />
+                              </Tooltip>
+                            )}
+                            {c.InternalCode !== null && c.InternalCode !== undefined && (
+                              <Tooltip
+                                label="Eliminar permanentemente de SAP (solo si no tiene documentos)"
+                                hasArrow
+                              >
+                                <IconButton
+                                  aria-label="Eliminar contacto"
+                                  icon={<Trash2 size={13} />}
+                                  size="xs"
+                                  bg="white"
+                                  color="red.700"
+                                  border="1px solid"
+                                  borderColor="red.200"
+                                  _hover={{ bg: "red.700", color: "white", borderColor: "red.700" }}
+                                  onClick={() => openDeleteConfirm(c)}
                                 />
                               </Tooltip>
                             )}
@@ -737,21 +805,34 @@ export default function AddContactPersonModal({
                 bg="white"
                 borderRadius="xl"
                 border="1.5px solid"
-                borderColor={confirmKind === "DEACTIVATE" ? "red.300" : "green.400"}
+                borderColor={isDestructiveConfirm ? "red.300" : "green.400"}
               >
                 <Text
                   fontSize="11px"
                   fontWeight="800"
-                  color={confirmKind === "DEACTIVATE" ? "red.700" : "#166534"}
+                  color={isDestructiveConfirm ? "red.700" : "#166534"}
                   textTransform="uppercase"
                   mb={2.5}
                 >
-                  {confirmKind === "DEACTIVATE"
+                  {confirmKind === "DELETE"
+                    ? "Confirmar eliminación permanente en SAP"
+                    : confirmKind === "DEACTIVATE"
                     ? "Confirmar desactivación segura (Active: tNO)"
                     : confirmKind === "EDIT"
                     ? "Confirmar cambios (Antes → Después)"
                     : "Confirmar datos del nuevo contacto"}
                 </Text>
+
+                {confirmKind === "DELETE" && deletingContact && (
+                  <Box p={2.5} bg="red.50" borderRadius="lg">
+                    <Text fontSize="xs" color="red.800" fontWeight="700">
+                      {deletingContact.Name}
+                    </Text>
+                    <Text fontSize="11px" color="red.700" mt={0.5}>
+                      Se eliminará permanentemente de ContactEmployees en SAP B1. SAP solo permite eliminarlo si no tiene cotizaciones, pedidos o facturas asociadas.
+                    </Text>
+                  </Box>
+                )}
 
                 {confirmKind === "DEACTIVATE" && deactivatingContact && (
                   <Box p={2.5} bg="red.50" borderRadius="lg">
@@ -817,7 +898,7 @@ export default function AddContactPersonModal({
                   onClick={() => {
                     setErrorMsg("");
                     setView(
-                      confirmKind === "DEACTIVATE"
+                      isDestructiveConfirm
                         ? "LIST"
                         : confirmKind === "EDIT"
                         ? "EDIT"
@@ -830,15 +911,15 @@ export default function AddContactPersonModal({
                 </Button>
                 <Button
                   size="sm"
-                  bg={confirmKind === "DEACTIVATE" ? "red.600" : "#166534"}
+                  bg={isDestructiveConfirm ? "red.600" : "#166534"}
                   color="white"
-                  _hover={{ bg: confirmKind === "DEACTIVATE" ? "red.700" : "#14532d" }}
+                  _hover={{ bg: isDestructiveConfirm ? "red.700" : "#14532d" }}
                   leftIcon={<CheckCircle2 size={15} />}
                   onClick={handleConfirmSend}
                   isLoading={isSaving}
-                  loadingText="Guardando en SAP..."
+                  loadingText={confirmKind === "DELETE" ? "Eliminando en SAP..." : "Guardando en SAP..."}
                 >
-                  Confirmar y Guardar en SAP
+                  {confirmKind === "DELETE" ? "Confirmar y Eliminar en SAP" : "Confirmar y Guardar en SAP"}
                 </Button>
               </>
             ) : (

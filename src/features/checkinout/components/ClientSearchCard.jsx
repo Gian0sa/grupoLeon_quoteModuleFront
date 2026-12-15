@@ -259,7 +259,7 @@ function ClientSearchResults({
     );
 }
 
-function SelectedClient({ client, hasActiveCheckIn, onClear }) {
+function SelectedClient({ client, hasActiveCheckIn, onClear, sellerContactAlert, onOpenUpdateClient }) {
     const isTempClient =
         client.type === "NEW_TEMP" ||
         client.isTemporary ||
@@ -421,6 +421,47 @@ function SelectedClient({ client, hasActiveCheckIn, onClear }) {
                 <strong>Dirección:</strong> {client.address}
             </Text>
 
+            {!hasActiveCheckIn && sellerContactAlert?.hasSellerData && (
+                <Flex
+                    mt={2.5}
+                    px={2.5}
+                    py={2}
+                    bg="#fffbeb"
+                    borderRadius="lg"
+                    border="1px solid"
+                    borderColor="#f59e0b"
+                    borderLeft="3px solid #d97706"
+                    align="center"
+                    justify="space-between"
+                    gap={2}
+                    wrap="wrap"
+                >
+                    <Box minW="0" flex="1">
+                        <Text fontSize="11px" fontWeight="800" color="#92400e" lineHeight="1.2">
+                            Actualizar contacto del cliente
+                        </Text>
+                        <Text fontSize="10px" color="#78350f" noOfLines={2} lineHeight="1.25" mt={0.5}>
+                            {sellerContactAlert.shortReasonText || sellerContactAlert.reasonText}
+                        </Text>
+                    </Box>
+                    <Button
+                        size="xs"
+                        h="26px"
+                        px={2.5}
+                        bg="#d97706"
+                        color="white"
+                        _hover={{ bg: "#b45309" }}
+                        borderRadius="md"
+                        fontSize="10.5px"
+                        fontWeight="800"
+                        flexShrink={0}
+                        onClick={onOpenUpdateClient}
+                    >
+                        Actualizar
+                    </Button>
+                </Flex>
+            )}
+
             {/* APARTADO COMPACTO INTERNO PARA ACCESO AL COTIZADOR EN CHECK-OUT */}
             {hasActiveCheckIn && (
                 <Flex
@@ -486,6 +527,8 @@ export function ClientSearchCard({
     dataNewClients,
     selectedClient,
     hasActiveCheckIn,
+    sellerContactAlert,
+    onOpenUpdateClient,
     onSelectClient,
     onSelectTempClient,
     onCreateNewClient,
@@ -549,6 +592,8 @@ export function ClientSearchCard({
                     client={selectedClient}
                     hasActiveCheckIn={hasActiveCheckIn}
                     onClear={onClearClient}
+                    sellerContactAlert={sellerContactAlert}
+                    onOpenUpdateClient={onOpenUpdateClient}
                 />
             )}
         </Box>
