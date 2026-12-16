@@ -45,7 +45,7 @@ export function OrderTimelineBar({
   completedIso,
   isCompact = false
 }) {
-  const isDraft = !status || ["GENERADO", "BORRADOR", "DRAFT", "draft"].includes(status);
+  const isDraft = !status || ["GENERADO", "BORRADOR", "AUTOGUARDADO", "DRAFT", "draft"].includes(status);
   const isSolSent = !isDraft && status !== "EN_EDICION";
   const isPendingGerencia = status === "PENDIENTE_GERENCIA";
   const isInReview = status === "ENVIADO" || status === "EN_PROCESO" || status === "PENDIENTE_FACTURACION" || isPendingGerencia;
@@ -72,7 +72,7 @@ export function OrderTimelineBar({
     return entry ? entry.timestamp : null;
   };
 
-  const time1 = formatTime(createdIso || getLogTime(["GENERADO", "BORRADOR", "DRAFT"]));
+  const time1 = formatTime(createdIso || getLogTime(["GENERADO", "BORRADOR", "AUTOGUARDADO", "DRAFT"]));
   const time2 = isSolSent ? formatTime(submittedIso || getLogTime(["ENVIADO", "EN_PROCESO"])) : "—";
   const time3 = (isInReview || isFinalDone) ? formatTime(reviewedIso || getLogTime(["PENDIENTE_GERENCIA", "PENDIENTE_FACTURACION", "VISTO", "APROBADO_COMERCIAL", "APROBADO", "RECHAZADO", "OBSERVADO"])) : "—";
   const time4 = isFinalDone ? formatTime(completedIso || getLogTime(["APROBADO", "RECHAZADO", "OBSERVADO", "FACTURADO", "PEDIDO_EMITIDO", "COMPLETADO", "CERRADO"])) : "—";
@@ -327,7 +327,7 @@ export function OrderChecklist({
   deliveryPoint,
   approvalStatus = "GENERADO",
 }) {
-  const isDraft = !approvalStatus || ["GENERADO", "BORRADOR", "DRAFT", "draft"].includes(approvalStatus);
+  const isDraft = !approvalStatus || ["GENERADO", "BORRADOR", "AUTOGUARDADO", "DRAFT", "draft"].includes(approvalStatus);
   const isSubmitted = !isDraft && approvalStatus !== "EN_EDICION";
   const isReviewedOrApproved = approvalStatus === "APROBADO_COMERCIAL" || approvalStatus === "PENDIENTE_FACTURACION" || approvalStatus === "APROBADO";
   const isFullyEmitted = approvalStatus === "APROBADO" || approvalStatus === "FACTURADO";

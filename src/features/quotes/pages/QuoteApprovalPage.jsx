@@ -2782,9 +2782,9 @@ export function QuoteApprovalPage() {
                 letterSpacing="normal"
                 fontFamily="Arial, sans-serif"
                 whiteSpace="nowrap"
-                title="Autoguardado privado: solo tú lo ves hasta que pulses 'Guardar como Borrador' o 'Enviar'."
+                title="Autoguardado: solo tú lo ves hasta que pulses 'Guardar como Borrador' o 'Enviar'."
               >
-                ⏳ Autoguardado (Privado)
+                ⏳ Autoguardado
               </Badge>
             );
           }

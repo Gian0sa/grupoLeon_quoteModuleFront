@@ -2729,7 +2729,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                         {isDraftEditedByOther
                           ? `✍️ Borrador en edición activa por ${draftEditLockCheck.lockInfo?.lockedByUsername || "otro usuario"}`
                           : (String(status).toUpperCase() === "AUTOGUARDADO"
-                              ? "⏳ Autoguardado Privado (En elaboración)"
+                              ? "⏳ Autoguardado"
                               : "📝 Cotización en Modo Borrador")}
                       </Text>
                       <Text fontSize="11.5px" color={isDraftEditedByOther ? "#7c2d12" : "#1e40af"} fontWeight="600" lineHeight="1.2">

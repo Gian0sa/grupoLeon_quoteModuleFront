@@ -695,7 +695,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
   // La línea de tiempo y checklist solo se muestran cuando la solicitud ya fue enviada / está en seguimiento
   const isQuoteAlreadySentOrInReview = Boolean(
     isTracking ||
-    (approvalStatus && !["BORRADOR", "GENERADO", "DRAFT", "draft"].includes(approvalStatus))
+    (approvalStatus && !["BORRADOR", "AUTOGUARDADO", "GENERADO", "DRAFT", "draft"].includes(approvalStatus))
   );
 
   // Si la cotización está observada o en edición, el vendedor está en modo corrección activa.
