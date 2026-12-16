@@ -65,12 +65,8 @@ import {
   isSellerPhone,
 } from "../utils/sellerContactDetector";
 import ClientContactsSection from "./ClientContactsSection";
-import {
-  SAP_PERU_DEPARTMENTS,
-  getProvincesByDepartment,
-  UBIGEO_DISTRICTS,
-  getUbigeoByDistrict,
-} from "../../../shared/utils/ubigeoData";
+import SapDistrictCombobox from "./SapDistrictCombobox";
+import { useSapUbigeoCatalog } from "../hooks/useSapUbigeoCatalog";
 
 const TYPE_SN_OPTIONS = [
   { value: "01", label: "01 - B2C" },
@@ -149,7 +145,18 @@ export default function EditBusinessPartnerModal({
   const [isEditingAddress, setIsEditingAddress] = useState(false);
   const [isAddingAddress, setIsAddingAddress] = useState(false);
   const [addressForm, setAddressForm] = useState({ ...EMPTY_NEW_ADDRESS, isNew: false });
-  const [showDistrictMenu, setShowDistrictMenu] = useState(false);
+
+  // Catálogo oficial de Ubigeos desde SAP B1 (@VS_CE13 + OCST)
+  const {
+    departments: sapDepartments,
+    isSapLoaded: isUbigeoSapLoaded,
+    isLoading: isLoadingUbigeos,
+    getProvinces,
+    getDistricts,
+    searchDistricts,
+    findByUbigeo,
+    findByLocation,
+  } = useSapUbigeoCatalog({ enabled: isOpen });
 
   // Confirmación
   const [pendingAction, setPendingAction] = useState(null);
@@ -295,7 +302,6 @@ export default function EditBusinessPartnerModal({
       setIsAddingAddress(false);
       setSplitAddresses(false);
       setAddressSearch("");
-      setShowDistrictMenu(false);
       setPendingAction(null);
       setErrorMsg("");
       setIsSaving(false);
@@ -349,7 +355,6 @@ export default function EditBusinessPartnerModal({
     setIsEditingAddress(false);
     setIsAddingAddress(false);
     setSplitAddresses(false);
-    setShowDistrictMenu(false);
     setPendingAction(null);
     setErrorMsg("");
     if (sapProfile) {
@@ -362,7 +367,6 @@ export default function EditBusinessPartnerModal({
     setSelectedAddressIdx(idx);
     setIsEditingAddress(false);
     setIsAddingAddress(false);
-    setShowDistrictMenu(false);
     const addr = bpAddresses[idx];
     if (addr) {
       setAddressForm({
@@ -382,90 +386,101 @@ export default function EditBusinessPartnerModal({
   };
 
   const availableProvinces = useMemo(() => {
-    const deptObj = SAP_PERU_DEPARTMENTS.find(
-      (d) => String(d.code) === String(addressForm.State || "15")
-    );
-    const deptName = deptObj?.name || "LIMA";
-    const provs = getProvincesByDepartment(deptName);
-    return provs.length > 0 ? provs : [deptName];
-  }, [addressForm.State]);
+    const provs = getProvinces(addressForm.State || "15");
+    return provs.length > 0 ? provs : ["LIMA"];
+  }, [getProvinces, addressForm.State]);
 
   const handleDepartmentChange = (deptCode) => {
-    const deptObj = SAP_PERU_DEPARTMENTS.find((d) => String(d.code) === String(deptCode));
-    const deptName = deptObj?.name || "";
-    const provs = deptName ? getProvincesByDepartment(deptName) : [];
-    setAddressForm((prev) => ({
-      ...prev,
-      State: deptCode,
-      City: provs.length === 1 ? provs[0] : provs.includes(prev.City) ? prev.City : (provs[0] || ""),
-    }));
+    const provs = getProvinces(deptCode);
+    setAddressForm((prev) => {
+      const nextCity =
+        provs.length === 1
+          ? provs[0]
+          : provs.includes(prev.City)
+            ? prev.City
+            : provs[0] || "";
+      const validDists = getDistricts(deptCode, nextCity);
+      const keepDist = validDists.find(
+        (d) => d.district.toUpperCase() === String(prev.County || "").trim().toUpperCase()
+      );
+      return {
+        ...prev,
+        State: deptCode,
+        City: nextCity,
+        County: keepDist ? keepDist.district : "",
+        Block: keepDist ? keepDist.district : "",
+        ZipCode: keepDist ? keepDist.ubigeo : "",
+      };
+    });
   };
 
-  const filteredDistricts = useMemo(() => {
-    const q = String(addressForm.County || "").trim().toUpperCase();
-    const currentDeptObj = SAP_PERU_DEPARTMENTS.find(
-      (d) => String(d.code) === String(addressForm.State || "15")
-    );
-    const currentDeptName = String(currentDeptObj?.cleanName || currentDeptObj?.name || "").toUpperCase();
-
-    const matches = UBIGEO_DISTRICTS.filter((item) => {
-      if (!q) {
-        return !currentDeptName || String(item.department || "").toUpperCase() === currentDeptName;
-      }
-      const inName = String(item.district || "").toUpperCase().includes(q);
-      const inProv = String(item.province || "").toUpperCase().includes(q);
-      const inAlias = Array.isArray(item.aliases) && item.aliases.some((a) => String(a).toUpperCase().includes(q));
-      return inName || inProv || inAlias;
+  const handleProvinceChange = (nextCityRaw) => {
+    const nextCity = String(nextCityRaw || "").toUpperCase();
+    setAddressForm((prev) => {
+      const validDists = getDistricts(prev.State || "15", nextCity);
+      const keepDist = validDists.find(
+        (d) => d.district.toUpperCase() === String(prev.County || "").trim().toUpperCase()
+      );
+      return {
+        ...prev,
+        City: nextCity,
+        County: keepDist ? keepDist.district : "",
+        Block: keepDist ? keepDist.district : "",
+        ZipCode: keepDist ? keepDist.ubigeo : "",
+      };
     });
-
-    return matches
-      .sort((a, b) => {
-        const aSameDept = currentDeptName && String(a.department || "").toUpperCase() === currentDeptName ? 0 : 1;
-        const bSameDept = currentDeptName && String(b.department || "").toUpperCase() === currentDeptName ? 0 : 1;
-        if (aSameDept !== bSameDept) return aSameDept - bSameDept;
-        return String(a.district).localeCompare(String(b.district));
-      })
-      .slice(0, 20);
-  }, [addressForm.County, addressForm.State]);
+  };
 
   const handleSelectDistrictOption = (item) => {
-    const deptMatch = SAP_PERU_DEPARTMENTS.find(
-      (d) =>
-        String(d.name || "").toUpperCase() === String(item.department || "").toUpperCase() ||
-        String(d.cleanName || "").toUpperCase() === String(item.department || "").toUpperCase()
-    );
+    if (!item) return;
     setAddressForm((prev) => ({
       ...prev,
       County: String(item.district || "").toUpperCase(),
       Block: String(item.district || "").toUpperCase() || prev.Block,
       City: String(item.province || "").toUpperCase() || prev.City,
-      State: deptMatch?.code || prev.State,
+      State: item.departmentCode || prev.State,
       ZipCode: item.ubigeo || prev.ZipCode,
     }));
-    setShowDistrictMenu(false);
   };
 
   const handleDistrictChange = (val) => {
     const rawDist = String(val || "");
     const upperDist = rawDist.toUpperCase();
-    const ubigeoMatch = getUbigeoByDistrict(upperDist);
-    setAddressForm((prev) => ({
-      ...prev,
-      County: rawDist,
-      Block: upperDist || prev.Block,
-      ...(ubigeoMatch?.ubigeo ? { ZipCode: ubigeoMatch.ubigeo } : {}),
-    }));
+    setAddressForm((prev) => {
+      const ubigeoMatch = findByLocation({
+        departmentCode: prev.State,
+        province: prev.City,
+        district: upperDist,
+      });
+      return {
+        ...prev,
+        County: rawDist,
+        Block: upperDist || prev.Block,
+        ...(ubigeoMatch?.ubigeo
+          ? {
+              ZipCode: ubigeoMatch.ubigeo,
+              City: ubigeoMatch.province || prev.City,
+              State: ubigeoMatch.departmentCode || prev.State,
+            }
+          : {}),
+      };
+    });
   };
 
   const handleZipCodeChange = (val) => {
     const cleanZip = String(val || "").replace(/\D/g, "").slice(0, 6);
-    const matched = cleanZip.length === 6
-      ? UBIGEO_DISTRICTS.find((d) => String(d.ubigeo) === cleanZip)
-      : null;
+    const matched = cleanZip.length === 6 ? findByUbigeo(cleanZip) : null;
     setAddressForm((prev) => ({
       ...prev,
       ZipCode: cleanZip,
-      ...(matched ? { County: matched.district, City: matched.province, Block: matched.district } : {}),
+      ...(matched
+        ? {
+            State: matched.departmentCode || prev.State,
+            City: matched.province || prev.City,
+            County: matched.district,
+            Block: matched.district,
+          }
+        : {}),
     }));
   };
 
@@ -1491,7 +1506,7 @@ export default function EditBusinessPartnerModal({
                             onChange={(e) => !addressLocked && handleDepartmentChange(e.target.value)}
                             {...addrSelectProps}
                           >
-                            {SAP_PERU_DEPARTMENTS.map((dept) => (
+                            {sapDepartments.map((dept) => (
                               <option key={dept.code} value={dept.code}>
                                 {dept.code} - {dept.name}
                               </option>
@@ -1507,10 +1522,7 @@ export default function EditBusinessPartnerModal({
                             size="sm"
                             borderRadius="md"
                             value={addressForm.City}
-                            onChange={(e) =>
-                              !addressLocked &&
-                              setAddressForm((p) => ({ ...p, City: e.target.value.toUpperCase() }))
-                            }
+                            onChange={(e) => !addressLocked && handleProvinceChange(e.target.value)}
                             {...addrSelectProps}
                           >
                             {addressForm.City && !availableProvinces.includes(addressForm.City) && (
@@ -1528,73 +1540,21 @@ export default function EditBusinessPartnerModal({
                           <FormLabel fontSize="xs" fontWeight="700" color="gray.700" minH={{ base: "auto", sm: "20px" }} display="flex" alignItems="flex-end" mb={1}>
                             Distrito
                           </FormLabel>
-                          <Input
+                          <SapDistrictCombobox
                             size="sm"
-                            borderRadius="md"
-                            autoComplete="off"
-                            textTransform="uppercase"
                             placeholder="Buscar distrito..."
                             value={addressForm.County}
-                            onFocus={() => {
-                              if (!addressLocked) setShowDistrictMenu(true);
-                            }}
-                            onBlur={() => {
-                              setTimeout(() => setShowDistrictMenu(false), 150);
-                            }}
-                            onChange={(e) => {
-                              if (addressLocked) return;
-                              handleDistrictChange(e.target.value);
-                              setShowDistrictMenu(true);
-                            }}
-                            {...addrFieldProps}
+                            onChangeText={handleDistrictChange}
+                            onSelectOption={handleSelectDistrictOption}
+                            departmentCode={addressForm.State || "15"}
+                            province={addressForm.City}
+                            searchDistricts={searchDistricts}
+                            getDistricts={getDistricts}
+                            isSapLoaded={isUbigeoSapLoaded}
+                            isLoading={isLoadingUbigeos}
+                            isLocked={addressLocked}
+                            inputProps={addrFieldProps}
                           />
-                          {!addressLocked && showDistrictMenu && filteredDistricts.length > 0 && (
-                            <Box
-                              position="absolute"
-                              top="100%"
-                              left={0}
-                              right={0}
-                              mt={1}
-                              bg="white"
-                              border="1px solid"
-                              borderColor="#86efac"
-                              borderRadius="lg"
-                              boxShadow="lg"
-                              zIndex={30}
-                              maxH="180px"
-                              overflowY="auto"
-                              py={1}
-                            >
-                              {filteredDistricts.map((item) => (
-                                <Flex
-                                  key={item.ubigeo}
-                                  px={2.5}
-                                  py={1.5}
-                                  justify="space-between"
-                                  align="center"
-                                  gap={2}
-                                  cursor="pointer"
-                                  _hover={{ bg: "#f0fdf4" }}
-                                  onMouseDown={(ev) => {
-                                    ev.preventDefault();
-                                    handleSelectDistrictOption(item);
-                                  }}
-                                >
-                                  <Box minW="0" flex="1">
-                                    <Text fontSize="xs" fontWeight="700" color="gray.800" isTruncated>
-                                      {item.district}
-                                    </Text>
-                                    <Text fontSize="9.5px" color="gray.500" isTruncated>
-                                      {item.province} • {item.department}
-                                    </Text>
-                                  </Box>
-                                  <Badge bg="#dcfce7" color="#166534" fontSize="9px" px={1.5} borderRadius="sm" flexShrink={0}>
-                                    {item.ubigeo}
-                                  </Badge>
-                                </Flex>
-                              ))}
-                            </Box>
-                          )}
                         </FormControl>
 
                         <FormControl display="flex" flexDirection="column" justifyContent="space-between">
@@ -1604,7 +1564,7 @@ export default function EditBusinessPartnerModal({
                             </FormLabel>
                             {addressForm.ZipCode && (
                               <Badge bg="#dcfce7" color="#166534" fontSize="8.5px" px={1} borderRadius="sm">
-                                AUTO
+                                {isUbigeoSapLoaded ? "SAP" : "AUTO"}
                               </Badge>
                             )}
                           </Flex>
@@ -1612,6 +1572,7 @@ export default function EditBusinessPartnerModal({
                             size="sm"
                             borderRadius="md"
                             placeholder="150141"
+                            maxLength={6}
                             value={addressForm.ZipCode}
                             onChange={(e) => !addressLocked && handleZipCodeChange(e.target.value)}
                             {...addrFieldProps}

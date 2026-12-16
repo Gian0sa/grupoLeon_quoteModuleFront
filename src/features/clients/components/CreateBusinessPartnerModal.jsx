@@ -46,19 +46,12 @@ import {
   FiSearch,
   FiRotateCcw,
 } from "react-icons/fi";
-import { createClient, checkClientExists, fetchSapStates, consultSunatRuc, consultSunatDni } from "../services/clientService";
+import { createClient, checkClientExists, consultSunatRuc, consultSunatDni } from "../services/clientService";
 import { getPaymentType } from "../../quotes/services/quoteService";
 import { useDebounce } from "../../../shared/hooks/useDebounce";
-import {
-  SAP_PERU_DEPARTMENTS,
-  PERU_DEPARTMENTS,
-  getDepartmentByCode,
-  getDepartmentByName,
-  getProvincesByDepartment,
-  UBIGEO_DISTRICTS,
-  getUbigeoByDistrict,
-  parseSunatPersonName,
-} from "../../../shared/utils/ubigeoData";
+import { parseSunatPersonName } from "../../../shared/utils/ubigeoData";
+import { useSapUbigeoCatalog } from "../hooks/useSapUbigeoCatalog";
+import SapDistrictCombobox from "./SapDistrictCombobox";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { useSellersData } from "../../auth/hooks/queries/authQueries";
 import { useIsAdmin } from "../../../shared/utils/permissions";
@@ -207,7 +200,18 @@ export default function CreateBusinessPartnerModal({
   );
 
   const [paymentTermsList, setPaymentTermsList] = useState([]);
-  const [sapDepartments, setSapDepartments] = useState(SAP_PERU_DEPARTMENTS);
+  const {
+    departments: sapDepartments,
+    isSapLoaded: isUbigeoSapLoaded,
+    isLoading: isLoadingUbigeos,
+    resolveDepartmentCode,
+    getDepartmentByCode,
+    getProvinces,
+    getDistricts,
+    searchDistricts,
+    findByUbigeo,
+    findByLocation,
+  } = useSapUbigeoCatalog({ enabled: isOpen });
 
   // Estados de control
   const [isCheckingExists, setIsCheckingExists] = useState(false);
@@ -228,12 +232,6 @@ export default function CreateBusinessPartnerModal({
       getPaymentType().then((terms) => {
         if (Array.isArray(terms) && terms.length > 0) {
           setPaymentTermsList(terms);
-        }
-      });
-
-      fetchSapStates().then((states) => {
-        if (Array.isArray(states) && states.length > 0) {
-          setSapDepartments(states);
         }
       });
 
@@ -468,23 +466,34 @@ export default function CreateBusinessPartnerModal({
           if (data.estado) setContribState(data.estado.toUpperCase());
           if (data.condicion) setContribCondition(data.condicion.toUpperCase());
 
-          if (data.departamento) {
-            const depUpper = data.departamento.toUpperCase();
-            const found = (sapDepartments || SAP_PERU_DEPARTMENTS).find(
-              (d) => d.name.toUpperCase() === depUpper || depUpper.includes(d.name.toUpperCase())
-            );
-            if (found) {
-              setDepartmentCode(found.code);
-              setDepartment(found.name);
+          // Alinear ubicación SUNAT contra tabla oficial @VS_CE13 de SAP
+          const sunatUbiMatch =
+            (data.ubigeo && findByUbigeo(data.ubigeo)) ||
+            findByLocation({
+              ubigeo: data.ubigeo,
+              department: data.departamento,
+              province: data.provincia,
+              district: data.distrito,
+            });
+          if (sunatUbiMatch) {
+            setDepartmentCode(sunatUbiMatch.departmentCode);
+            setDepartment(sunatUbiMatch.department);
+            setProvince(sunatUbiMatch.province);
+            setDistrict(sunatUbiMatch.district);
+            setZipCode(sunatUbiMatch.ubigeo);
+          } else {
+            if (data.departamento) {
+              const code = resolveDepartmentCode(data.departamento);
+              const found = code ? getDepartmentByCode(code) : null;
+              if (found) {
+                setDepartmentCode(found.code);
+                setDepartment(found.name);
+              }
             }
+            if (data.provincia) setProvince(data.provincia.toUpperCase());
+            if (data.distrito) setDistrict(data.distrito.toUpperCase());
+            if (data.ubigeo) setZipCode(String(data.ubigeo).trim());
           }
-          if (data.provincia) setProvince(data.provincia.toUpperCase());
-          if (data.distrito) {
-            setDistrict(data.distrito.toUpperCase());
-            const matchUbi = getUbigeoByDistrict(data.distrito.toUpperCase());
-            if (matchUbi?.ubigeo) setZipCode(matchUbi.ubigeo);
-          }
-          if (data.ubigeo) setZipCode(data.ubigeo);
 
           toast({
             title: "Datos de SUNAT obtenidos",
@@ -521,23 +530,34 @@ export default function CreateBusinessPartnerModal({
           }
 
           if (data.direccion && data.direccion !== "-") setAddress(data.direccion.toUpperCase());
-          if (data.departamento) {
-            const depUpper = data.departamento.toUpperCase();
-            const found = (sapDepartments || SAP_PERU_DEPARTMENTS).find(
-              (d) => d.name.toUpperCase() === depUpper || depUpper.includes(d.name.toUpperCase())
-            );
-            if (found) {
-              setDepartmentCode(found.code);
-              setDepartment(found.name);
+          // Alinear ubicación RENIEC/SUNAT contra tabla oficial @VS_CE13 de SAP
+          const dniUbiMatch =
+            (data.ubigeo && data.ubigeo !== "-" && findByUbigeo(data.ubigeo)) ||
+            findByLocation({
+              ubigeo: data.ubigeo !== "-" ? data.ubigeo : "",
+              department: data.departamento,
+              province: data.provincia,
+              district: data.distrito,
+            });
+          if (dniUbiMatch) {
+            setDepartmentCode(dniUbiMatch.departmentCode);
+            setDepartment(dniUbiMatch.department);
+            setProvince(dniUbiMatch.province);
+            setDistrict(dniUbiMatch.district);
+            setZipCode(dniUbiMatch.ubigeo);
+          } else {
+            if (data.departamento) {
+              const code = resolveDepartmentCode(data.departamento);
+              const found = code ? getDepartmentByCode(code) : null;
+              if (found) {
+                setDepartmentCode(found.code);
+                setDepartment(found.name);
+              }
             }
+            if (data.provincia) setProvince(data.provincia.toUpperCase());
+            if (data.distrito) setDistrict(data.distrito.toUpperCase());
+            if (data.ubigeo && data.ubigeo !== "-") setZipCode(String(data.ubigeo).trim());
           }
-          if (data.provincia) setProvince(data.provincia.toUpperCase());
-          if (data.distrito) {
-            setDistrict(data.distrito.toUpperCase());
-            const matchUbi = getUbigeoByDistrict(data.distrito.toUpperCase());
-            if (matchUbi?.ubigeo) setZipCode(matchUbi.ubigeo);
-          }
-          if (data.ubigeo && data.ubigeo !== "-") setZipCode(data.ubigeo);
 
           toast({
             title: "Datos de RENIEC/SUNAT obtenidos",
@@ -570,10 +590,24 @@ export default function CreateBusinessPartnerModal({
     }
   };
 
+  const handleSelectDistrictOption = (item) => {
+    if (!item) return;
+    setDistrict(item.district);
+    setZipCode(item.ubigeo || "");
+    if (item.departmentCode) setDepartmentCode(item.departmentCode);
+    if (item.department) setDepartment(item.department);
+    if (item.province) setProvince(item.province);
+  };
+
   const handleDistrictChange = (value) => {
-    const upper = value.toUpperCase();
+    const upper = String(value || "").toUpperCase();
     setDistrict(upper);
-    const match = getUbigeoByDistrict(upper);
+    const match = findByLocation({
+      departmentCode,
+      department,
+      province,
+      district: upper,
+    });
     if (match) {
       setZipCode(match.ubigeo);
       if (match.departmentCode) setDepartmentCode(match.departmentCode);
@@ -583,16 +617,26 @@ export default function CreateBusinessPartnerModal({
   };
 
   const handleZipCodeChange = (value) => {
-    setZipCode(value);
-    const clean = String(value || "").trim();
+    const clean = String(value || "").replace(/\D/g, "").slice(0, 6);
+    setZipCode(clean);
+    if (clean.length === 6) {
+      const exactUbi = findByUbigeo(clean);
+      if (exactUbi) {
+        setDepartmentCode(exactUbi.departmentCode);
+        setDepartment(exactUbi.department);
+        setProvince(exactUbi.province);
+        setDistrict(exactUbi.district);
+        return;
+      }
+    }
     if (clean.length >= 2) {
       const prefix = clean.slice(0, 2);
       const dept = getDepartmentByCode(prefix);
       if (dept && dept.code !== departmentCode) {
         setDepartmentCode(dept.code);
         setDepartment(dept.name);
-        const provs = getProvincesByDepartment(dept.code);
-        if (provs && provs.length > 0 && (!province || !provs.includes(province))) {
+        const provs = getProvinces(dept.code);
+        if (provs.length > 0 && (!province || !provs.includes(province))) {
           setProvince(provs[0]);
         }
       }
@@ -600,26 +644,50 @@ export default function CreateBusinessPartnerModal({
   };
 
   const availableProvinces = useMemo(() => {
-    return getProvincesByDepartment(departmentCode || department);
-  }, [departmentCode, department]);
+    return getProvinces(departmentCode || department);
+  }, [getProvinces, departmentCode, department]);
 
   const handleDepartmentChange = (selectedCode) => {
     if (!selectedCode) {
       setDepartmentCode("");
       setDepartment("");
       setProvince("");
+      setDistrict("");
+      setZipCode("");
       return;
     }
-    const dept = (sapDepartments && sapDepartments.find((d) => d.code === selectedCode)) || SAP_PERU_DEPARTMENTS.find((d) => d.code === selectedCode) || getDepartmentByCode(selectedCode);
+    const dept = getDepartmentByCode(selectedCode);
     const deptName = dept ? dept.name : "";
     const deptCode = dept ? dept.code : selectedCode;
     setDepartmentCode(deptCode);
     setDepartment(deptName);
-    const provs = getProvincesByDepartment(deptCode);
-    if (provs && provs.length > 0) {
-      setProvince(provs[0]);
+    const provs = getProvinces(deptCode);
+    const nextProv = provs.length > 0 ? provs[0] : "";
+    setProvince(nextProv);
+    // Limpiar distrito/ubigeo si ya no pertenecen al nuevo departamento
+    if (zipCode && !String(zipCode).startsWith(deptCode)) {
+      setDistrict("");
+      setZipCode("");
+    }
+  };
+
+  const handleProvinceChange = (selectedProvince) => {
+    const nextProv = String(selectedProvince || "").toUpperCase();
+    setProvince(nextProv);
+    if (!nextProv) {
+      setDistrict("");
+      setZipCode("");
+      return;
+    }
+    const validDists = getDistricts(departmentCode || department, nextProv);
+    const currentMatch = validDists.find(
+      (d) => d.district.toUpperCase() === String(district || "").trim().toUpperCase()
+    );
+    if (currentMatch) {
+      setZipCode(currentMatch.ubigeo);
     } else {
-      setProvince("");
+      setDistrict("");
+      setZipCode("");
     }
   };
 
@@ -751,7 +819,10 @@ export default function CreateBusinessPartnerModal({
         department: department.trim().toUpperCase() || "LIMA",
         province: province.trim().toUpperCase() || "LIMA",
         district: district.trim().toUpperCase() || "LIMA",
-        zipCode: zipCode.trim() || (district ? (getUbigeoByDistrict(district)?.ubigeo || "150140") : "150140"),
+        zipCode:
+          zipCode.trim() ||
+          findByLocation({ departmentCode, department, province, district })?.ubigeo ||
+          "150140",
         phone: phone.trim(),
         phone2: phone2.trim(),
         cellular: cellular.trim() || phone.trim(),
@@ -1343,7 +1414,7 @@ export default function CreateBusinessPartnerModal({
                     bg="white"
                     fontWeight="600"
                   >
-                    {(sapDepartments || SAP_PERU_DEPARTMENTS).map((dept) => (
+                    {sapDepartments.map((dept) => (
                       <option key={dept.code} value={dept.code}>
                         {dept.code} - {dept.name}
                       </option>
@@ -1360,10 +1431,13 @@ export default function CreateBusinessPartnerModal({
                     borderRadius="md"
                     placeholder="-- Seleccionar --"
                     value={province}
-                    onChange={(e) => setProvince(e.target.value.toUpperCase())}
+                    onChange={(e) => handleProvinceChange(e.target.value)}
                     bg="white"
                     fontWeight="600"
                   >
+                    {province && !availableProvinces.includes(province) && (
+                      <option value={province}>{province}</option>
+                    )}
                     {availableProvinces.map((prov) => (
                       <option key={prov} value={prov}>
                         {prov}
@@ -1376,23 +1450,20 @@ export default function CreateBusinessPartnerModal({
                   <FormLabel fontSize="xs" fontWeight="700" color="gray.700" minH={{ base: "auto", sm: "20px" }} display="flex" alignItems="flex-end" mb={1}>
                     Distrito
                   </FormLabel>
-                  <Input
+                  <SapDistrictCombobox
                     size={{ base: "md", md: "sm" }}
-                    borderRadius="md"
                     placeholder="Ej. LA VICTORIA, SURCO"
                     value={district}
-                    onChange={(e) => handleDistrictChange(e.target.value)}
-                    list="peru-districts-list"
-                    bg="white"
-                    fontWeight="600"
+                    onChangeText={handleDistrictChange}
+                    onSelectOption={handleSelectDistrictOption}
+                    departmentCode={departmentCode}
+                    province={province}
+                    searchDistricts={searchDistricts}
+                    getDistricts={getDistricts}
+                    isSapLoaded={isUbigeoSapLoaded}
+                    isLoading={isLoadingUbigeos}
+                    inputProps={{ bg: "white", fontWeight: "600" }}
                   />
-                  <datalist id="peru-districts-list">
-                    {UBIGEO_DISTRICTS.map((item) => (
-                      <option key={item.ubigeo} value={item.district}>
-                        {item.district} ({item.province}) - {item.ubigeo}
-                      </option>
-                    ))}
-                  </datalist>
                 </FormControl>
 
                 <FormControl display="flex" flexDirection="column" justifyContent="space-between">
@@ -1402,7 +1473,7 @@ export default function CreateBusinessPartnerModal({
                     </FormLabel>
                     {zipCode && (
                       <Badge colorScheme="green" fontSize="9px" px={1.5} py={0.5} borderRadius="sm" textTransform="uppercase">
-                        AUTO
+                        {isUbigeoSapLoaded ? "SAP" : "AUTO"}
                       </Badge>
                     )}
                   </Flex>
@@ -1410,6 +1481,7 @@ export default function CreateBusinessPartnerModal({
                     size={{ base: "md", md: "sm" }}
                     borderRadius="md"
                     placeholder="150115"
+                    maxLength={6}
                     value={zipCode}
                     onChange={(e) => handleZipCodeChange(e.target.value)}
                     bg="white"

@@ -38,6 +38,15 @@ export const fetchSapStates = async () => {
   }
 }
 
+/**
+ * Obtiene el catálogo completo de Ubigeos (Departamentos, Provincias, Distritos y GLN)
+ * directamente desde la tabla oficial @VS_CE13 + OCST de SAP Business One.
+ */
+export const fetchSapUbigeoCatalog = async () => {
+  const response = await axiosInstance.get(`/quoteModule/clients/ubigeos`);
+  return response.data;
+}
+
 
 export const checkClientExists = async (documentNumber) => {
   const cleanDoc = String(documentNumber || "").trim().replace(/\D/g, "");
