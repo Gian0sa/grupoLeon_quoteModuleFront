@@ -601,7 +601,7 @@ export function KodoAlternativesModal({
                                 )}
                                 {sm?.isPromo && (
                                   <Badge bg="red.50" color="red.700" border="1px solid" borderColor="red.200" fontSize="10px" fontWeight="800">
-                                    OFERTA SAP{Number(sm?.promoDiscountPct || 0) > 0 ? ` -${Number(sm.promoDiscountPct).toFixed(0)}%` : ""}
+                                    OFERTA SAP{Number(sm?.promoDiscountPct || 0) > 0 ? ` -${Number(sm.promoDiscountPct).toFixed(2)}%` : ""}
                                   </Badge>
                                 )}
                                 {alt.dimensionWarning && (

@@ -181,10 +181,13 @@ export function computeQuoteLinePricing(p = {}, options = {}) {
     const clampedAddDisc = Math.min(0, addDisc);
     totalDisc = Math.max(0, Math.min(specialDisc, Number((specialDisc + clampedAddDisc).toFixed(2))));
   } else if (hasPromoPrice && targetPromoNeto > 0) {
-    // Si el artículo tiene precio de promoción definido, el descuento total es la reducción exacta desde el precio de lista
+    // Si el artículo tiene precio de promoción definido, replicar el redondeo de precio neto a 2 decimales
+    // de SAP B1 (PriceDec=2: ej. 1.50 / 1.18 = 1.271186 -> 1.27 -> 54.48%) al derivar el % total,
+    // preservando abajo el precio promocional exacto con IGV ($1.50) para el cobro total.
     const promoNetWithAddDisc = Number((targetPromoNeto * (1 - addDisc / 100)).toFixed(6));
+    const promoNetSap2 = Number((Math.round((promoNetWithAddDisc + Number.EPSILON) * 100) / 100).toFixed(2));
     totalDisc = listPrice > 0
-      ? Math.min(100, Math.max(0, Number((((listPrice - promoNetWithAddDisc) / listPrice) * 100).toFixed(2))))
+      ? Math.min(100, Math.max(0, Number((((listPrice - promoNetSap2) / listPrice) * 100).toFixed(2))))
       : Number(item.totalDiscountPct || promoInfo?.totalDiscountPct || (sapDisc + promoDisc).toFixed(2));
   } else {
     const rawTotalDisc = sapDisc + promoDisc + addDisc;

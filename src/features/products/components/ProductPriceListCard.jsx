@@ -15,7 +15,7 @@ import { FiPackage, FiChevronRight } from "react-icons/fi";
 import { ArrowLeftRight } from "lucide-react";
 import { motion } from "framer-motion";
 import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
-import { resolveLiveSapPromo } from "../../quotes/utils/discountBreakdown";
+import { resolveLiveSapPromo, computeProductPriceModalMetrics, IGV_FACTOR } from "../../quotes/utils/discountBreakdown";
 
 const MotionBox = motion(Box);
 
@@ -46,22 +46,13 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
 
   const promo = resolveLiveSapPromo(product, promotionsMap, promotionsSapDb);
 
-  // En la Lista de Precios de Productos (Catálogo), los precios mostrados al asesor/cliente incluyen IGV
-  const prvtVal = Number(PRECIO_LISTA_CON_IGV ?? U_TQC_PRVT ?? product.U_TQC_PRVT ?? 0);
-  const precioListaConIgv = Number(prvtVal > 0 ? prvtVal : (PRECIO_LISTA > 0 ? (PRECIO_LISTA * 1.18).toFixed(2) : 0));
-  const prvtDescVal = Number(PRECIO_DESCUENTO_CON_IGV ?? 0);
-  const precioDescConIgv = Number(prvtDescVal > 0 ? prvtDescVal : (PRECIO_DESCUENTO > 0 ? (PRECIO_DESCUENTO * 1.18).toFixed(2) : 0));
-
-  const hasDiscount = DESCUENTO_PCT > 0;
-  const regularPriceConIgv = hasDiscount ? precioDescConIgv : precioListaConIgv;
-  const promoPriceConIgv = promo && (Number(promo.promoPriceConIGV || promo.U_US_PROMO || 0) > 0)
-    ? Number(promo.promoPriceConIGV ?? promo.U_US_PROMO)
-    : null;
+  const {
+    regularPriceConIgv,
+    promoPriceConIgv,
+    baseDiscountPct,
+    displayBaseDiscountPct,
+  } = computeProductPriceModalMetrics(product, promo);
   const finalPriceConIgv = promoPriceConIgv ?? regularPriceConIgv;
-  const totalDiscountPct = promo
-    ? Number(promo.totalDiscountPct || (precioListaConIgv > 0 && promoPriceConIgv ? (((precioListaConIgv - promoPriceConIgv) / precioListaConIgv) * 100).toFixed(2) : DESCUENTO_PCT))
-    : Number(DESCUENTO_PCT || 0);
-  const baseDiscountPct = Number(DESCUENTO_PCT > 0 ? DESCUENTO_PCT : (promo?.discountPct ? (totalDiscountPct - Number(promo.discountPct)).toFixed(2) : 43.3));
   const showDiscountBadge = baseDiscountPct > 0;
 
   const priceColorMap = {
@@ -87,11 +78,11 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
   const getPriceByType = () => {
     switch (tipoPrecio) {
       case "CONTADO": {
-        const pCont = product.PRECIO_CONTADO_CON_IGV ?? (PRECIO_CONTADO ? Number((PRECIO_CONTADO * 1.18).toFixed(2)) : null);
+        const pCont = product.PRECIO_CONTADO_CON_IGV ?? (PRECIO_CONTADO ? Number(PRECIO_CONTADO) * IGV_FACTOR : null);
         return pCont ?? finalPriceConIgv;
       }
       case "CREDITO": {
-        const pCred = product.PRECIO_CREDITO_CON_IGV ?? (PRECIO_CREDITO ? Number((PRECIO_CREDITO * 1.18).toFixed(2)) : null);
+        const pCred = product.PRECIO_CREDITO_CON_IGV ?? (PRECIO_CREDITO ? Number(PRECIO_CREDITO) * IGV_FACTOR : null);
         return pCred ?? finalPriceConIgv;
       }
       default:
@@ -146,7 +137,7 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
               </Badge>
               {showDiscountBadge && (
                 <Badge colorScheme="orange" fontSize="10px" fontWeight="800">
-                  -{baseDiscountPct}% DESC
+                  -{displayBaseDiscountPct}% DESC
                 </Badge>
               )}
               {promo && (

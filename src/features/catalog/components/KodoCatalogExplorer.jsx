@@ -58,6 +58,7 @@ import {
   useKodoDimensionsSearch,
 } from "../hooks/queries/catalogQueries";
 import { KodoAlternativesModal } from "../../products/components/KodoAlternativesModal";
+import { computeNetUnitPercentage } from "../../quotes/utils/discountBreakdown";
 import VehicleHeroCard, { BrandLogoBadge } from "./VehicleHeroCard";
 import BrandOrbitalCarousel from "./BrandOrbitalCarousel";
 import PlateLookupTabPanel from "./PlateLookupTabPanel";
@@ -364,7 +365,12 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCod
   const promoPct = Number(
     sm?.promoDiscountPct ||
       (isPromo && regularPriceConIgv > promoPriceConIgv
-        ? (((regularPriceConIgv - promoPriceConIgv) / regularPriceConIgv) * 100).toFixed(1)
+        ? computeNetUnitPercentage({
+            precioSinIgv: sm?.precioLista,
+            costoSinIgv: sm?.promoPriceNeto ?? sm?.promoPrice,
+            precioConIgv: regularPriceConIgv,
+            costoConIgv: promoPriceConIgv,
+          })
         : 0)
   );
   const displayCode = sm?.sigla || item.codigo;
@@ -474,7 +480,7 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCod
               )}
               {isPromo && (
                 <Badge bg="red.50" color="red.700" border="1px solid" borderColor="red.200" fontSize="9.5px" fontWeight="800">
-                  OFERTA SAP{promoPct > 0 ? ` -${promoPct.toFixed(0)}%` : ""}
+                  OFERTA SAP{promoPct > 0 ? ` -${promoPct.toFixed(2)}%` : ""}
                 </Badge>
               )}
               {item.matchReason && (

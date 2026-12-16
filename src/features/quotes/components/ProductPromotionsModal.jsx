@@ -42,6 +42,7 @@ import { useGetPromotions } from "../hooks/queries/quotesQueries";
 import { fetchActivePromotions } from "../services/promotionService";
 import { useQueryClient } from "@tanstack/react-query";
 import { formatThousands } from "../../../shared/utils/quoteCalculator";
+import { formatUiDecimal2, IGV_FACTOR } from "../utils/discountBreakdown";
 
 export function ProductPromotionsModal({ isOpen, onClose }) {
   const toast = useToast();
@@ -341,8 +342,8 @@ export function ProductPromotionsModal({ isOpen, onClose }) {
                           {paginatedPromotions.map((p) => {
                             const pLista = Number(p.listPrice || 0);
                             const pPromo = Number(p.promoPrice || 0);
-                            const pListaConIgv = Number(p.listPriceConIGV || (pLista * 1.18).toFixed(2));
-                            const pPromoConIgv = Number(p.promoPriceConIGV || (pPromo * 1.18).toFixed(2));
+                            const pListaConIgv = Number(p.listPriceConIGV || (pLista * IGV_FACTOR));
+                            const pPromoConIgv = Number(p.promoPriceConIGV || (pPromo * IGV_FACTOR));
                             const totalDisc = Number(p.totalDiscountPct || 0);
                             const extraDisc = Number(p.discountPct || 0);
                             const stock = Number(p.stock || 0);
@@ -392,11 +393,11 @@ export function ProductPromotionsModal({ isOpen, onClose }) {
                                 <Td py={3} textAlign="center">
                                   <VStack spacing={0.5}>
                                     <Badge bg="#fee2e2" color="#b91c1c" border="1px solid #fca5a5" fontSize="11px" px={2} py={0.5} borderRadius="md" fontWeight="900">
-                                      -{totalDisc}%
+                                      -{formatUiDecimal2(totalDisc)}%
                                     </Badge>
                                     {extraDisc > 0 && (
                                       <Text fontSize="9px" color="gray.500" fontWeight="700">
-                                        (+{extraDisc}% extra)
+                                        (+{formatUiDecimal2(extraDisc)}% extra)
                                       </Text>
                                     )}
                                   </VStack>
@@ -446,8 +447,8 @@ export function ProductPromotionsModal({ isOpen, onClose }) {
                     {paginatedPromotions.map((p) => {
                       const pLista = Number(p.listPrice || 0);
                       const pPromo = Number(p.promoPrice || 0);
-                      const pListaConIgv = Number(p.listPriceConIGV || (pLista * 1.18).toFixed(2));
-                      const pPromoConIgv = Number(p.promoPriceConIGV || (pPromo * 1.18).toFixed(2));
+                      const pListaConIgv = Number(p.listPriceConIGV || (pLista * IGV_FACTOR));
+                      const pPromoConIgv = Number(p.promoPriceConIGV || (pPromo * IGV_FACTOR));
                       const totalDisc = Number(p.totalDiscountPct || 0);
 
                       return (
@@ -469,7 +470,7 @@ export function ProductPromotionsModal({ isOpen, onClose }) {
                               </Text>
                             </Box>
                             <Badge bg="#fee2e2" color="#b91c1c" fontSize="xs" px={2} py={0.5} borderRadius="md" fontWeight="900">
-                              -{totalDisc}%
+                              -{formatUiDecimal2(totalDisc)}%
                             </Badge>
                           </Flex>
 
