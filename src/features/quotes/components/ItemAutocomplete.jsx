@@ -11,11 +11,13 @@ import {
   InputRightElement,
   IconButton,
   Spinner,
+  useToast,
 } from "@chakra-ui/react";
 import { Search, X } from "lucide-react";
 import { useProductsPriceList } from "../../products/hooks/queries/productQueries";
 import { useGetPromotions } from "../hooks/queries/quotesQueries";
-import { resolveLiveSapPromo, formatUiDecimal2 } from "../utils/discountBreakdown";
+import { resolveLiveSapPromo, computeProductPriceModalMetrics, formatUiDecimal2 } from "../utils/discountBreakdown";
+import { getItemSaleAvailability } from "../../../shared/utils/itemSaleAvailability";
 import { useDebounce } from "../../../shared/hooks/useDebounce";
 
 const MIN_CHARS = 2;
@@ -40,6 +42,7 @@ function normalizeString(str) {
  * - Despliegue flotante táctil con indicadores claros de stock y ofertas.
  */
 export default function ItemAutocomplete({ onSelect, isDisabled = false, placeholder, specialPricesMap = {} }) {
+  const toast = useToast();
   const [inputValue, setInputValue] = useState("");
   const [immediateTerm, setImmediateTerm] = useState("");
   const [isOpen, setIsOpen] = useState(false);
@@ -249,6 +252,14 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
         if (item.STOCK_DISPONIBLE !== undefined && item.STOCK_DISPONIBLE !== null) {
           existing.STOCK_DISPONIBLE = item.STOCK_DISPONIBLE;
         }
+        if (item.IS_ACTIVE_FOR_SALE !== undefined) {
+          existing.IS_ACTIVE_FOR_SALE = item.IS_ACTIVE_FOR_SALE;
+          existing.INACTIVE_REASON_CODE = item.INACTIVE_REASON_CODE ?? null;
+          existing.INACTIVE_REASON = item.INACTIVE_REASON ?? null;
+          existing.SAP_VALID = item.SAP_VALID ?? existing.SAP_VALID;
+          existing.SAP_FROZEN = item.SAP_FROZEN ?? existing.SAP_FROZEN;
+          existing.SAP_SALES_ITEM = item.SAP_SALES_ITEM ?? existing.SAP_SALES_ITEM;
+        }
         if (
           item.DESCUENTO_PCT !== undefined &&
           item.DESCUENTO_PCT !== null &&
@@ -293,6 +304,18 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
 
   const handleSelectItem = (r) => {
     if (!r) return;
+    const saleAvailability = getItemSaleAvailability(r);
+    if (!saleAvailability.isAvailableForSale) {
+      toast({
+        title: "Código no apto para la venta",
+        description: `${r.ITEM_CODE || r.SIGLA || "Este artículo"} no está disponible para venta en SAP y no puede agregarse a la cotización.`,
+        status: "warning",
+        duration: 4500,
+        isClosable: true,
+        position: "top",
+      });
+      return;
+    }
     const rawStock = r.STOCK_DISPONIBLE ?? r.Stock ?? r.OnHand;
     const hasValidStock = rawStock !== undefined && rawStock !== null && !isNaN(Number(rawStock));
     const stockVal = hasValidStock ? Number(rawStock) : null;
@@ -499,6 +522,8 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
               const hasValidStock = rawStock !== undefined && rawStock !== null && !isNaN(Number(rawStock));
               const stockVal = hasValidStock ? Number(rawStock) : null;
               const isAgotado = hasValidStock && stockVal === 0;
+              const saleAvailability = getItemSaleAvailability(r);
+              const isUnavailableForSale = !saleAvailability.isAvailableForSale;
 
               const promo = resolveLiveSapPromo(r, promotionsMap, promotionsSapDb);
               const sp =
@@ -510,16 +535,24 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
                   : null) ||
                 (r.isSpecialPrice ? r : null);
               const isHighlighted = index === highlightedIndex;
+              const priceMetrics = isUnavailableForSale ? computeProductPriceModalMetrics(r, promo) : null;
+              const refPriceConIgv = priceMetrics ? (priceMetrics.promoPriceConIgv ?? priceMetrics.regularPriceConIgv) : null;
 
               return (
                 <Box
                   key={r.ITEM_CODE || index}
                   p={{ base: 3, md: 2.5 }}
                   borderBottom="1px solid #f1f5f9"
-                  cursor="pointer"
-                  bg={isHighlighted ? "#f0fdf4" : "white"}
-                  _hover={{ bg: "#f0fdf4" }}
-                  _active={{ bg: "#dcfce7" }}
+                  borderLeft={isUnavailableForSale ? "3px solid #dc2626" : "none"}
+                  cursor={isUnavailableForSale ? "not-allowed" : "pointer"}
+                  opacity={isUnavailableForSale ? 0.92 : 1}
+                  bg={
+                    isUnavailableForSale
+                      ? (isHighlighted ? "#fee2e2" : "#fff5f5")
+                      : (isHighlighted ? "#f0fdf4" : "white")
+                  }
+                  _hover={{ bg: isUnavailableForSale ? "#fee2e2" : "#f0fdf4" }}
+                  _active={{ bg: isUnavailableForSale ? "#fecaca" : "#dcfce7" }}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     handleSelectItem(r);
@@ -542,11 +575,23 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
                   }}
                 >
                   <Flex justify="space-between" align="flex-start" gap={2} mb={1}>
-                    <Text fontSize={{ base: "13px", md: "xs" }} fontWeight="800" color="gray.900" noOfLines={2}>
+                    <Text fontSize={{ base: "13px", md: "xs" }} fontWeight="800" color={isUnavailableForSale ? "gray.700" : "gray.900"} noOfLines={2}>
                       {r.ITEM_NAME}
                     </Text>
                     <HStack spacing={1.5} flexShrink={0}>
-                      {sp ? (
+                      {isUnavailableForSale ? (
+                        <Badge
+                          bg="#dc2626"
+                          color="white"
+                          fontSize="0.65rem"
+                          px={2}
+                          py={0.5}
+                          borderRadius="md"
+                          fontWeight="900"
+                        >
+                          ⛔ NO DISPONIBLE PARA VENTA
+                        </Badge>
+                      ) : sp ? (
                         <Badge
                           bg="teal.600"
                           color="white"
@@ -575,7 +620,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
                   </Flex>
 
                   <HStack spacing={2} wrap="wrap">
-                    <Text fontSize="11px" fontWeight="800" color="#166534" fontFamily="mono">
+                    <Text fontSize="11px" fontWeight="800" color={isUnavailableForSale ? "#991b1b" : "#166534"} fontFamily="mono">
                       {r.ITEM_CODE}
                     </Text>
                     {r.MARCA && (
@@ -588,17 +633,30 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
                         {r.SIGLA}
                       </Badge>
                     )}
-                    <Badge
-                      colorScheme={stockVal > 0 ? "green" : isAgotado ? "red" : "gray"}
-                      fontSize="10px"
-                      px={2}
-                      py={0.2}
-                      borderRadius="md"
-                      fontWeight="800"
-                    >
-                      {stockVal !== null ? `Stock: ${stockVal} und` : (sp && sp.stock !== undefined ? `Stock: ${sp.stock} und` : "Consultando stock")}
-                    </Badge>
-                    {sp && (
+                    {isUnavailableForSale ? (
+                      <>
+                        {Number(refPriceConIgv || 0) > 0 && (
+                          <Badge bg="gray.100" color="gray.700" fontSize="10px" px={2} py={0.2} borderRadius="md" fontWeight="800" fontFamily="mono">
+                            Ref: ${Number(refPriceConIgv).toFixed(2)} c/IGV
+                          </Badge>
+                        )}
+                        <Badge bg="#fee2e2" color="#991b1b" border="1px solid #fca5a5" fontSize="9.5px" px={2} py={0.2} borderRadius="md" fontWeight="800">
+                          No apto para cotización
+                        </Badge>
+                      </>
+                    ) : (
+                      <Badge
+                        colorScheme={stockVal > 0 ? "green" : isAgotado ? "red" : "gray"}
+                        fontSize="10px"
+                        px={2}
+                        py={0.2}
+                        borderRadius="md"
+                        fontWeight="800"
+                      >
+                        {stockVal !== null ? `Stock: ${stockVal} und` : (sp && sp.stock !== undefined ? `Stock: ${sp.stock} und` : "Consultando stock")}
+                      </Badge>
+                    )}
+                    {!isUnavailableForSale && sp && (
                       <Text
                         fontSize="11px"
                         fontWeight="800"
