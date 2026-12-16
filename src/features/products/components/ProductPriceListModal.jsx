@@ -21,6 +21,7 @@ import {
 import { Star, Check, AlertTriangle, ArrowLeftRight, Car } from "lucide-react";
 import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
 import { resolveLiveSapPromo, computeProductPriceModalMetrics } from "../../quotes/utils/discountBreakdown";
+import { getItemSaleAvailability } from "../../../shared/utils/itemSaleAvailability";
 import { prefetchKodoAlternatives } from "../../catalog/hooks/queries/catalogQueries";
 import { KodoAlternativesModal } from "./KodoAlternativesModal";
 
@@ -76,6 +77,7 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
   } = computeProductPriceModalMetrics(product, promo);
 
   const showDiscountBadge = baseDiscountPct > 0;
+  const { isAvailableForSale, badgeText: unavailableBadgeText, reasonLabel } = getItemSaleAvailability(product);
   const currencySymbol = product.CURRENCY === "SOL" || product.MONEDA === "SOL" || product.DocCur === "SOL" ? "S/" : "$";
 
   const formatNumber = (num, decimals = 0) =>
@@ -164,6 +166,39 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
 
         <ModalBody p={0} overflowY="auto">
           <VStack align="stretch" spacing={{ base: 3.5, md: 3 }}>
+            {!isAvailableForSale && (
+              <Box
+                bg="#fef2f2"
+                border="1.5px solid #fca5a5"
+                borderRadius="xl"
+                px={3.5}
+                py={2.5}
+              >
+                <HStack spacing={2.5} align="flex-start">
+                  <Flex
+                    w="22px"
+                    h="22px"
+                    borderRadius="full"
+                    bg="#dc2626"
+                    color="white"
+                    align="center"
+                    justify="center"
+                    flexShrink={0}
+                    mt="1px"
+                  >
+                    <AlertTriangle size={13} strokeWidth={2.5} />
+                  </Flex>
+                  <Box minW="0" flex="1">
+                    <Text fontSize="xs" fontWeight="900" color="#991b1b" textTransform="uppercase">
+                      {unavailableBadgeText}
+                    </Text>
+                    <Text fontSize="11.5px" color="#7f1d1d" fontWeight="600" mt={0.5}>
+                      {reasonLabel || "Este artículo está desactivado en SAP."} El precio se muestra solo como referencia y no puede agregarse a cotizaciones.
+                    </Text>
+                  </Box>
+                </HStack>
+              </Box>
+            )}
             {/* Sección superior: En móvil se apila verticalmente con buena altura, en desktop 2 columnas lado a lado */}
             <Flex
               direction={{ base: "column", md: "row" }}
@@ -396,12 +431,12 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
 
             {/* Barra Inferior: Stock disponible + Acceso a Equivalentes/Vehículos Kodo */}
             <Box
-              bg={Number(STOCK_DISPONIBLE || 0) > 0 ? "#eaf6ee" : "#fef2f2"}
+              bg={isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? "#eaf6ee" : "#fef2f2"}
               borderRadius="xl"
               py={{ base: 2.5, md: 2.5 }}
               px={{ base: 3, sm: 3.5 }}
               border="1px solid"
-              borderColor={Number(STOCK_DISPONIBLE || 0) > 0 ? "#d1fae5" : "#fecaca"}
+              borderColor={isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? "#d1fae5" : "#fecaca"}
             >
               <Flex
                 direction={{ base: "column", sm: "row" }}
@@ -414,13 +449,13 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
                     w="24px"
                     h="24px"
                     borderRadius="full"
-                    bg={Number(STOCK_DISPONIBLE || 0) > 0 ? "#15803d" : "#dc2626"}
+                    bg={isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? "#15803d" : "#dc2626"}
                     color="white"
                     align="center"
                     justify="center"
                     flexShrink={0}
                   >
-                    {Number(STOCK_DISPONIBLE || 0) > 0 ? (
+                    {isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? (
                       <Check size={15} strokeWidth={3} />
                     ) : (
                       <AlertTriangle size={14} strokeWidth={2.5} />
@@ -429,13 +464,13 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
                   <Text
                     fontSize={{ base: "13.5px", sm: "15px" }}
                     fontWeight="800"
-                    color={Number(STOCK_DISPONIBLE || 0) > 0 ? "#0f291e" : "#7f1d1d"}
+                    color={isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? "#0f291e" : "#7f1d1d"}
                     whiteSpace="nowrap"
                   >
-                    Stock disponible:
+                    {!isAvailableForSale ? "Estado comercial:" : "Stock disponible:"}
                   </Text>
                   <Badge
-                    bg={Number(STOCK_DISPONIBLE || 0) > 0 ? "#14532d" : "#b91c1c"}
+                    bg={isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? "#14532d" : "#b91c1c"}
                     color="white"
                     fontSize={{ base: "12px", sm: "13px" }}
                     fontWeight="900"
@@ -445,7 +480,7 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
                     whiteSpace="nowrap"
                     flexShrink={0}
                   >
-                    {formatNumber(STOCK_DISPONIBLE)} UND.
+                    {!isAvailableForSale ? "NO DISPONIBLE PARA VENTA" : `${formatNumber(STOCK_DISPONIBLE)} UND.`}
                   </Badge>
                 </HStack>
 
@@ -454,18 +489,18 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
                   h="32px"
                   px={3.5}
                   leftIcon={
-                    Number(STOCK_DISPONIBLE || 0) > 0 ? (
+                    isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? (
                       <Car size={15} />
                     ) : (
                       <ArrowLeftRight size={15} />
                     )
                   }
-                  bg={Number(STOCK_DISPONIBLE || 0) > 0 ? "white" : "#126C36"}
-                  color={Number(STOCK_DISPONIBLE || 0) > 0 ? "#0e572b" : "white"}
+                  bg={isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? "white" : "#126C36"}
+                  color={isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? "#0e572b" : "white"}
                   border="1px solid"
-                  borderColor={Number(STOCK_DISPONIBLE || 0) > 0 ? "green.400" : "#126C36"}
+                  borderColor={isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? "green.400" : "#126C36"}
                   _hover={{
-                    bg: Number(STOCK_DISPONIBLE || 0) > 0 ? "green.50" : "#0e572b",
+                    bg: isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0 ? "green.50" : "#0e572b",
                   }}
                   borderRadius="lg"
                   fontSize="xs"
@@ -473,9 +508,11 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
                   onClick={onAltOpen}
                   flexShrink={0}
                 >
-                  {Number(STOCK_DISPONIBLE || 0) > 0
-                    ? "Vehículos y equivalentes"
-                    : "Ver equivalentes con stock"}
+                  {!isAvailableForSale
+                    ? "Ver reemplazos disponibles"
+                    : Number(STOCK_DISPONIBLE || 0) > 0
+                      ? "Vehículos y equivalentes"
+                      : "Ver equivalentes con stock"}
                 </Button>
               </Flex>
             </Box>

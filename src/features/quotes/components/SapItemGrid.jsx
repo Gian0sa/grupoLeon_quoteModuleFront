@@ -10,6 +10,7 @@ import { DiscountPopoverModal } from "./DiscountPopoverModal";
 import { ClientSpecialPricesModal } from "./ClientSpecialPricesModal";
 import { TaxOnlyConfirmModal } from "./TaxOnlyConfirmModal";
 import { KodoAlternativesModal } from "../../products/components/KodoAlternativesModal";
+import { getItemSaleAvailability } from "../../../shared/utils/itemSaleAvailability";
 import { buildQuoteItemFromSapMatch } from "../../catalog/services/kodoBridgeServices";
 import PackagingHelper from "./PackagingHelper";
 import { useIsAdmin } from "../../../shared/utils/permissions";
@@ -363,6 +364,18 @@ export default function SapItemGrid({
 
   const handleItemSelect = (selectedItem) => {
     if (isReadOnly || !selectedItem) return;
+    const saleCheck = getItemSaleAvailability(selectedItem);
+    if (!saleCheck.isAvailableForSale) {
+      toast({
+        title: "Código no apto para la venta",
+        description: `${selectedItem.id || selectedItem.code || "Este artículo"} está desactivado o no disponible para venta en SAP.`,
+        status: "warning",
+        duration: 4500,
+        isClosable: true,
+        position: "top",
+      });
+      return;
+    }
     const itemId = selectedItem.id || selectedItem.code;
     const sp = specialPricesMap[itemId] || specialPricesMap[selectedItem.code] || null;
     const isSpecial = Boolean(selectedItem.isSpecialPrice || sp);

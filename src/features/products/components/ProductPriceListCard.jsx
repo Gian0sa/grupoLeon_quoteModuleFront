@@ -16,6 +16,7 @@ import { ArrowLeftRight } from "lucide-react";
 import { motion } from "framer-motion";
 import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
 import { resolveLiveSapPromo, computeProductPriceModalMetrics, IGV_FACTOR } from "../../quotes/utils/discountBreakdown";
+import { getItemSaleAvailability } from "../../../shared/utils/itemSaleAvailability";
 
 const MotionBox = motion(Box);
 
@@ -91,17 +92,18 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
   };
 
   const selectedPrice = getPriceByType();
-  const isAvailable = Number(STOCK_DISPONIBLE || 0) > 0;
+  const { isAvailableForSale, badgeText: unavailableBadgeText } = getItemSaleAvailability(product);
+  const isAvailable = isAvailableForSale && Number(STOCK_DISPONIBLE || 0) > 0;
 
   return (
     <>
       <MotionBox
         whileHover={{ y: -2, boxShadow: "0 8px 25px rgba(0, 0, 0, 0.06)" }}
         whileTap={{ scale: 0.99 }}
-        bg="white"
+        bg={!isAvailableForSale ? "#fffafa" : "white"}
         borderRadius="2xl"
         border="1.5px solid"
-        borderColor="gray.100"
+        borderColor={!isAvailableForSale ? "red.200" : "gray.100"}
         p={{ base: 3, sm: 4 }}
         mb={2}
         cursor="pointer"
@@ -135,6 +137,20 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
               <Badge bg="gray.100" color="gray.700" px={2} py={0.5} borderRadius="md" fontSize="11px" fontWeight="700">
                 #{ITEM_CODE}
               </Badge>
+              {!isAvailableForSale && (
+                <Badge
+                  bg="#dc2626"
+                  color="white"
+                  px={2.5}
+                  py={0.5}
+                  borderRadius="md"
+                  fontSize="10.5px"
+                  fontWeight="900"
+                  letterSpacing="0.2px"
+                >
+                  ⛔ {unavailableBadgeText.toUpperCase()}
+                </Badge>
+              )}
               {showDiscountBadge && (
                 <Badge colorScheme="orange" fontSize="10px" fontWeight="800">
                   -{displayBaseDiscountPct}% DESC
@@ -166,7 +182,11 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
                   onAltOpen();
                 }}
               >
-                {!isAvailable ? "Sin stock · Ver reemplazos y vehículos" : "Equivalentes y vehículos"}
+                {!isAvailableForSale
+                  ? "No disponible · Ver reemplazos y vehículos"
+                  : !isAvailable
+                    ? "Sin stock · Ver reemplazos y vehículos"
+                    : "Equivalentes y vehículos"}
               </Button>
             </HStack>
           </VStack>
@@ -195,23 +215,41 @@ export function ProductPriceListCard({ product, tipoPrecio }) {
               </Text>
             </VStack>
 
-            {/* Stock Badge */}
-            <Badge
-              bg={isAvailable ? "green.600" : "red.500"}
-              color="white"
-              fontSize="11px"
-              px={3}
-              py={1.5}
-              borderRadius="xl"
-              fontWeight="800"
-              display="flex"
-              alignItems="center"
-              gap={1.5}
-              boxShadow="sm"
-            >
-              <Icon as={FiPackage} boxSize={3.5} />
-              <Text>{formatNumber(STOCK_DISPONIBLE, 0)} UNID.</Text>
-            </Badge>
+            {/* Stock / Estado de Venta Badge */}
+            {!isAvailableForSale ? (
+              <Badge
+                bg="red.600"
+                color="white"
+                fontSize="10.5px"
+                px={3}
+                py={1.5}
+                borderRadius="xl"
+                fontWeight="800"
+                display="flex"
+                alignItems="center"
+                gap={1.5}
+                boxShadow="sm"
+              >
+                <Text>NO APTO VENTA</Text>
+              </Badge>
+            ) : (
+              <Badge
+                bg={isAvailable ? "green.600" : "red.500"}
+                color="white"
+                fontSize="11px"
+                px={3}
+                py={1.5}
+                borderRadius="xl"
+                fontWeight="800"
+                display="flex"
+                alignItems="center"
+                gap={1.5}
+                boxShadow="sm"
+              >
+                <Icon as={FiPackage} boxSize={3.5} />
+                <Text>{formatNumber(STOCK_DISPONIBLE, 0)} UNID.</Text>
+              </Badge>
+            )}
 
             <Icon as={FiChevronRight} color="gray.400" boxSize={5} display={{ base: "none", sm: "block" }} />
           </HStack>
