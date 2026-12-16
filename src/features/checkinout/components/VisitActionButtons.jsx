@@ -8,8 +8,6 @@ export function VisitActionButtons({
     isPending,
     selectedClient,
     activeVisit,
-    contactUpdateAlert,
-    onOpenUpdateClient,
     onCheckIn,
     onCheckOut,
 }) {
@@ -40,23 +38,6 @@ export function VisitActionButtons({
             </Flex>
 
             <VStack spacing={2.5}>
-                {!hasActiveCheckIn && contactUpdateAlert?.hasSellerData && (
-                    <Flex
-                        w="full"
-                        px={3}
-                        py={2}
-                        bg="#fffbeb"
-                        border="1px solid"
-                        borderColor="#f59e0b"
-                        borderRadius="xl"
-                        align="center"
-                        justify="center"
-                    >
-                        <Text fontSize="11px" fontWeight="700" color="#92400e" lineHeight="1.2" textAlign="center">
-                            Actualiza el contacto del cliente para Check-In
-                        </Text>
-                    </Flex>
-                )}
                 {!hasActiveCheckIn && (
                     <Button
                         bg="linear-gradient(135deg, #14532d 0%, #166534 50%, #15803d 100%)"

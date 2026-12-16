@@ -237,20 +237,6 @@ export default function VisitLogPage() {
     }, [hasActiveCheckIn, activeVisit, selectedClient]);
 
     const handleSubmit = (type) => {
-        if (type === "IN" && sellerContactDetection.hasSellerData) {
-            toast({
-                title: "Actualiza los datos del cliente",
-                description: sellerContactDetection.shortReasonText || "Reemplaza el correo/teléfono de vendedor antes de Check-In.",
-                status: "warning",
-                duration: 3500,
-                isClosable: true,
-                position: "top",
-                containerStyle: { maxWidth: "340px" },
-            });
-            setIsEditClientModalOpen(true);
-            return;
-        }
-
         submit(type, {
             onSuccess: async (_, type) => {
                 draftCompletedRef.current = true;
@@ -359,8 +345,6 @@ export default function VisitLogPage() {
                             isPending={isPending}
                             selectedClient={selectedClient}
                             activeVisit={activeVisit}
-                            contactUpdateAlert={sellerContactDetection}
-                            onOpenUpdateClient={() => setIsEditClientModalOpen(true)}
                             onCheckIn={() => handleSubmit("IN")}
                             onCheckOut={() => handleSubmit("OUT")}
                             onNavigateHistory={handleNavigateHistory}
