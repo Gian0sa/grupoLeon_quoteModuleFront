@@ -18,7 +18,6 @@ import {
   Input,
   InputGroup,
   InputLeftElement,
-  Textarea,
   Select,
   FormControl,
   FormLabel,
@@ -65,6 +64,7 @@ import {
   isSellerEmail,
   isSellerPhone,
 } from "../utils/sellerContactDetector";
+import ClientContactsSection from "./ClientContactsSection";
 import {
   SAP_PERU_DEPARTMENTS,
   getProvincesByDepartment,
@@ -678,6 +678,21 @@ export default function EditBusinessPartnerModal({
       setErrorMsg(getApiErrorMsg(err, "No se pudo actualizar el cliente en SAP B1."));
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleInlineContactsSynced = (updatedProfile) => {
+    if (!updatedProfile) return;
+    queryClient.setQueryData(["clientSapProfile", cardCode], (prev) => ({
+      ...(prev || {}),
+      profile: updatedProfile,
+    }));
+    queryClient.invalidateQueries({ queryKey: ["clientSapProfile", updatedProfile.CardCode || cardCode] });
+    queryClient.invalidateQueries({ queryKey: ["client"] });
+    queryClient.invalidateQueries({ queryKey: ["clientByName"] });
+
+    if (typeof onClientSynced === "function") {
+      onClientSynced(updatedProfile);
     }
   };
 
@@ -1721,37 +1736,15 @@ export default function EditBusinessPartnerModal({
                     />
                   </FormControl>
                 </Grid>
-
-                {!contactOnlyMode && (
-                <FormControl mt={3}>
-                  <Flex justify="space-between" align="center" mb={1}>
-                    <FormLabel fontSize="xs" fontWeight="700" color="gray.700" m={0}>
-                      Comentarios u Observaciones Comerciales
-                    </FormLabel>
-                    {isEditing && (
-                      <Text fontSize="10px" color={headerForm.Notes.length >= 100 ? "orange.600" : "gray.400"} fontWeight="600">
-                        {headerForm.Notes.length}/100 máx. SAP
-                      </Text>
-                    )}
-                  </Flex>
-                  <Textarea
-                    size="sm"
-                    borderRadius="md"
-                    rows={2}
-                    maxLength={100}
-                    placeholder="Observaciones de despacho, horarios de atención..."
-                    value={headerForm.Notes}
-                    onChange={(e) => {
-                      if (!fieldsLocked) {
-                        hasUserEditedRef.current = true;
-                        setHeaderForm((p) => ({ ...p, Notes: e.target.value }));
-                      }
-                    }}
-                    {...fieldProps}
-                  />
-                </FormControl>
-                )}
               </Box>
+
+              {/* ── CONTACTOS ADICIONALES / PERSONAS DE CONTACTO (CONTACTEMPLOYEES) ── */}
+              <ClientContactsSection
+                cardCode={sapProfile?.CardCode || cardCode}
+                sapProfile={sapProfile}
+                onProfileSynced={handleInlineContactsSynced}
+                compact={contactOnlyMode}
+              />
 
               {/* Inactivar / Reactivar seguro */}
               {!contactOnlyMode && (

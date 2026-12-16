@@ -14,16 +14,24 @@ import {
 import ClientAutocomplete from "./ClientAutocomplete";
 import AddContactPersonModal from "./AddContactPersonModal";
 import { mergeUpdatedSapProfileIntoClient } from "../../clients/utils/clientUpdateDiff";
+import { detectSellerContactInClient } from "../../clients/utils/sellerContactDetector";
 import SapItemGrid from "./SapItemGrid";
 import { NewSellTerms } from "./NewSellTerms";
 import { SapQuoteDocumentModal } from "./SapQuoteDocumentModal";
 import { resolveUserProfileTitle, acquireQuoteLock, releaseQuoteLock, checkQuoteLock } from "../services/quoteLockService";
+import {
+  getTabEditSessionId,
+  acquireDraftEditLock,
+  releaseDraftEditLock,
+  takeoverDraftEditLock,
+  buildDraftAliasKeys,
+} from "../services/draftEditLockService";
 import { SapPayloadJsonModal } from "./SapPayloadJsonModal";
 import { ObserveReasonModal } from "./ObserveReasonModal";
 import { RejectReasonModal } from "./RejectReasonModal";
 import { OrderTimelineBar, OrderChecklist } from "./OrderProgressTracker";
 import { useQueryClient } from "@tanstack/react-query";
-import { createQuote, updateQuote, getNextDocNumber, warmUpUserSapSession } from "../services/quoteService";
+import { createQuote, updateQuote, getQuoteById, getNextDocNumber, warmUpUserSapSession } from "../services/quoteService";
 import { useQuoteStore, normalizeQuoteClient, getDefaultDeliveryDate } from "../stores/quoteStore";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { useExchangeRate } from "../../dashboard/hooks/queries/dashboardQueries";
@@ -219,6 +227,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
   const [isObserveModalOpen, setIsObserveModalOpen] = useState(false);
   const [isRejectModalOpen, setIsRejectModalOpen] = useState(false);
   const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(false);
+  const [isSellerContactModalOpen, setIsSellerContactModalOpen] = useState(false);
   const isExplicitlySubmittingRef = useRef(false);
   const isExplicitlyClearedRef = useRef(false);
   const [lastAutoSavedTime, setLastAutoSavedTime] = useState(null);
@@ -583,9 +592,44 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
   // Por defecto SIEMPRE inicia en false (bloqueado en modo revisión) para proteger la integridad de los datos.
   const [adminForceEditMode, setAdminForceEditMode] = useState(false);
 
-  const isApproved = approvalStatus === "APROBADO_COMERCIAL" || approvalStatus === "APROBADO";
-  const isCancelled = approvalStatus === "ANULADO";
-  const isReadOnly = !adminForceEditMode && (isApproved || isCancelled);
+  // 🛡️ Concurrencia de borradores: evita cruces de datos entre vendedor y administrador o entre 2 pestañas
+  const [draftConflictState, setDraftConflictState] = useState(null);
+  const draftBaseUpdatedAtRef = useRef(null);
+  const [isReloadingDraft, setIsReloadingDraft] = useState(false);
+
+  useEffect(() => {
+    setDraftConflictState(null);
+    draftBaseUpdatedAtRef.current = null;
+    if (!quoteId && !docNumber) return;
+    try {
+      const stored = JSON.parse(localStorage.getItem("grupoLeon_local_quotes") || "[]");
+      const match = stored.find((q) =>
+        (quoteId && String(q?.id) === String(quoteId)) ||
+        (docNumber && String(q?.docNumber) === String(docNumber))
+      );
+      if (match?.updatedAt) {
+        draftBaseUpdatedAtRef.current = match.updatedAt;
+      }
+    } catch {}
+  }, [quoteId, docNumber]);
+
+  const normalizedApprovalUpper = String(approvalStatus || "").toUpperCase().trim();
+  const isEmittedOrFinalStatus = [
+    "EMITIDO",
+    "EMITIDO_SAP",
+    "PEDIDO_EMITIDO",
+    "ORDEN_EMITIDA",
+    "FACTURADO",
+    "COMPLETADO",
+    "CERRADO",
+    "CERRADO_SAP",
+    "CANCELADO",
+    "ANULADO",
+  ].includes(normalizedApprovalUpper);
+  const isApproved = normalizedApprovalUpper === "APROBADO_COMERCIAL" || normalizedApprovalUpper === "APROBADO";
+  const isCancelled = normalizedApprovalUpper === "ANULADO" || normalizedApprovalUpper === "CANCELADO";
+  const isDraftModeInForm = !normalizedApprovalUpper || ["BORRADOR", "DRAFT", "GENERADO", "AUTOGUARDADO"].includes(normalizedApprovalUpper);
+  const isReadOnly = isEmittedOrFinalStatus || (!adminForceEditMode && (isApproved || isCancelled));
 
   // Estados NO aprobados: jamás deben ser considerados emitidos ni aprobados
   const UNAPPROVED_STATUSES = [
@@ -595,6 +639,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     "PENDIENTE_FACTURACION",
     "PENDIENTE_GERENCIA",
     "BORRADOR",
+    "AUTOGUARDADO",
     "GENERADO",
     "DRAFT",
     "draft",
@@ -1552,7 +1597,41 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
   ]);
 
   // Manejadores de acciones locales
-  const handleSaveAction = (targetStatus = "BORRADOR", { silent = false } = {}) => {
+  const handleSaveAction = (targetStatus = "BORRADOR", { silent = false, forceTakeover = false } = {}) => {
+    if (draftConflictState && !forceTakeover) {
+      if (!silent) {
+        toast({
+          title: "Borrador bloqueado por edición concurrente",
+          description: draftConflictState.message || "Recarga la última versión antes de guardar para no perder cambios.",
+          status: "warning",
+          duration: 4500,
+          isClosable: true,
+        });
+      }
+      return false;
+    }
+    if (
+      targetStatus === "BORRADOR" &&
+      (isEmittedOrFinalStatus || isApprovedOrder || (silent && isExplicitlySubmittingRef.current))
+    ) {
+      return false;
+    }
+    if (!silent && !isSellerFieldsLocked && client) {
+      const sellerDetection = detectSellerContactInClient(client?.raw || client);
+      if (sellerDetection.hasSellerData) {
+        toast({
+          title: "Actualiza los datos del cliente",
+          description: sellerDetection.shortReasonText || "Reemplaza el correo/teléfono de vendedor.",
+          status: "warning",
+          duration: 3500,
+          isClosable: true,
+          position: "top",
+          containerStyle: { maxWidth: "340px" },
+        });
+        setIsSellerContactModalOpen(true);
+        return false;
+      }
+    }
     if (!client || !products || products.length === 0) {
       if (!silent) {
         if (!client) {
@@ -1669,14 +1748,48 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     };
 
     const existingDoc = saved.find(isMatchingDoc);
-    const existingStatus = existingDoc?.approvalStatus || existingDoc?.state;
+    const existingStatus = String(existingDoc?.approvalStatus || existingDoc?.state || "").toUpperCase().trim();
+    const existingHasSapDoc = Boolean(Number(existingDoc?.sapDocNum || existingDoc?.DocNum || 0) > 0);
 
-    // Si la cotización está observada o ya fue enviada a validación/aprobación,
-    // preservamos su estado actual para no degradarla a BORRADOR, pero SÍ guardamos todas las modificaciones
-    const isAdvanced = existingStatus && ["ENVIADO", "EN_PROCESO", "APROBADO_COMERCIAL", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "APROBADO", "RECHAZADO", "OBSERVADO", "EN_EDICION"].includes(existingStatus);
+    // Si la cotización está observada o ya fue enviada/emitida a SAP,
+    // NUNCA degradarla a BORRADOR por autoguardado o desmontaje.
+    const isAdvanced = Boolean(
+      existingHasSapDoc ||
+      (existingStatus && [
+        "ENVIADO",
+        "EN_PROCESO",
+        "APROBADO_COMERCIAL",
+        "PENDIENTE_FACTURACION",
+        "PENDIENTE_GERENCIA",
+        "APROBADO",
+        "EMITIDO",
+        "EMITIDO_SAP",
+        "PEDIDO_EMITIDO",
+        "ORDEN_EMITIDA",
+        "FACTURADO",
+        "COMPLETADO",
+        "CERRADO",
+        "CERRADO_SAP",
+        "CANCELADO",
+        "ANULADO",
+        "RECHAZADO",
+        "OBSERVADO",
+        "EN_EDICION",
+      ].includes(existingStatus))
+    );
+
+    if (targetStatus === "BORRADOR" && (isAdvanced || existingHasSapDoc)) {
+      if (silent || existingHasSapDoc) {
+        return false;
+      }
+    }
+
+    const existingIsExplicitSavedDraft = ["BORRADOR", "DRAFT", "GENERADO"].includes(existingStatus) || ["BORRADOR", "DRAFT", "GENERADO"].includes(normalizedApprovalUpper);
+    const resolvedDraftTargetStatus =
+      silent && !existingIsExplicitSavedDraft ? "AUTOGUARDADO" : "BORRADOR";
 
     const currentStatus = targetStatus === "BORRADOR"
-      ? "BORRADOR"
+      ? (isAdvanced ? existingStatus : resolvedDraftTargetStatus)
       : (targetStatus === "PENDIENTE_GERENCIA"
           ? "PENDIENTE_GERENCIA"
           : (targetStatus === "ENVIADO" ? "ENVIADO" : (isAdvanced ? existingStatus : targetStatus)));
@@ -1993,6 +2106,10 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
         id: effectiveId || undefined,
         docNumber: effectiveDocNumber || null,
         draftSessionKey: sessionDraftKey,
+        isAutoSave: Boolean(silent && targetStatus === "BORRADOR"),
+        editSessionId: getTabEditSessionId(),
+        expectedUpdatedAt: draftBaseUpdatedAtRef.current || undefined,
+        ...(forceTakeover ? { forceTakeover: true } : {}),
       };
       return await createQuote(payloadToPersist);
     })();
@@ -2007,6 +2124,10 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       if (res?.deleted || res?.ignoredLateDraftSave) {
         return res;
       }
+      if (res?.updatedAt) {
+        draftBaseUpdatedAtRef.current = res.updatedAt;
+      }
+      const serverResolvedStatus = res?.approvalStatus || res?.state || currentStatus;
       queryClient.invalidateQueries({ queryKey: ["quotes"] });
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
 
@@ -2042,9 +2163,10 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
             id: res?.id || assignedNumber,
             docNumber: assignedNumber,
             draftSessionKey: sessionDraftKey,
-            status: currentStatus,
-            state: currentStatus,
-            approvalStatus: currentStatus,
+            updatedAt: res?.updatedAt || new Date().toISOString(),
+            status: serverResolvedStatus,
+            state: serverResolvedStatus,
+            approvalStatus: serverResolvedStatus,
           };
           delete persistedDoc._tempDraftKey;
           cleaned.unshift(persistedDoc);
@@ -2067,7 +2189,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
         console.log(`🔄 [Correlativo Asignado] Oficial: ${assignedNumber}`);
         setDocNumber(assignedNumber);
         if (setQuoteId) setQuoteId(res?.id || assignedNumber);
-        if (setApprovalStatus) setApprovalStatus(currentStatus);
+        if (setApprovalStatus) setApprovalStatus(serverResolvedStatus);
 
         // Si se ENVIÓ a validación, generar la notificación oficial para Facturación y para el Vendedor
         if (targetStatus === "ENVIADO") {
@@ -2149,6 +2271,29 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
 
       return res;
     }).catch(err => {
+      const httpStatus = err?.response?.status;
+      const errData = err?.response?.data || {};
+      if (httpStatus === 409 || errData?.code === "DRAFT_CONFLICT") {
+        const conflictMsg =
+          errData?.message ||
+          errData?.conflictInfo?.message ||
+          "Este borrador está siendo editado por otro usuario o cambió en otra pestaña. Recarga para ver la última versión.";
+        setDraftConflictState({
+          reason: errData?.conflictInfo?.reason || "DRAFT_CONFLICT",
+          message: conflictMsg,
+          lockedByUsername: errData?.conflictInfo?.lockedByUsername || null,
+          currentUpdatedAt: errData?.conflictInfo?.currentUpdatedAt || null,
+        });
+        toast({
+          id: "draft-conflict-toast",
+          title: "⚠️ Edición concurrente detectada",
+          description: conflictMsg,
+          status: "warning",
+          duration: 6000,
+          isClosable: true,
+        });
+        return { conflict: true, ignoredLateDraftSave: true };
+      }
       console.error("Error persistiendo cotización en base de datos:", err);
       if (targetStatus === "ENVIADO") {
         throw err;
@@ -2161,6 +2306,116 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
 
   handleSaveActionRef.current = handleSaveAction;
 
+  // ── CANDADO DE EDICIÓN ACTIVA DE BORRADOR ("✍️ Editando por...") ──
+  useEffect(() => {
+    const cleanQuoteId = quoteId && !["COT-PENDIENTE", "COT-NUEVA"].includes(String(quoteId).toUpperCase().trim())
+      ? String(quoteId).trim()
+      : null;
+    const cleanDocNum = docNumber && !["COT-PENDIENTE", "COT-NUEVA"].includes(String(docNumber).toUpperCase().trim())
+      ? String(docNumber).trim()
+      : null;
+    const lockTarget = cleanQuoteId || cleanDocNum;
+
+    if (!lockTarget || !isDraftModeInForm || isReadOnly || isAdminReviewing || draftConflictState) {
+      return;
+    }
+
+    const activeUser = {
+      id: userId,
+      username: username || userProfile?.username || "Usuario",
+      role: role || userProfile?.role,
+      endpoints,
+      salesEmployeeCode,
+    };
+
+    acquireDraftEditLock({ quoteId: lockTarget, docNumber: cleanDocNum, user: activeUser });
+    const heartbeatId = setInterval(() => {
+      acquireDraftEditLock({ quoteId: lockTarget, docNumber: cleanDocNum, user: activeUser });
+    }, 60_000);
+
+    const aliasSet = new Set([
+      ...buildDraftAliasKeys(lockTarget),
+      ...buildDraftAliasKeys(cleanDocNum),
+    ]);
+    const mySessionId = getTabEditSessionId();
+
+    const handleLockRevoked = (ev) => {
+      const detail = ev?.detail || {};
+      if (detail.revokedSessionId && detail.revokedSessionId !== mySessionId) return;
+      const evKeys = [...buildDraftAliasKeys(detail.quoteId), ...buildDraftAliasKeys(detail.docNumber)];
+      if (evKeys.some((k) => aliasSet.has(k))) {
+        const taker = detail.takenOverByUsername || "otro usuario";
+        const msg = `${taker} tomó el control de este borrador. El autoguardado se pausó para evitar cruces de datos.`;
+        setDraftConflictState({ reason: "REVOKED_BY_TAKEOVER", message: msg, lockedByUsername: taker });
+        toast({
+          id: "draft-revoked-toast",
+          title: "🔒 Control de borrador transferido",
+          description: msg,
+          status: "warning",
+          duration: 7000,
+          isClosable: true,
+        });
+      }
+    };
+
+    const handleLockDenied = (ev) => {
+      const detail = ev?.detail || {};
+      const evKeys = [...buildDraftAliasKeys(detail.quoteId), ...buildDraftAliasKeys(detail.docNumber)];
+      if (evKeys.some((k) => aliasSet.has(k))) {
+        const holder = detail.lockInfo?.lockedByUsername || "otro usuario";
+        const msg = `Este borrador ya está abierto y en edición activa por ${holder}. Autoguardado pausado para proteger los datos.`;
+        setDraftConflictState({ reason: "LOCK_DENIED", message: msg, lockedByUsername: holder });
+      }
+    };
+
+    window.addEventListener("draftEditLockRevoked", handleLockRevoked);
+    window.addEventListener("draftEditLockDenied", handleLockDenied);
+
+    return () => {
+      clearInterval(heartbeatId);
+      window.removeEventListener("draftEditLockRevoked", handleLockRevoked);
+      window.removeEventListener("draftEditLockDenied", handleLockDenied);
+      releaseDraftEditLock({ quoteId: lockTarget, docNumber: cleanDocNum });
+    };
+  }, [quoteId, docNumber, isDraftModeInForm, isReadOnly, isAdminReviewing, draftConflictState, userId, username, role, salesEmployeeCode]);
+
+  const handleReloadLatestDraft = async () => {
+    const targetId = quoteId || docNumber;
+    if (!targetId) {
+      setDraftConflictState(null);
+      return;
+    }
+    setIsReloadingDraft(true);
+    try {
+      const fresh = await getQuoteById(targetId);
+      if (fresh) {
+        const store = useQuoteStore.getState();
+        if (typeof store.loadQuote === "function") {
+          store.loadQuote(fresh);
+        }
+        draftBaseUpdatedAtRef.current = fresh.updatedAt || null;
+        setDraftConflictState(null);
+        toast({
+          title: "✅ Última versión cargada",
+          description: "El borrador se sincronizó con los datos más recientes del servidor.",
+          status: "success",
+          duration: 3000,
+          isClosable: true,
+        });
+      }
+    } catch (err) {
+      toast({
+        title: "No se pudo recargar el borrador",
+        description: err?.message || "Intenta abrirlo nuevamente desde el historial.",
+        status: "error",
+        duration: 4000,
+        isClosable: true,
+      });
+    } finally {
+      setIsReloadingDraft(false);
+    }
+  };
+
   // ── AUTOGUARDADO INTELIGENTE (Anti-duplicidad) ──
   // 1. Guardado periódico reactivo: Al agregar artículos o modificar precios/términos (debounced 2.5s)
   useEffect(() => {
@@ -2170,7 +2425,8 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       isExplicitlySubmittingRef.current ||
       isExplicitlyClearedRef.current ||
       isReadOnly ||
-      isAdminReviewing
+      isAdminReviewing ||
+      Boolean(draftConflictState)
     ) {
       return;
     }
@@ -2180,12 +2436,13 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     }
 
     autoSaveTimeoutRef.current = setTimeout(async () => {
-      if (isExplicitlySubmittingRef.current || isExplicitlyClearedRef.current) return;
+      if (isExplicitlySubmittingRef.current || isExplicitlyClearedRef.current || isReadOnly || isEmittedOrFinalStatus || Boolean(draftConflictState)) return;
       setIsAutoSaving(true);
       try {
         const result = handleSaveActionRef.current?.("BORRADOR", { silent: true });
         if (result && result.savePromise) {
           const res = await result.savePromise;
+          if (isExplicitlySubmittingRef.current || isExplicitlyClearedRef.current) return;
           const onHistoryScreen = typeof window !== "undefined" && String(window.location.pathname || "").toLowerCase().includes("historyquotes");
           const storeProducts = useQuoteStore.getState()?.products;
           const isDeletedRes = Boolean(res?.deleted || res?.ignoredLateDraftSave || isQuoteMarkedDeleted(res?.id) || isQuoteMarkedDeleted(res?.docNumber));
@@ -2225,7 +2482,8 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     documentType,
     creditTerm,
     isReadOnly,
-    isAdminReviewing
+    isAdminReviewing,
+    draftConflictState
   ]);
 
   // 2. Al salir de la pantalla: si había un cambio pendiente de menos de 2.5s sobre un borrador activo (no borrado ni enviado), hacer flush
@@ -2243,7 +2501,10 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       ) {
         const st = useQuoteStore.getState();
         const activeId = st?.quoteId;
+        const stApprovalUpper = String(st?.approvalStatus || "").toUpperCase().trim();
+        const isDraftInStore = !stApprovalUpper || ["BORRADOR", "DRAFT", "GENERADO", "AUTOGUARDADO"].includes(stApprovalUpper);
         if (
+          isDraftInStore &&
           st?.client &&
           Array.isArray(st?.products) &&
           st.products.length > 0 &&
@@ -2260,7 +2521,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
   // 3. Guardado al cerrar la pestaña o recargar el navegador (beforeunload)
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (!isExplicitlySubmittingRef.current && !isExplicitlyClearedRef.current && !isReadOnly && !isAdminReviewing) {
+      if (!isExplicitlySubmittingRef.current && !isExplicitlyClearedRef.current && !isReadOnly && !isAdminReviewing && !draftConflictState) {
         try {
           handleSaveActionRef.current?.("BORRADOR", { silent: true });
         } catch (e) {}
@@ -2310,6 +2571,22 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
   };
 
   const validateBeforeAdminApproval = () => {
+    if (!isSellerFieldsLocked && client) {
+      const sellerDetection = detectSellerContactInClient(client?.raw || client);
+      if (sellerDetection.hasSellerData) {
+        toast({
+          title: "Actualiza los datos del cliente",
+          description: sellerDetection.shortReasonText || "Reemplaza el correo/teléfono de vendedor.",
+          status: "warning",
+          duration: 3500,
+          isClosable: true,
+          position: "top",
+          containerStyle: { maxWidth: "340px" },
+        });
+        setIsSellerContactModalOpen(true);
+        return false;
+      }
+    }
     // 1. Validar Cliente
     if (!client || (!client.CardCode && !client.CardName && !client.name)) {
       toast({
@@ -3221,6 +3498,22 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       });
       return;
     }
+    if (!isSellerFieldsLocked) {
+      const sellerDetection = detectSellerContactInClient(client?.raw || client);
+      if (sellerDetection.hasSellerData) {
+        toast({
+          title: "Actualiza los datos del cliente",
+          description: sellerDetection.shortReasonText || "Reemplaza el correo/teléfono de vendedor.",
+          status: "warning",
+          duration: 3500,
+          isClosable: true,
+          position: "top",
+          containerStyle: { maxWidth: "340px" },
+        });
+        setIsSellerContactModalOpen(true);
+        return;
+      }
+    }
     if (products.length === 0) {
       toast({
         title: "Agrega al menos un artículo",
@@ -3561,6 +3854,59 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
         </Alert>
       )}
 
+      {/* ── BANNER DE CONFLICTO / EDICIÓN CONCURRENTE DE BORRADOR ── */}
+      {draftConflictState && (
+        <Alert
+          status="warning"
+          variant="left-accent"
+          borderRadius="xl"
+          p={3.5}
+          bg="#fff7ed"
+          borderColor="#ea580c"
+          boxShadow="sm"
+        >
+          <AlertIcon color="#ea580c" />
+          <Flex flex="1" direction={{ base: "column", md: "row" }} align={{ base: "stretch", md: "center" }} justify="space-between" gap={2.5}>
+            <Box flex="1">
+              <HStack spacing={2} mb={0.5} flexWrap="wrap">
+                <Badge colorScheme="orange" fontSize="10px" px={2} py={0.5} borderRadius="md" fontWeight="900">
+                  ✍️ EDICIÓN ACTIVA EN OTRA SESIÓN
+                </Badge>
+                {draftConflictState.lockedByUsername && (
+                  <Text fontSize="11px" fontWeight="800" color="#9a3412">
+                    Usuario activo: {draftConflictState.lockedByUsername}
+                  </Text>
+                )}
+              </HStack>
+              <Text fontSize="xs" color="#7c2d12" fontWeight="600">
+                {draftConflictState.message}
+              </Text>
+            </Box>
+            <HStack spacing={2} flexShrink={0}>
+              <Button
+                size="xs"
+                colorScheme="orange"
+                leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+                isLoading={isReloadingDraft}
+                onClick={handleReloadLatestDraft}
+                fontWeight="800"
+              >
+                Recargar última versión
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                colorScheme="gray"
+                onClick={() => navigate("/historyquotes")}
+                fontWeight="700"
+              >
+                Ir al Historial
+              </Button>
+            </HStack>
+          </Flex>
+        </Alert>
+      )}
+
       {/* ── BANNER COTIZACIÓN OBSERVADA / EN CORRECCIÓN ── */}
       {isObservedOrInCorrection && (
         <Alert
@@ -3787,7 +4133,10 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
                     client={client}
                     setClient={setClient}
                     debtSummary={clientDebtInfo?.debtSummary}
+                    externalEditOpen={isSellerContactModalOpen}
+                    onExternalEditOpenChange={setIsSellerContactModalOpen}
                     onClear={() => {
+                      setIsSellerContactModalOpen(false);
                       if (typeof setClient === "function") setClient(null);
                       if (typeof setContactPerson === "function") setContactPerson("");
                       if (typeof setSelectedPoint === "function") setSelectedPoint(null);
