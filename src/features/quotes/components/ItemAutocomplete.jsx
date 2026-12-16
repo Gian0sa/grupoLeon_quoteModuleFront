@@ -15,7 +15,7 @@ import {
 import { Search, X } from "lucide-react";
 import { useProductsPriceList } from "../../products/hooks/queries/productQueries";
 import { useGetPromotions } from "../hooks/queries/quotesQueries";
-import { resolveLiveSapPromo } from "../utils/discountBreakdown";
+import { resolveLiveSapPromo, formatUiDecimal2 } from "../utils/discountBreakdown";
 import { useDebounce } from "../../../shared/hooks/useDebounce";
 
 const MIN_CHARS = 2;
@@ -367,6 +367,8 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
       stockChecked: effectiveStockChecked,
       isAgotado: effectiveIsAgotado,
       marca: r.MARCA,
+      itemsGroupCode: r.ITEMS_GROUP_CODE ?? r.ItemsGroupCode ?? null,
+      tipo: r.TIPO ?? r.Tipo ?? null,
       whsCode: r.WHS_CODE || "014",
       quantity: "",
       lineDiscount: 0,
@@ -566,7 +568,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
                           borderRadius="md"
                           fontWeight="900"
                         >
-                          🏷️ OFERTA: ${Number(promo.promoPriceConIGV || promo.U_US_PROMO || 0).toFixed(2)} ({Number(promo.totalDiscountPct || promo.discountPct || 0).toFixed(1)}% DTO)
+                          🏷️ OFERTA: ${Number(promo.promoPriceConIGV || promo.U_US_PROMO || 0).toFixed(2)} ({formatUiDecimal2(promo.totalDiscountPct || promo.discountPct || 0)}% DTO)
                         </Badge>
                       ) : null}
                     </HStack>

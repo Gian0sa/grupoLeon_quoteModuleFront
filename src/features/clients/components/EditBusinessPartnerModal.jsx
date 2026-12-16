@@ -18,7 +18,6 @@ import {
   Input,
   InputGroup,
   InputLeftElement,
-  Textarea,
   Select,
   FormControl,
   FormLabel,
@@ -61,11 +60,13 @@ import {
   computeAddressDiff,
 } from "../utils/clientUpdateDiff";
 import {
-  SAP_PERU_DEPARTMENTS,
-  getProvincesByDepartment,
-  UBIGEO_DISTRICTS,
-  getUbigeoByDistrict,
-} from "../../../shared/utils/ubigeoData";
+  detectSellerContactInClient,
+  isSellerEmail,
+  isSellerPhone,
+} from "../utils/sellerContactDetector";
+import ClientContactsSection from "./ClientContactsSection";
+import SapDistrictCombobox from "./SapDistrictCombobox";
+import { useSapUbigeoCatalog } from "../hooks/useSapUbigeoCatalog";
 
 const TYPE_SN_OPTIONS = [
   { value: "01", label: "01 - B2C" },
@@ -110,6 +111,8 @@ export default function EditBusinessPartnerModal({
   onClose,
   client,
   onClientSynced,
+  focusSellerContactUpdate = false,
+  contactOnlyMode = false,
 }) {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -142,7 +145,18 @@ export default function EditBusinessPartnerModal({
   const [isEditingAddress, setIsEditingAddress] = useState(false);
   const [isAddingAddress, setIsAddingAddress] = useState(false);
   const [addressForm, setAddressForm] = useState({ ...EMPTY_NEW_ADDRESS, isNew: false });
-  const [showDistrictMenu, setShowDistrictMenu] = useState(false);
+
+  // Catálogo oficial de Ubigeos desde SAP B1 (@VS_CE13 + OCST)
+  const {
+    departments: sapDepartments,
+    isSapLoaded: isUbigeoSapLoaded,
+    isLoading: isLoadingUbigeos,
+    getProvinces,
+    getDistricts,
+    searchDistricts,
+    findByUbigeo,
+    findByLocation,
+  } = useSapUbigeoCatalog({ enabled: isOpen });
 
   // Confirmación
   const [pendingAction, setPendingAction] = useState(null);
@@ -164,6 +178,12 @@ export default function EditBusinessPartnerModal({
   });
 
   const sapProfile = profileResponse?.profile || null;
+  const sellerContactDetection = useMemo(
+    () => detectSellerContactInClient(sapProfile),
+    [sapProfile]
+  );
+  const contactSectionRef = useRef(null);
+  const didAutoFocusSellerRef = useRef(false);
   const bpAddresses = useMemo(() => {
     const raw = Array.isArray(sapProfile?.BPAddresses) ? [...sapProfile.BPAddresses] : [];
     // Mostrar siempre FISCAL (bo_BillTo) primero, seguido de puntos de entrega (bo_ShipTo)
@@ -220,6 +240,7 @@ export default function EditBusinessPartnerModal({
   isEditingRef.current = isEditing;
   const selectedAddrIdxRef = useRef(selectedAddressIdx);
   selectedAddrIdxRef.current = selectedAddressIdx;
+  const hasUserEditedRef = useRef(false);
 
   const hydrateFromProfile = (prof, addrIdx = 0) => {
     if (!prof) return;
@@ -273,18 +294,29 @@ export default function EditBusinessPartnerModal({
 
     if (isOpen) {
       isEditingRef.current = false;
+      hasUserEditedRef.current = false;
+      didAutoFocusSellerRef.current = false;
       setView("FORM");
       setIsEditing(false);
       setIsEditingAddress(false);
       setIsAddingAddress(false);
       setSplitAddresses(false);
       setAddressSearch("");
-      setShowDistrictMenu(false);
       setPendingAction(null);
       setErrorMsg("");
       setIsSaving(false);
-      if (sapProfile) {
+      if (sapProfile && String(sapProfile.CardCode || "").toUpperCase() === String(cardCode || "").toUpperCase()) {
         hydrateFromProfile(sapProfile, 0);
+      } else {
+        setHeaderForm({
+          CardName: "",
+          U_VS_NOMCOM: "",
+          U_TQC_TPSN: "",
+          Cellular: "",
+          EmailAddress: "",
+          ContactPerson: "",
+          Notes: "",
+        });
       }
       if (justOpened && cardCode) {
         refetch();
@@ -293,10 +325,28 @@ export default function EditBusinessPartnerModal({
   }, [isOpen, cardCode]);
 
   useEffect(() => {
-    if (sapProfile && !isEditingRef.current) {
+    if (sapProfile && (!isEditingRef.current || !hasUserEditedRef.current)) {
       hydrateFromProfile(sapProfile, selectedAddrIdxRef.current);
     }
   }, [sapProfile]);
+
+  useEffect(() => {
+    if (
+      isOpen &&
+      (focusSellerContactUpdate || contactOnlyMode) &&
+      sapProfile &&
+      !didAutoFocusSellerRef.current &&
+      (contactOnlyMode || sellerContactDetection.hasSellerData)
+    ) {
+      didAutoFocusSellerRef.current = true;
+      hydrateFromProfile(sapProfile, 0);
+      isEditingRef.current = true;
+      setIsEditing(true);
+      setTimeout(() => {
+        contactSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 150);
+    }
+  }, [isOpen, focusSellerContactUpdate, contactOnlyMode, sapProfile, sellerContactDetection.hasSellerData]);
 
   const handleSafeClose = () => {
     isEditingRef.current = false;
@@ -305,7 +355,6 @@ export default function EditBusinessPartnerModal({
     setIsEditingAddress(false);
     setIsAddingAddress(false);
     setSplitAddresses(false);
-    setShowDistrictMenu(false);
     setPendingAction(null);
     setErrorMsg("");
     if (sapProfile) {
@@ -318,7 +367,6 @@ export default function EditBusinessPartnerModal({
     setSelectedAddressIdx(idx);
     setIsEditingAddress(false);
     setIsAddingAddress(false);
-    setShowDistrictMenu(false);
     const addr = bpAddresses[idx];
     if (addr) {
       setAddressForm({
@@ -338,90 +386,101 @@ export default function EditBusinessPartnerModal({
   };
 
   const availableProvinces = useMemo(() => {
-    const deptObj = SAP_PERU_DEPARTMENTS.find(
-      (d) => String(d.code) === String(addressForm.State || "15")
-    );
-    const deptName = deptObj?.name || "LIMA";
-    const provs = getProvincesByDepartment(deptName);
-    return provs.length > 0 ? provs : [deptName];
-  }, [addressForm.State]);
+    const provs = getProvinces(addressForm.State || "15");
+    return provs.length > 0 ? provs : ["LIMA"];
+  }, [getProvinces, addressForm.State]);
 
   const handleDepartmentChange = (deptCode) => {
-    const deptObj = SAP_PERU_DEPARTMENTS.find((d) => String(d.code) === String(deptCode));
-    const deptName = deptObj?.name || "";
-    const provs = deptName ? getProvincesByDepartment(deptName) : [];
-    setAddressForm((prev) => ({
-      ...prev,
-      State: deptCode,
-      City: provs.length === 1 ? provs[0] : provs.includes(prev.City) ? prev.City : (provs[0] || ""),
-    }));
+    const provs = getProvinces(deptCode);
+    setAddressForm((prev) => {
+      const nextCity =
+        provs.length === 1
+          ? provs[0]
+          : provs.includes(prev.City)
+            ? prev.City
+            : provs[0] || "";
+      const validDists = getDistricts(deptCode, nextCity);
+      const keepDist = validDists.find(
+        (d) => d.district.toUpperCase() === String(prev.County || "").trim().toUpperCase()
+      );
+      return {
+        ...prev,
+        State: deptCode,
+        City: nextCity,
+        County: keepDist ? keepDist.district : "",
+        Block: keepDist ? keepDist.district : "",
+        ZipCode: keepDist ? keepDist.ubigeo : "",
+      };
+    });
   };
 
-  const filteredDistricts = useMemo(() => {
-    const q = String(addressForm.County || "").trim().toUpperCase();
-    const currentDeptObj = SAP_PERU_DEPARTMENTS.find(
-      (d) => String(d.code) === String(addressForm.State || "15")
-    );
-    const currentDeptName = String(currentDeptObj?.cleanName || currentDeptObj?.name || "").toUpperCase();
-
-    const matches = UBIGEO_DISTRICTS.filter((item) => {
-      if (!q) {
-        return !currentDeptName || String(item.department || "").toUpperCase() === currentDeptName;
-      }
-      const inName = String(item.district || "").toUpperCase().includes(q);
-      const inProv = String(item.province || "").toUpperCase().includes(q);
-      const inAlias = Array.isArray(item.aliases) && item.aliases.some((a) => String(a).toUpperCase().includes(q));
-      return inName || inProv || inAlias;
+  const handleProvinceChange = (nextCityRaw) => {
+    const nextCity = String(nextCityRaw || "").toUpperCase();
+    setAddressForm((prev) => {
+      const validDists = getDistricts(prev.State || "15", nextCity);
+      const keepDist = validDists.find(
+        (d) => d.district.toUpperCase() === String(prev.County || "").trim().toUpperCase()
+      );
+      return {
+        ...prev,
+        City: nextCity,
+        County: keepDist ? keepDist.district : "",
+        Block: keepDist ? keepDist.district : "",
+        ZipCode: keepDist ? keepDist.ubigeo : "",
+      };
     });
-
-    return matches
-      .sort((a, b) => {
-        const aSameDept = currentDeptName && String(a.department || "").toUpperCase() === currentDeptName ? 0 : 1;
-        const bSameDept = currentDeptName && String(b.department || "").toUpperCase() === currentDeptName ? 0 : 1;
-        if (aSameDept !== bSameDept) return aSameDept - bSameDept;
-        return String(a.district).localeCompare(String(b.district));
-      })
-      .slice(0, 20);
-  }, [addressForm.County, addressForm.State]);
+  };
 
   const handleSelectDistrictOption = (item) => {
-    const deptMatch = SAP_PERU_DEPARTMENTS.find(
-      (d) =>
-        String(d.name || "").toUpperCase() === String(item.department || "").toUpperCase() ||
-        String(d.cleanName || "").toUpperCase() === String(item.department || "").toUpperCase()
-    );
+    if (!item) return;
     setAddressForm((prev) => ({
       ...prev,
       County: String(item.district || "").toUpperCase(),
       Block: String(item.district || "").toUpperCase() || prev.Block,
       City: String(item.province || "").toUpperCase() || prev.City,
-      State: deptMatch?.code || prev.State,
+      State: item.departmentCode || prev.State,
       ZipCode: item.ubigeo || prev.ZipCode,
     }));
-    setShowDistrictMenu(false);
   };
 
   const handleDistrictChange = (val) => {
     const rawDist = String(val || "");
     const upperDist = rawDist.toUpperCase();
-    const ubigeoMatch = getUbigeoByDistrict(upperDist);
-    setAddressForm((prev) => ({
-      ...prev,
-      County: rawDist,
-      Block: upperDist || prev.Block,
-      ...(ubigeoMatch?.ubigeo ? { ZipCode: ubigeoMatch.ubigeo } : {}),
-    }));
+    setAddressForm((prev) => {
+      const ubigeoMatch = findByLocation({
+        departmentCode: prev.State,
+        province: prev.City,
+        district: upperDist,
+      });
+      return {
+        ...prev,
+        County: rawDist,
+        Block: upperDist || prev.Block,
+        ...(ubigeoMatch?.ubigeo
+          ? {
+              ZipCode: ubigeoMatch.ubigeo,
+              City: ubigeoMatch.province || prev.City,
+              State: ubigeoMatch.departmentCode || prev.State,
+            }
+          : {}),
+      };
+    });
   };
 
   const handleZipCodeChange = (val) => {
     const cleanZip = String(val || "").replace(/\D/g, "").slice(0, 6);
-    const matched = cleanZip.length === 6
-      ? UBIGEO_DISTRICTS.find((d) => String(d.ubigeo) === cleanZip)
-      : null;
+    const matched = cleanZip.length === 6 ? findByUbigeo(cleanZip) : null;
     setAddressForm((prev) => ({
       ...prev,
       ZipCode: cleanZip,
-      ...(matched ? { County: matched.district, City: matched.province, Block: matched.district } : {}),
+      ...(matched
+        ? {
+            State: matched.departmentCode || prev.State,
+            City: matched.province || prev.City,
+            County: matched.district,
+            Block: matched.district,
+          }
+        : {}),
     }));
   };
 
@@ -444,6 +503,18 @@ export default function EditBusinessPartnerModal({
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setErrorMsg("El correo principal no tiene un formato válido.");
       return;
+    }
+    if (sellerContactDetection.hasSellerData) {
+      if (cleanCellular && isSellerPhone(cleanCellular)) {
+        setErrorMsg("El teléfono móvil ingresado sigue perteneciendo a un vendedor o a la empresa. Ingresa el teléfono real del cliente.");
+        contactSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+      if (isSellerEmail(cleanEmail)) {
+        setErrorMsg("El correo principal ingresado sigue perteneciendo a un vendedor o a la empresa. Ingresa el correo real del cliente.");
+        contactSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
     }
 
     const sapMaxChecks = [
@@ -469,9 +540,16 @@ export default function EditBusinessPartnerModal({
       return;
     }
 
+    const clearSellerPhone1 =
+      sapProfile.Phone1 && isSellerPhone(sapProfile.Phone1) ? { Phone1: "" } : {};
+    const clearSellerPhone2 =
+      sapProfile.Phone2 && isSellerPhone(sapProfile.Phone2) ? { Phone2: "" } : {};
+
     const headerDiff = computeClientHeaderDiff(sapProfile, {
       ...sapProfile,
       ...headerForm,
+      ...clearSellerPhone1,
+      ...clearSellerPhone2,
       CardName: String(headerForm.CardName || "").trim().toUpperCase(),
       U_VS_NOMCOM: String(headerForm.U_VS_NOMCOM || "").trim().toUpperCase(),
       ContactPerson: String(headerForm.ContactPerson || "").trim().toUpperCase(),
@@ -618,6 +696,21 @@ export default function EditBusinessPartnerModal({
     }
   };
 
+  const handleInlineContactsSynced = (updatedProfile) => {
+    if (!updatedProfile) return;
+    queryClient.setQueryData(["clientSapProfile", cardCode], (prev) => ({
+      ...(prev || {}),
+      profile: updatedProfile,
+    }));
+    queryClient.invalidateQueries({ queryKey: ["clientSapProfile", updatedProfile.CardCode || cardCode] });
+    queryClient.invalidateQueries({ queryKey: ["client"] });
+    queryClient.invalidateQueries({ queryKey: ["clientByName"] });
+
+    if (typeof onClientSynced === "function") {
+      onClientSynced(updatedProfile);
+    }
+  };
+
   const fieldsLocked = !isEditing;
   const addressLocked = !(isEditingAddress || isAddingAddress);
   const canConfirmChanges = isEditing || isEditingAddress || isAddingAddress;
@@ -688,7 +781,7 @@ export default function EditBusinessPartnerModal({
       onClose={handleSafeClose}
       closeOnOverlayClick={false}
       closeOnEsc={false}
-      size={{ base: "full", md: "4xl" }}
+      size={{ base: "full", md: contactOnlyMode ? "3xl" : "4xl" }}
       scrollBehavior="inside"
       isCentered
     >
@@ -866,7 +959,23 @@ export default function EditBusinessPartnerModal({
                 </Alert>
               )}
 
-              {/* Barra de Estado / Lápiz */}
+              {sellerContactDetection.hasSellerData && (
+                <Alert status="warning" bg="#fffbeb" border="1px solid" borderColor="#f59e0b" borderRadius="lg" py={2} px={3} fontSize="11px">
+                  <AlertIcon color="#d97706" boxSize={4} />
+                  <Box>
+                    <Text fontWeight="800" color="#92400e" lineHeight="1.2">
+                      Actualiza los canales de contacto con los datos reales del cliente
+                    </Text>
+                    <Text color="#78350f" fontSize="10.5px" lineHeight="1.25" mt={0.5}>
+                      {sellerContactDetection.shortReasonText || sellerContactDetection.reasonText}
+                    </Text>
+                  </Box>
+                </Alert>
+              )}
+
+              {!contactOnlyMode && (
+                <>
+                  {/* Barra de Estado / Lápiz */}
               <Flex
                 justify="space-between"
                 align="center"
@@ -1397,7 +1506,7 @@ export default function EditBusinessPartnerModal({
                             onChange={(e) => !addressLocked && handleDepartmentChange(e.target.value)}
                             {...addrSelectProps}
                           >
-                            {SAP_PERU_DEPARTMENTS.map((dept) => (
+                            {sapDepartments.map((dept) => (
                               <option key={dept.code} value={dept.code}>
                                 {dept.code} - {dept.name}
                               </option>
@@ -1413,10 +1522,7 @@ export default function EditBusinessPartnerModal({
                             size="sm"
                             borderRadius="md"
                             value={addressForm.City}
-                            onChange={(e) =>
-                              !addressLocked &&
-                              setAddressForm((p) => ({ ...p, City: e.target.value.toUpperCase() }))
-                            }
+                            onChange={(e) => !addressLocked && handleProvinceChange(e.target.value)}
                             {...addrSelectProps}
                           >
                             {addressForm.City && !availableProvinces.includes(addressForm.City) && (
@@ -1434,73 +1540,21 @@ export default function EditBusinessPartnerModal({
                           <FormLabel fontSize="xs" fontWeight="700" color="gray.700" minH={{ base: "auto", sm: "20px" }} display="flex" alignItems="flex-end" mb={1}>
                             Distrito
                           </FormLabel>
-                          <Input
+                          <SapDistrictCombobox
                             size="sm"
-                            borderRadius="md"
-                            autoComplete="off"
-                            textTransform="uppercase"
                             placeholder="Buscar distrito..."
                             value={addressForm.County}
-                            onFocus={() => {
-                              if (!addressLocked) setShowDistrictMenu(true);
-                            }}
-                            onBlur={() => {
-                              setTimeout(() => setShowDistrictMenu(false), 150);
-                            }}
-                            onChange={(e) => {
-                              if (addressLocked) return;
-                              handleDistrictChange(e.target.value);
-                              setShowDistrictMenu(true);
-                            }}
-                            {...addrFieldProps}
+                            onChangeText={handleDistrictChange}
+                            onSelectOption={handleSelectDistrictOption}
+                            departmentCode={addressForm.State || "15"}
+                            province={addressForm.City}
+                            searchDistricts={searchDistricts}
+                            getDistricts={getDistricts}
+                            isSapLoaded={isUbigeoSapLoaded}
+                            isLoading={isLoadingUbigeos}
+                            isLocked={addressLocked}
+                            inputProps={addrFieldProps}
                           />
-                          {!addressLocked && showDistrictMenu && filteredDistricts.length > 0 && (
-                            <Box
-                              position="absolute"
-                              top="100%"
-                              left={0}
-                              right={0}
-                              mt={1}
-                              bg="white"
-                              border="1px solid"
-                              borderColor="#86efac"
-                              borderRadius="lg"
-                              boxShadow="lg"
-                              zIndex={30}
-                              maxH="180px"
-                              overflowY="auto"
-                              py={1}
-                            >
-                              {filteredDistricts.map((item) => (
-                                <Flex
-                                  key={item.ubigeo}
-                                  px={2.5}
-                                  py={1.5}
-                                  justify="space-between"
-                                  align="center"
-                                  gap={2}
-                                  cursor="pointer"
-                                  _hover={{ bg: "#f0fdf4" }}
-                                  onMouseDown={(ev) => {
-                                    ev.preventDefault();
-                                    handleSelectDistrictOption(item);
-                                  }}
-                                >
-                                  <Box minW="0" flex="1">
-                                    <Text fontSize="xs" fontWeight="700" color="gray.800" isTruncated>
-                                      {item.district}
-                                    </Text>
-                                    <Text fontSize="9.5px" color="gray.500" isTruncated>
-                                      {item.province} • {item.department}
-                                    </Text>
-                                  </Box>
-                                  <Badge bg="#dcfce7" color="#166534" fontSize="9px" px={1.5} borderRadius="sm" flexShrink={0}>
-                                    {item.ubigeo}
-                                  </Badge>
-                                </Flex>
-                              ))}
-                            </Box>
-                          )}
                         </FormControl>
 
                         <FormControl display="flex" flexDirection="column" justifyContent="space-between">
@@ -1510,7 +1564,7 @@ export default function EditBusinessPartnerModal({
                             </FormLabel>
                             {addressForm.ZipCode && (
                               <Badge bg="#dcfce7" color="#166534" fontSize="8.5px" px={1} borderRadius="sm">
-                                AUTO
+                                {isUbigeoSapLoaded ? "SAP" : "AUTO"}
                               </Badge>
                             )}
                           </Flex>
@@ -1518,6 +1572,7 @@ export default function EditBusinessPartnerModal({
                             size="sm"
                             borderRadius="md"
                             placeholder="150141"
+                            maxLength={6}
                             value={addressForm.ZipCode}
                             onChange={(e) => !addressLocked && handleZipCodeChange(e.target.value)}
                             {...addrFieldProps}
@@ -1528,102 +1583,133 @@ export default function EditBusinessPartnerModal({
                   </Box>
                 )}
               </Box>
+                </>
+              )}
 
               {/* ── SECCIÓN 3: CANALES DE CONTACTO DIRECTO ── */}
-              <Box bg="white" p={4} borderRadius="xl" border="1px solid" borderColor="gray.200" boxShadow="xs">
-                <Flex align="center" gap={2} mb={3}>
-                  <Flex w="24px" h="24px" borderRadius="md" bg="#dcfce7" color="#166534" align="center" justify="center" flexShrink={0}>
-                    <Phone size={13} />
+              <Box
+                ref={contactSectionRef}
+                bg="white"
+                p={4}
+                borderRadius="xl"
+                border={sellerContactDetection.hasSellerData ? "2px solid" : "1px solid"}
+                borderColor={sellerContactDetection.hasSellerData ? "#f59e0b" : "gray.200"}
+                boxShadow={sellerContactDetection.hasSellerData ? "0 0 0 3px rgba(245, 158, 11, 0.12)" : "xs"}
+              >
+                <Flex align="center" justify="space-between" wrap="wrap" gap={2} mb={3}>
+                  <Flex align="center" gap={2}>
+                    <Flex w="24px" h="24px" borderRadius="md" bg="#dcfce7" color="#166534" align="center" justify="center" flexShrink={0}>
+                      <Phone size={13} />
+                    </Flex>
+                    <Text fontSize="11.5px" fontWeight="900" color="#166534" textTransform="uppercase" letterSpacing="wider">
+                      3. Canales de Contacto Directo
+                    </Text>
                   </Flex>
-                  <Text fontSize="11.5px" fontWeight="900" color="#166534" textTransform="uppercase" letterSpacing="wider">
-                    3. Canales de Contacto Directo
-                  </Text>
+                  {sellerContactDetection.hasSellerData && (
+                    <Badge bg="#fef3c7" color="#92400e" border="1px solid" borderColor="#fcd34d" fontSize="9.5px" px={2} py={0.5} borderRadius="md" fontWeight="800">
+                      ACTUALIZAR CON DATOS DEL CLIENTE
+                    </Badge>
+                  )}
                 </Flex>
 
-                <Grid templateColumns={{ base: "1fr", sm: "repeat(2, 1fr)", md: "1fr 1.3fr 1.3fr" }} gap={3}>
+                <Grid templateColumns={{ base: "1fr", sm: "repeat(2, 1fr)", md: "0.9fr 1.5fr 1.2fr" }} gap={3} alignItems="start">
                   <FormControl isRequired>
-                    <FormLabel fontSize="xs" fontWeight="700" color="gray.700" mb={1}>
-                      Teléfono Móvil
-                    </FormLabel>
+                    <Flex align="center" minH={{ base: "auto", md: "20px" }} mb={1}>
+                      <FormLabel fontSize="xs" fontWeight="700" color="gray.700" m={0} whiteSpace="nowrap">
+                        Teléfono Móvil
+                      </FormLabel>
+                    </Flex>
                     <Input
                       size="sm"
                       borderRadius="md"
                       maxLength={20}
-                      placeholder="905468311"
+                      placeholder={fieldsLocked ? "Sin teléfono registrado" : "Ej. 999 999 999"}
                       value={headerForm.Cellular}
-                      onChange={(e) =>
-                        !fieldsLocked && setHeaderForm((p) => ({ ...p, Cellular: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        if (!fieldsLocked) {
+                          hasUserEditedRef.current = true;
+                          setHeaderForm((p) => ({ ...p, Cellular: e.target.value }));
+                        }
+                      }}
                       {...fieldProps}
+                      {...(!fieldsLocked && isSellerPhone(headerForm.Cellular)
+                        ? { borderColor: "#f59e0b", bg: "#fffbeb" }
+                        : {})}
                     />
+                    {(isSellerPhone(headerForm.Cellular) || (sellerContactDetection.hasSellerPhone && headerForm.Cellular === (sapProfile?.Cellular || sapProfile?.Phone1 || ""))) && (
+                      <Text fontSize="10px" fontWeight="700" color="orange.700" mt={1}>
+                        Dato de vendedor — reemplazar
+                      </Text>
+                    )}
                   </FormControl>
 
                   <FormControl isRequired>
-                    <FormLabel fontSize="xs" fontWeight="700" color="gray.700" mb={1}>
-                      Correo Principal
-                    </FormLabel>
+                    <Flex align="center" minH={{ base: "auto", md: "20px" }} mb={1}>
+                      <FormLabel fontSize="xs" fontWeight="700" color="gray.700" m={0} whiteSpace="nowrap">
+                        Correo Principal
+                      </FormLabel>
+                    </Flex>
                     <Input
                       size="sm"
                       borderRadius="md"
                       type="email"
                       maxLength={100}
-                      placeholder="correo@empresa.com"
+                      placeholder={fieldsLocked ? "Sin correo registrado" : "correo@cliente.com"}
                       value={headerForm.EmailAddress}
-                      onChange={(e) =>
-                        !fieldsLocked && setHeaderForm((p) => ({ ...p, EmailAddress: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        if (!fieldsLocked) {
+                          hasUserEditedRef.current = true;
+                          setHeaderForm((p) => ({ ...p, EmailAddress: e.target.value }));
+                        }
+                      }}
                       {...fieldProps}
+                      {...(!fieldsLocked && isSellerEmail(headerForm.EmailAddress)
+                        ? { borderColor: "#f59e0b", bg: "#fffbeb" }
+                        : {})}
                     />
+                    {isSellerEmail(headerForm.EmailAddress) && (
+                      <Text fontSize="10px" fontWeight="700" color="orange.700" mt={1}>
+                        Dato de vendedor — reemplazar
+                      </Text>
+                    )}
                   </FormControl>
 
                   <FormControl gridColumn={{ base: "auto", sm: "span 2", md: "auto" }}>
-                    <FormLabel fontSize="xs" fontWeight="700" color="gray.700" mb={1}>
-                      Contacto Principal en Empresa
-                    </FormLabel>
+                    <Flex align="center" minH={{ base: "auto", md: "20px" }} mb={1}>
+                      <FormLabel fontSize="xs" fontWeight="700" color="gray.700" m={0} whiteSpace="nowrap">
+                        Contacto Principal en Empresa
+                      </FormLabel>
+                    </Flex>
                     <Input
                       size="sm"
                       borderRadius="md"
                       textTransform="uppercase"
                       maxLength={90}
-                      placeholder="KEVIN MORI"
+                      placeholder={fieldsLocked ? "Sin contacto registrado" : "Nombre del contacto"}
                       value={headerForm.ContactPerson}
-                      onChange={(e) =>
-                        !fieldsLocked &&
-                        setHeaderForm((p) => ({ ...p, ContactPerson: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        if (!fieldsLocked) {
+                          hasUserEditedRef.current = true;
+                          setHeaderForm((p) => ({ ...p, ContactPerson: e.target.value }));
+                        }
+                      }}
                       {...fieldProps}
                     />
                   </FormControl>
                 </Grid>
-
-                <FormControl mt={3}>
-                  <Flex justify="space-between" align="center" mb={1}>
-                    <FormLabel fontSize="xs" fontWeight="700" color="gray.700" m={0}>
-                      Comentarios u Observaciones Comerciales
-                    </FormLabel>
-                    {isEditing && (
-                      <Text fontSize="10px" color={headerForm.Notes.length >= 100 ? "orange.600" : "gray.400"} fontWeight="600">
-                        {headerForm.Notes.length}/100 máx. SAP
-                      </Text>
-                    )}
-                  </Flex>
-                  <Textarea
-                    size="sm"
-                    borderRadius="md"
-                    rows={2}
-                    maxLength={100}
-                    placeholder="Observaciones de despacho, horarios de atención..."
-                    value={headerForm.Notes}
-                    onChange={(e) =>
-                      !fieldsLocked && setHeaderForm((p) => ({ ...p, Notes: e.target.value }))
-                    }
-                    {...fieldProps}
-                  />
-                </FormControl>
               </Box>
 
+              {/* ── CONTACTOS ADICIONALES / PERSONAS DE CONTACTO (CONTACTEMPLOYEES) ── */}
+              <ClientContactsSection
+                cardCode={sapProfile?.CardCode || cardCode}
+                sapProfile={sapProfile}
+                onProfileSynced={handleInlineContactsSynced}
+                compact={contactOnlyMode}
+              />
+
               {/* Inactivar / Reactivar seguro */}
-              <Flex
+              {!contactOnlyMode && (
+                <Flex
                 justify="space-between"
                 align="center"
                 wrap="wrap"
@@ -1649,6 +1735,7 @@ export default function EditBusinessPartnerModal({
                   {isClientFrozen ? "Reactivar Cliente en SAP" : "Inactivar / Congelar Cliente"}
                 </Button>
               </Flex>
+              )}
             </VStack>
           )}
         </ModalBody>

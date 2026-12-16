@@ -17,7 +17,13 @@ import {
 } from "@chakra-ui/react";
 import { Plus, Minus, Tag } from "lucide-react";
 import { formatThousands } from "../../../shared/utils/quoteCalculator";
-import { isSpecialAgreementItem, resolveSpecialDiscountPct } from "../utils/discountBreakdown";
+import {
+  isSpecialAgreementItem,
+  resolveSpecialDiscountPct,
+  computeNetUnitPercentage,
+  roundSapNetUnitPrice,
+  formatUiDecimal2,
+} from "../utils/discountBreakdown";
 
 export const APPROVAL_DISCOUNT_THRESHOLD = 50.0; // Umbral de activación de aprobación comercial (50.0%)
 export const REGULAR_DISCOUNT_CEILING = 55.0;    // Tope comercial estándar para artículos regulares (55.0%)
@@ -45,10 +51,34 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
   const sapDisc = Number(item?.discount || item?.sapDiscount || 0);
   const promoDisc = isSpecial ? 0 : Number(item?.promoDiscount || 0);
 
-  // Para artículos de convenio (OSPP), la base de descuento comercial es el porcentaje pactado con el cliente (ej. 59.35%)
+  // Oferta del Mes: U_US_PROMO es el precio final CON IGV. Es el precio exacto que se envía a SAP,
+  // así que se muestra tal cual (calcularlo desde lista × % daba 117.89 en vez de 117.90).
+  const promoPriceConIGVFixed = !isSpecial && Number(item?.promoPriceConIGV || item?.U_US_PROMO || 0) > 0
+    ? Number(Number(item.promoPriceConIGV || item.U_US_PROMO).toFixed(2))
+    : null;
+
+  const hasPromo = Boolean(!isSpecial && (promoDisc > 0 || item?.promoPrice || item?.U_US_PROMO || promoPriceConIGVFixed));
+  const explicitPromoNeto = Number(item?.promoPriceNeto ?? item?.promoPrice ?? 0);
+  const promoNetoSap = promoPriceConIGVFixed > 0
+    ? roundSapNetUnitPrice(promoPriceConIGVFixed / (1 + TAX_RATE))
+    : roundSapNetUnitPrice(explicitPromoNeto);
+  const exactPromoPctFromPrice =
+    hasPromo && (promoNetoSap > 0 || promoPriceConIGVFixed > 0) && (basePrice > 0 || basePriceConIGV > 0)
+      ? computeNetUnitPercentage({
+          precioSinIgv: basePrice,
+          costoSinIgv: promoNetoSap > 0 ? promoNetoSap : explicitPromoNeto,
+          precioConIgv: basePriceConIGV,
+          costoConIgv: promoPriceConIGVFixed,
+          taxFactor: 1 + TAX_RATE,
+        })
+      : 0;
+
+  // Para artículos de convenio (OSPP) es specialDisc; para Oferta del Mes es el % exacto alineado con SAP (54.48%)
   const baseFixedDisc = isSpecial
     ? specialDisc
-    : Number((sapDisc + promoDisc).toFixed(1));
+    : (hasPromo && exactPromoPctFromPrice > 0
+        ? Number(exactPromoPctFromPrice.toFixed(2))
+        : Number((sapDisc + promoDisc).toFixed(2)));
 
   const qty = Number(item?.quantity || item?.Quantity || 1);
 
@@ -69,18 +99,7 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
     ? Number((effectiveSpecialPriceConIGV / (1 + TAX_RATE)).toFixed(2))
     : specialPriceNeto;
 
-  // Oferta del Mes: U_US_PROMO es el precio final CON IGV. Es el precio exacto que se envía a SAP,
-  // así que se muestra tal cual (calcularlo desde lista × % daba 117.89 en vez de 117.90).
-  const promoPriceConIGVFixed = !isSpecial && Number(item?.promoPriceConIGV || item?.U_US_PROMO || 0) > 0
-    ? Number(Number(item.promoPriceConIGV || item.U_US_PROMO).toFixed(2))
-    : null;
-
-  const hasPromo = Boolean(!isSpecial && (promoDisc > 0 || item?.promoPrice || item?.U_US_PROMO || promoPriceConIGVFixed));
-  const exactPromoPctFromPrice =
-    hasPromo && promoPriceConIGVFixed > 0 && basePriceConIGV > 0
-      ? Number((((basePriceConIGV - promoPriceConIGVFixed) / basePriceConIGV) * 100).toFixed(2))
-      : 0;
-  const effectivePromoCeiling = Math.max(baseFixedDisc, exactPromoPctFromPrice);
+  const effectivePromoCeiling = Math.max(baseFixedDisc, Number(exactPromoPctFromPrice.toFixed(2)));
 
   const isEligibleForVolume = qty > VOLUME_MIN_QUANTITY;
   const applicableCeiling = isSpecial
@@ -155,8 +174,8 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
     : Number((finalUnitPriceSinIGV * (1 + TAX_RATE)).toFixed(2));
   const finalLineTotalConIGV = Number((finalUnitPriceConIGV * qty).toFixed(2));
 
-  // Descuento total equivalente según el precio objetivo con IGV:
-  const netTarget = finalUnitPriceConIGV / (1 + TAX_RATE);
+  // Descuento total equivalente según el precio objetivo con IGV (usando neto SAP a 2 decimales):
+  const netTarget = roundSapNetUnitPrice(finalUnitPriceConIGV / (1 + TAX_RATE));
   const rawTotalDisc = basePrice > 0 ? ((basePrice - netTarget) / basePrice) * 100 : 0;
   const effectiveTotalDiscPct = Number(Math.max(0, Math.min(applicableCeiling, rawTotalDisc)).toFixed(2));
 
@@ -194,7 +213,7 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
     }
 
     if (basePrice > 0) {
-      const netTarget = valNum / (1 + TAX_RATE);
+      const netTarget = roundSapNetUnitPrice(valNum / (1 + TAX_RATE));
       const calculatedTotalDisc = ((basePrice - netTarget) / basePrice) * 100;
       const rawAddDisc = calculatedTotalDisc - baseFixedDisc;
       const clampedAddDisc = Math.max(minAllowedAddDisc, Math.min(maxAllowedAddDisc, Number(rawAddDisc.toFixed(4))));
@@ -228,7 +247,7 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
     setPriceInputStr(exactPrice.toFixed(2));
 
     if (basePrice > 0) {
-      const netTarget = exactPrice / (1 + TAX_RATE);
+      const netTarget = roundSapNetUnitPrice(exactPrice / (1 + TAX_RATE));
       const calculatedTotalDisc = ((basePrice - netTarget) / basePrice) * 100;
       const rawAddDisc = calculatedTotalDisc - baseFixedDisc;
       const clampedAddDisc = Math.max(minAllowedAddDisc, Math.min(maxAllowedAddDisc, Number(rawAddDisc.toFixed(4))));
@@ -245,7 +264,7 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
       return;
     }
     if (basePrice > 0) {
-      const netTarget = exactPrice / (1 + TAX_RATE);
+      const netTarget = roundSapNetUnitPrice(exactPrice / (1 + TAX_RATE));
       const calculatedTotalDisc = ((basePrice - netTarget) / basePrice) * 100;
       const rawAddDisc = calculatedTotalDisc - baseFixedDisc;
       const clampedAddDisc = Math.max(minAllowedAddDisc, Math.min(maxAllowedAddDisc, Number(rawAddDisc.toFixed(4))));
@@ -362,7 +381,7 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
                     </Text>
                     <Text fontSize="xs" fontWeight="700" color="gray.400">USD</Text>
                     <Badge colorScheme={isSpecial ? "teal" : "green"} bg={isSpecial ? "teal.50" : "#ecfdf5"} color={isSpecial ? "teal.700" : "#047857"} border={isSpecial ? "1px solid" : "none"} borderColor={isSpecial ? "teal.300" : "transparent"} fontSize="10px" fontWeight="800" px={1.5} py={0.2} borderRadius="md">
-                      {isSpecial ? `🏢 ${baseFixedDisc}% CONVENIO` : `${baseFixedDisc}% desc.`}
+                      {isSpecial ? `🏢 ${formatUiDecimal2(baseFixedDisc)}% CONVENIO` : `${formatUiDecimal2(baseFixedDisc)}% desc.`}
                     </Badge>
                   </HStack>
                 </Box>
@@ -534,14 +553,14 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
               </Flex>
 
               <Text fontSize="10.5px" color="gray.500" mt={2} pt={1.5} borderTop="1px dashed" borderColor="gray.200">
-                Descuento total equivalente: <Text as="strong" color="gray.800">{effectiveTotalDiscPct}%</Text> sobre lista (${formatThousands(basePriceConIGV)} c/IGV / ${formatThousands(basePrice)} sin IGV)
+                Descuento total equivalente: <Text as="strong" color="gray.800">{formatUiDecimal2(effectiveTotalDiscPct)}%</Text> sobre lista (${formatThousands(basePriceConIGV)} c/IGV / ${formatThousands(basePrice)} sin IGV)
                 {!isSpecial && sapDisc > 0 && effectiveTotalDiscPct < sapDisc - 0.01 ? (
                   <Text as="span" color="emerald.700" fontWeight="700">
                     {" "}(Lista SAP: {sapDisc}% • Mayor margen: +{(sapDisc - effectiveTotalDiscPct).toFixed(2)}%)
                   </Text>
                 ) : currentDisc !== 0 && (
                   <Text as="span" color={currentDisc > 0 ? "orange.700" : "blue.700"} fontWeight="700">
-                    {" "}(Base: {baseFixedDisc}% {currentDisc > 0 ? `+ Ajuste: ${currentDisc.toFixed(2)}%` : `- Aumento: ${Math.abs(currentDisc).toFixed(2)}%`})
+                    {" "}(Base: {formatUiDecimal2(baseFixedDisc)}% {currentDisc > 0 ? `+ Ajuste: ${currentDisc.toFixed(2)}%` : `- Aumento: ${Math.abs(currentDisc).toFixed(2)}%`})
                   </Text>
                 )}
               </Text>
@@ -588,7 +607,7 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
                       {isExceedingCeiling
                         ? (isSpecial ? `Supera descuento de convenio (mínimo $${formatThousands(priceFloorConIGV)} USD)` : `Supera el límite (mínimo $${formatThousands(priceFloorConIGV)} USD)`)
                         : requiresApproval
-                        ? (isSpecial ? `Rebaja bajo precio de convenio (${effectiveTotalDiscPct}% desc.)` : `Requiere Aprobación Comercial (${effectiveTotalDiscPct}% desc.)`)
+                        ? (isSpecial ? `Rebaja bajo precio de convenio (${formatUiDecimal2(effectiveTotalDiscPct)}% desc.)` : `Requiere Aprobación Comercial (${formatUiDecimal2(effectiveTotalDiscPct)}% desc.)`)
                         : isPriceDiscounted
                         ? `Rebaja a $${formatThousands(finalUnitPriceConIGV)} (Aprobación directa)`
                         : isPriceHigher

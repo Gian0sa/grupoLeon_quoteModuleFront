@@ -37,7 +37,7 @@ export function VisitActionButtons({
                 </HStack>
             </Flex>
 
-            <VStack spacing={3}>
+            <VStack spacing={2.5}>
                 {!hasActiveCheckIn && (
                     <Button
                         bg="linear-gradient(135deg, #14532d 0%, #166534 50%, #15803d 100%)"

@@ -84,6 +84,11 @@ import QuotePdfModal from "../components/QuotePdfModal";
 import WhatsAppQuoteModal from "../components/WhatsAppQuoteModal";
 import { ObserveReasonModal } from "../components/ObserveReasonModal";
 import { checkQuoteLock, acquireQuoteLock, releaseQuoteLock, forceUnlockQuote, getActiveQuoteLocks, syncActiveLocksFromRest } from "../services/quoteLockService";
+import {
+  syncDraftEditLocksFromRest,
+  getActiveDraftEditLocks,
+  checkDraftEditLock,
+} from "../services/draftEditLockService";
 import { calculateQuoteTotals, getQuoteTotalUSD, formatThousands } from "../../../shared/utils/quoteCalculator";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { useQueryClient } from "@tanstack/react-query";
@@ -160,10 +165,15 @@ const QUOTE_PASTEL_BADGES = {
   },
 };
 
+const isAutosaveState = (status) => {
+  if (!status) return false;
+  return String(status).toUpperCase().trim() === "AUTOGUARDADO";
+};
+
 const isDraftState = (status) => {
   if (!status) return true;
   const s = String(status).toUpperCase().trim();
-  return ["BORRADOR", "DRAFT", "GENERADO"].includes(s);
+  return ["BORRADOR", "DRAFT", "GENERADO", "AUTOGUARDADO"].includes(s);
 };
 
 export const isCancelledState = (status) => {
@@ -331,7 +341,7 @@ const isDraftOwnedByCurrentUser = (q, currentUsername, currentUserId, currentSal
 export const isQuoteFromSap = (q) => {
   if (!q) return false;
   const status = String(q.approvalStatus || q.state || q.status || "").toUpperCase().trim();
-  if (["ENVIADO", "PENDIENTE_APROBACION", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "BORRADOR", "GENERADO", "DRAFT", "draft", "OBSERVADO", "EN_EDICION", "RECHAZADO"].includes(status)) {
+  if (["ENVIADO", "PENDIENTE_APROBACION", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "BORRADOR", "AUTOGUARDADO", "GENERADO", "DRAFT", "draft", "OBSERVADO", "EN_EDICION", "RECHAZADO"].includes(status)) {
     return false;
   }
   const sapDocNum = q.sapDocNum || q.DocNum || q.totals?.DocNum || q.totals?.sapDocNum;
@@ -352,7 +362,7 @@ export const isQuoteFromSap = (q) => {
 export const isQuoteEmittedToSap = (q) => {
   if (!q) return false;
   const status = String(q.approvalStatus || q.state || q.status || "").toUpperCase().trim();
-  if (["PENDIENTE", "ENVIADO", "PENDIENTE_APROBACION", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "BORRADOR", "GENERADO", "DRAFT", "draft", "OBSERVADO", "EN_EDICION"].includes(status)) {
+  if (["PENDIENTE", "ENVIADO", "PENDIENTE_APROBACION", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA", "BORRADOR", "AUTOGUARDADO", "GENERADO", "DRAFT", "draft", "OBSERVADO", "EN_EDICION"].includes(status)) {
     return false;
   }
   const rawSap = q.sapDocNum || q.totals?.sapDocNum || (q.DocNum && !String(q.DocNum).startsWith("COT-") ? q.DocNum : null);
@@ -760,6 +770,22 @@ export function QuoteApprovalPage() {
   });
 
   const handleLoadQuote = (q) => {
+    const qStatus = q?.approvalStatus || q?.state || q?.status || "";
+    if (isDraftState(qStatus)) {
+      const lockPrimary = checkDraftEditLock(q?.docNumber || q?.id, activeCurrentUserId, activeCurrentUsername);
+      const lockSecondary = q?.id ? checkDraftEditLock(q.id, activeCurrentUserId, activeCurrentUsername) : { isLockedByOther: false };
+      const activeLock = lockPrimary.hasActiveLock ? lockPrimary : lockSecondary;
+      if (activeLock.isLockedByOther) {
+        toast({
+          title: "✍️ Borrador en edición activa",
+          description: `${activeLock.lockInfo?.lockedByUsername || "Otro usuario"} está editando este borrador ahora mismo. Ábrelo en detalle para verlo en solo lectura${isMasterAdminUser ? " o tomar control" : ""}.`,
+          status: "warning",
+          duration: 4500,
+          isClosable: true,
+        });
+        return;
+      }
+    }
     if (typeof useQuoteStore.getState().loadQuote === "function") {
       useQuoteStore.getState().loadQuote(q);
     } else if (typeof useQuoteStore.getState().setQuoteData === "function") {
@@ -781,6 +807,9 @@ export function QuoteApprovalPage() {
           return parsed.filter((q) => {
             if (isQuoteMarkedDeleted(q)) return false;
             const qSt = q?.approvalStatus || q?.state || q?.status || "GENERADO";
+            if (isAutosaveState(qSt)) {
+              return isDraftOwnedByUser(q, { userId: activeCurrentUserId, username: activeCurrentUsername });
+            }
             if (isDraftState(qSt)) {
               return isMasterAdminUser || isDraftOwnedByUser(q, { userId: activeCurrentUserId, username: activeCurrentUsername });
             }
@@ -802,15 +831,24 @@ export function QuoteApprovalPage() {
   const [deleteConfirmDoc, setDeleteConfirmDoc] = useState(null);
   const [observeQuoteTarget, setObserveQuoteTarget] = useState(null);
   const [quoteLocks, setQuoteLocks] = useState(() => getActiveQuoteLocks());
+  const [draftEditLocks, setDraftEditLocks] = useState(() => getActiveDraftEditLocks());
   const [lockAlertTarget, setLockAlertTarget] = useState(null);
 
   useEffect(() => {
     syncActiveLocksFromRest();
+    syncDraftEditLocksFromRest();
     const handleLocksUpdate = () => {
       setQuoteLocks(getActiveQuoteLocks());
     };
+    const handleDraftLocksUpdate = () => {
+      setDraftEditLocks(getActiveDraftEditLocks());
+    };
     window.addEventListener("quoteLocksUpdated", handleLocksUpdate);
-    return () => window.removeEventListener("quoteLocksUpdated", handleLocksUpdate);
+    window.addEventListener("draftEditLocksUpdated", handleDraftLocksUpdate);
+    return () => {
+      window.removeEventListener("quoteLocksUpdated", handleLocksUpdate);
+      window.removeEventListener("draftEditLocksUpdated", handleDraftLocksUpdate);
+    };
   }, []);
 
   // Si el usuario no tiene permiso de ver borradores y estaba en esa pestaña, regresar a 'ALL'
@@ -936,6 +974,9 @@ export function QuoteApprovalPage() {
           const filteredResults = results.filter((r) => {
             if (isQuoteMarkedDeleted(r)) return false;
             const rSt = r?.approvalStatus || r?.state || r?.status || "GENERADO";
+            if (isAutosaveState(rSt)) {
+              return isDraftOwnedByUser(r, { userId: activeCurrentUserId, username: activeCurrentUsername });
+            }
             if (isDraftState(rSt)) {
               return isMasterAdminUser || isDraftOwnedByUser(r, { userId: activeCurrentUserId, username: activeCurrentUsername });
             }
@@ -1011,7 +1052,7 @@ export function QuoteApprovalPage() {
 
   // Jerarquía de estados: el mayor índice tiene mayor prioridad (más avanzado en el flujo)
   const STATUS_PRIORITY = [
-    "BORRADOR", "GENERADO", "ENVIADO", "EN_PROCESO", "EN_EDICION",
+    "AUTOGUARDADO", "BORRADOR", "GENERADO", "ENVIADO", "EN_PROCESO", "EN_EDICION",
     "OBSERVADO", "RECHAZADO", "PENDIENTE_GERENCIA", "APROBADO_COMERCIAL", "EN_FACTURACION", "ANULADO", "FACTURADO", "APROBADO", "EMITIDO", "EMITIDO_SAP", "PEDIDO_EMITIDO", "CERRADO"
   ];
   const getStatusPriority = (s) => STATUS_PRIORITY.indexOf(String(s || "BORRADOR").toUpperCase());
@@ -1498,7 +1539,7 @@ export function QuoteApprovalPage() {
     return () => window.removeEventListener("localQuotesUpdated", handleLocalUpdate);
   }, [serverQuotes, activeCurrentUsername, activeCurrentUserId, authSalesCode, mySapSellerPrefix, isAdminUser, isMasterAdminUser]);
 
-  const DRAFT_STATUSES = ["BORRADOR", "GENERADO"];
+  const DRAFT_STATUSES = ["BORRADOR", "GENERADO", "AUTOGUARDADO"];
 
   const handleDeleteQuote = async (id, currentStatus) => {
     const idStr = String(id);
@@ -2426,6 +2467,10 @@ export function QuoteApprovalPage() {
     // 1. Filtrar por rol y acceso
     const visibleQuotes = quotes.filter((q) => {
       const qStatus = q?.approvalStatus || q?.state || q?.status || "GENERADO";
+      // 🛡️ AUTOGUARDADO es privado del creador (ni Admin Maestro lo ve hasta que pulse "Guardar como Borrador")
+      if (isAutosaveState(qStatus)) {
+        return isMyDraft(q);
+      }
       // 🛡️ Aislamiento estricto de BORRADORES por usuario creador para Facturación y Vendedores:
       // Únicamente los Administradores Maestros (Enrique id: 10 y Misael id: 12) ven todos los borradores para auditoría;
       // Facturación (Angela, Celia) y Vendedores solo ven SUS propios borradores.
@@ -2689,16 +2734,66 @@ export function QuoteApprovalPage() {
   const renderStatusBadge = (status, q = null) => {
     const getMainBadge = () => {
       switch (status) {
+        case "AUTOGUARDADO":
         case "GENERADO":
         case "DRAFT":
         case "draft":
         case "BORRADOR":
-        case "borrador":
+        case "borrador": {
+          const isAuto = String(status || "").toUpperCase().trim() === "AUTOGUARDADO";
+          const draftKey = q?.docNumber || q?.id;
+          const draftLockA = draftKey ? checkDraftEditLock(draftKey, activeCurrentUserId, activeCurrentUsername) : { hasActiveLock: false };
+          const draftLockB = q?.id ? checkDraftEditLock(q.id, activeCurrentUserId, activeCurrentUsername) : { hasActiveLock: false };
+          const activeDraftLock = draftLockA.hasActiveLock ? draftLockA : draftLockB;
+          if (activeDraftLock.isLockedByOther || activeDraftLock.isLockedByOtherTab) {
+            const editorName = activeDraftLock.lockInfo?.lockedByUsername || "Usuario";
+            return (
+              <Badge
+                bg="#fff7ed"
+                color="#9a3412"
+                border="1.5px solid #fdba74"
+                px={2.5}
+                py={0.5}
+                borderRadius="full"
+                fontSize="11px"
+                fontWeight="800"
+                textTransform="none"
+                letterSpacing="normal"
+                fontFamily="Arial, sans-serif"
+                whiteSpace="nowrap"
+                title={`En edición activa por ${editorName}. Edición bloqueada para evitar cruces de datos.`}
+              >
+                ✍️ Editando: {editorName}
+              </Badge>
+            );
+          }
+          if (isAuto) {
+            return (
+              <Badge
+                bg="#f8fafc"
+                color="#475569"
+                border="1.5px dashed #94a3b8"
+                px={2.5}
+                py={0.5}
+                borderRadius="full"
+                fontSize="11px"
+                fontWeight="800"
+                textTransform="none"
+                letterSpacing="normal"
+                fontFamily="Arial, sans-serif"
+                whiteSpace="nowrap"
+                title="Autoguardado: solo tú lo ves hasta que pulses 'Guardar como Borrador' o 'Enviar'."
+              >
+                ⏳ Autoguardado
+              </Badge>
+            );
+          }
           return (
             <Badge bg="#eff6ff" color="#1e40af" border="1.5px solid #bfdbfe" px={2.5} py={0.5} borderRadius="full" fontSize="11px" fontWeight="800" textTransform="none" letterSpacing="normal" fontFamily="Arial, sans-serif" whiteSpace="nowrap">
               1. Borrador 📝
             </Badge>
           );
+        }
         case "PENDIENTE_GERENCIA": {
           const preApprover = q?.totals?.preApprovedByFacturacion || q?.preApprovedByFacturacion;
           return (
@@ -3169,6 +3264,11 @@ export function QuoteApprovalPage() {
     );
     const isUnderReview = isLockedByOther || Boolean(quoteLocks[String(docId)]) || Boolean(q?.id && quoteLocks[String(q.id)]);
     const isViewedOrUnderReview = isUnderReview || isViewedByAdmin;
+    const draftLockRowA = isDraft ? checkDraftEditLock(docId, activeCurrentUserId, activeCurrentUsername) : { isLockedByOther: false, hasActiveLock: false };
+    const draftLockRowB = isDraft && q?.id ? checkDraftEditLock(q.id, activeCurrentUserId, activeCurrentUsername) : { isLockedByOther: false, hasActiveLock: false };
+    const draftLockRow = draftLockRowA.hasActiveLock ? draftLockRowA : draftLockRowB;
+    const isDraftLockedByOther = Boolean(isDraft && draftLockRow.isLockedByOther && (draftEditLocks || true));
+    const draftEditorName = draftLockRow.lockInfo?.lockedByUsername || "otro usuario";
 
     // ─────────────────────────────────────────────────────────────
     // VISTA ESCRITORIO (Fila de Tabla compacta, ordenada y elegante)
@@ -3182,18 +3282,20 @@ export function QuoteApprovalPage() {
               <Button
                 size="xs"
                 h="30px"
-                bg="#2563eb"
-                color="white"
-                _hover={{ bg: "#1d4ed8", transform: "translateY(-1px)", boxShadow: "0 2px 8px rgba(37,99,235,0.3)" }}
-                _active={{ bg: "#1e40af" }}
-                leftIcon={<Edit3 className="w-3.5 h-3.5" />}
+                bg={isDraftLockedByOther ? "#fed7aa" : "#2563eb"}
+                color={isDraftLockedByOther ? "#9a3412" : "white"}
+                _hover={isDraftLockedByOther ? {} : { bg: "#1d4ed8", transform: "translateY(-1px)", boxShadow: "0 2px 8px rgba(37,99,235,0.3)" }}
+                _active={isDraftLockedByOther ? {} : { bg: "#1e40af" }}
+                leftIcon={isDraftLockedByOther ? <Lock className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
+                isDisabled={isDraftLockedByOther}
+                title={isDraftLockedByOther ? `En edición activa por ${draftEditorName}. Abre el detalle para ver en solo lectura${isMasterAdminUser ? " o tomar control" : ""}.` : "Editar borrador"}
                 onClick={() => handleLoadQuote(q)}
                 fontWeight="700"
                 borderRadius="lg"
                 px={2.5}
                 boxShadow="xs"
               >
-                Editar
+                {isDraftLockedByOther ? "En edición" : "Editar"}
               </Button>
 
               {/* Botón Compartir para Borrador (Talonario PDF y WhatsApp) */}
@@ -3254,6 +3356,7 @@ export function QuoteApprovalPage() {
                 color="#dc2626"
                 _hover={{ bg: "#fee2e2" }}
                 icon={<Trash2 className="w-3.5 h-3.5" />}
+                isDisabled={isDraftLockedByOther}
                 onClick={() =>
                   setDeleteConfirmDoc({
                     docId,
@@ -3265,7 +3368,7 @@ export function QuoteApprovalPage() {
                   })
                 }
                 aria-label="Borrar borrador"
-                title="Eliminar borrador"
+                title={isDraftLockedByOther ? `Bloqueado: ${draftEditorName} está editando este borrador` : "Eliminar borrador"}
                 borderRadius="lg"
               />
             </>
@@ -3520,16 +3623,17 @@ export function QuoteApprovalPage() {
               px={2.5}
               fontSize="xs"
               minW={0}
-              bg="#2563eb"
-              color="white"
-              _hover={{ bg: "#1d4ed8" }}
-              leftIcon={<Edit3 className="w-3.5 h-3.5" />}
+              bg={isDraftLockedByOther ? "#fed7aa" : "#2563eb"}
+              color={isDraftLockedByOther ? "#9a3412" : "white"}
+              _hover={isDraftLockedByOther ? {} : { bg: "#1d4ed8" }}
+              leftIcon={isDraftLockedByOther ? <Lock className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
+              isDisabled={isDraftLockedByOther}
               onClick={() => handleLoadQuote(q)}
               fontWeight="800"
               borderRadius="xl"
             >
-              <Text as="span" display={{ base: "inline", sm: "none" }}>Editar</Text>
-              <Text as="span" display={{ base: "none", sm: "inline" }}>Editar Borrador</Text>
+              <Text as="span" display={{ base: "inline", sm: "none" }}>{isDraftLockedByOther ? "En edición" : "Editar"}</Text>
+              <Text as="span" display={{ base: "none", sm: "inline" }}>{isDraftLockedByOther ? `Editando (${draftEditorName})` : "Editar Borrador"}</Text>
             </Button>
 
             {/* Botón Compartir para Borrador Mobile (Talonario PDF y WhatsApp) */}
@@ -3598,6 +3702,8 @@ export function QuoteApprovalPage() {
               color="#dc2626"
               bg="#fef2f2"
               icon={<Trash2 className="w-4 h-4" />}
+              isDisabled={isDraftLockedByOther}
+              title={isDraftLockedByOther ? `Bloqueado: ${draftEditorName} está editando este borrador` : "Eliminar borrador"}
               onClick={() => setDeleteConfirmDoc({ docId, status, isDraft: true, isAlreadyAnulado: false, creatorName: q.createdByUsername || null, isOwnDraft: isMyDraft(q) })}
               aria-label="Borrar borrador"
               borderRadius="xl"

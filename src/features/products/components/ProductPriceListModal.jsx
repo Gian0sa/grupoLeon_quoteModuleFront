@@ -20,7 +20,7 @@ import {
 } from "@chakra-ui/react";
 import { Star, Check, AlertTriangle, ArrowLeftRight, Car } from "lucide-react";
 import { useGetPromotions } from "../../quotes/hooks/queries/quotesQueries";
-import { resolveLiveSapPromo } from "../../quotes/utils/discountBreakdown";
+import { resolveLiveSapPromo, computeProductPriceModalMetrics } from "../../quotes/utils/discountBreakdown";
 import { prefetchKodoAlternatives } from "../../catalog/hooks/queries/catalogQueries";
 import { KodoAlternativesModal } from "./KodoAlternativesModal";
 
@@ -63,36 +63,17 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
 
   const promo = resolveLiveSapPromo(product, promotionsMap, promotionsSapDb);
 
-  // En Lista de Precios de Productos (Catálogo), los precios mostrados incluyen IGV
-  const prvtVal = Number(PRECIO_LISTA_CON_IGV ?? U_TQC_PRVT ?? product.U_TQC_PRVT ?? 0);
-  const precioListaConIgv = Number(prvtVal > 0 ? prvtVal : (PRECIO_LISTA > 0 ? (PRECIO_LISTA * 1.18).toFixed(2) : 0));
-  const prvtDescVal = Number(PRECIO_DESCUENTO_CON_IGV ?? 0);
-  const precioDescConIgv = Number(prvtDescVal > 0 ? prvtDescVal : (PRECIO_DESCUENTO > 0 ? (PRECIO_DESCUENTO * 1.18).toFixed(2) : 0));
-
-  const hasDiscount = DESCUENTO_PCT > 0;
-  const regularPriceConIgv = hasDiscount ? precioDescConIgv : precioListaConIgv;
-
-  const hasPromo = Boolean(promo && (Number(promo.promoPriceConIGV || promo.promoPrice || promo.U_US_PROMO || 0) > 0));
-  // En SAP, U_US_PROMO es el precio final CON IGV
-  const promoPriceConIgv = hasPromo
-    ? Number(promo.promoPriceConIGV ?? promo.U_US_PROMO ?? (promo.promoPrice ? (promo.promoPrice * 1.18).toFixed(2) : 0))
-    : null;
-
-  const totalDiscountPct = hasPromo
-    ? Number(promo.totalDiscountPct || (precioListaConIgv > 0 ? (((precioListaConIgv - promoPriceConIgv) / precioListaConIgv) * 100).toFixed(2) : 0))
-    : Number(DESCUENTO_PCT || 0);
-
-  // Desglose de Descuentos para productos en Promoción:
-  const baseDiscountPct = Number(DESCUENTO_PCT > 0 ? DESCUENTO_PCT : (promo?.discountPct ? (totalDiscountPct - Number(promo.discountPct)).toFixed(2) : 43.3));
-
-  // Precio normal/anterior regular con IGV:
-  const anteriorPriceConIgv = Number(PRECIO_DESCUENTO_CON_IGV ?? (precioListaConIgv > 0 ? (precioListaConIgv * (1 - baseDiscountPct / 100)).toFixed(2) : regularPriceConIgv));
-  const effectiveRegularPrice = Number(anteriorPriceConIgv || regularPriceConIgv || 0);
-
-  // Descuento total acumulado desde el precio de lista (ej. 59.0% DTO para que refleje el descuento total mayor):
-  const displayPromoDiscountPct = (hasPromo && precioListaConIgv > 0 && promoPriceConIgv > 0)
-    ? (((precioListaConIgv - promoPriceConIgv) / precioListaConIgv) * 100).toFixed(1)
-    : (Number(totalDiscountPct || promo?.totalDiscountPct || 0)).toFixed(1);
+  const {
+    precioListaConIgv,
+    regularPriceConIgv,
+    hasPromo,
+    promoPriceConIgv,
+    baseDiscountPct,
+    anteriorPriceConIgv,
+    effectiveRegularPrice,
+    displayPromoDiscountPct,
+    displayBaseDiscountPct,
+  } = computeProductPriceModalMetrics(product, promo);
 
   const showDiscountBadge = baseDiscountPct > 0;
   const currencySymbol = product.CURRENCY === "SOL" || product.MONEDA === "SOL" || product.DocCur === "SOL" ? "S/" : "$";
@@ -389,7 +370,7 @@ export function ProductPriceListModal({ product, isOpen, onClose }) {
                     whiteSpace="nowrap"
                     flexShrink={0}
                   >
-                    Descuento lista: {baseDiscountPct}%
+                    Descuento lista: {displayBaseDiscountPct}%
                   </Badge>
                 )}
               </Flex>

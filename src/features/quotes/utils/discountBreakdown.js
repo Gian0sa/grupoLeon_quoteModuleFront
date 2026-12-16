@@ -112,6 +112,139 @@ export function computeSapTqcBreakdown({ item, sapUnitPrice, sapDisc, totalDisc 
   };
 }
 
+export const IGV_FACTOR = 1.18;
+
+/**
+ * Redondea un precio neto unitario a 2 decimales replicando el criterio oficial de SAP B1
+ * (OADM.PriceDec = 2, p. ej. U_US_PROMO 1.50 / 1.18 = 1.271186... -> 1.27) para derivar
+ * el % de descuento exactamente igual que el motor de documentos de SAP (54.48%).
+ */
+export function roundSapNetUnitPrice(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Resuelve un monto neto sin IGV con precisión completa (mínimo 6 decimales en memoria).
+ * Si solo se dispone de un monto con IGV, lo divide entre 1.18 sin redondeo intermedio.
+ */
+export function resolveNetAmount({ net, gross, taxFactor = IGV_FACTOR } = {}) {
+  const netNum = Number(net);
+  if (Number.isFinite(netNum) && netNum > 0) return netNum;
+  const grossNum = Number(gross);
+  if (Number.isFinite(grossNum) && grossNum > 0 && Number.isFinite(taxFactor) && taxFactor > 0) {
+    return grossNum / taxFactor;
+  }
+  return 0;
+}
+
+/**
+ * Calcula el porcentaje unitario (margen/descuento) siempre sobre valores netos sin IGV:
+ * ((precioSinIgv - costoSinIgv) / precioSinIgv) * 100.
+ * Mantiene precisión de 6 decimales en memoria y deja el redondeo a 2 decimales solo para la UI.
+ */
+export function computeNetUnitPercentage({
+  precioSinIgv,
+  costoSinIgv,
+  precioConIgv,
+  costoConIgv,
+  taxFactor = IGV_FACTOR,
+} = {}) {
+  const netPrice = resolveNetAmount({ net: precioSinIgv, gross: precioConIgv, taxFactor });
+  const netCost = resolveNetAmount({ net: costoSinIgv, gross: costoConIgv, taxFactor });
+  if (!(netPrice > 0) || !(netCost >= 0)) return 0;
+  return Number((((netPrice - netCost) / netPrice) * 100).toFixed(6));
+}
+
+/**
+ * Redondea un número a 2 decimales únicamente en el punto final de renderizado en UI.
+ */
+export function formatUiDecimal2(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "0.00";
+  return (Math.round((num + Number.EPSILON) * 100) / 100).toFixed(2);
+}
+
+/**
+ * Calcula métricas unitarias del modal/tarjeta de Lista de Precios manteniendo precisión interna
+ * en valores netos sin IGV y conservando el precio con IGV (ej. 2.79 * 1.18 -> 3.29) para pantalla.
+ */
+export function computeProductPriceModalMetrics(product = {}, promo = null, taxFactor = IGV_FACTOR) {
+  const rawListaNet = Number(product.PRECIO_LISTA ?? product.precioSinIgv ?? product.price ?? 0);
+  const prvtVal = Number(product.PRECIO_LISTA_CON_IGV ?? product.U_TQC_PRVT ?? 0);
+  const precioSinIgv = resolveNetAmount({ net: rawListaNet, gross: prvtVal, taxFactor });
+  const precioListaConIgv = prvtVal > 0 ? prvtVal : (precioSinIgv > 0 ? precioSinIgv * taxFactor : 0);
+
+  const rawDescNet = Number(product.PRECIO_DESCUENTO ?? 0);
+  const prvtDescVal = Number(product.PRECIO_DESCUENTO_CON_IGV ?? 0);
+  const descSinIgv = resolveNetAmount({ net: rawDescNet, gross: prvtDescVal, taxFactor });
+  const precioDescConIgv = prvtDescVal > 0 ? prvtDescVal : (descSinIgv > 0 ? descSinIgv * taxFactor : 0);
+
+  const descuentoPct = Number(product.DESCUENTO_PCT || 0);
+  const hasDiscount = descuentoPct > 0;
+  const regularPriceConIgv = hasDiscount ? precioDescConIgv : precioListaConIgv;
+
+  const rawPromoConIgv = Number(promo?.promoPriceConIGV ?? promo?.U_US_PROMO ?? product.U_US_PROMO ?? 0);
+  const explicitPromoNet = Number(
+    product.costoSinIgv ??
+      product.COSTO_SIN_IGV ??
+      product.promoPriceNeto ??
+      product.promoPrice ??
+      promo?.promoPriceNeto ??
+      promo?.promoPrice ??
+      0
+  );
+  const hasPromo = Boolean(promo && (rawPromoConIgv > 0 || explicitPromoNet > 0));
+  const promoSinIgvRaw = hasPromo
+    ? resolveNetAmount({ net: explicitPromoNet, gross: rawPromoConIgv, taxFactor })
+    : 0;
+  // Replicar redondeo de precio neto a 2 decimales de SAP B1 (PriceDec=2) al calcular el % promocional:
+  // p. ej. U_US_PROMO = 1.50 -> 1.50 / 1.18 = 1.271186... -> 1.27 -> (2.79 - 1.27) / 2.79 = 54.48%
+  const promoSinIgv = hasPromo
+    ? (explicitPromoNet > 0 && rawPromoConIgv <= 0 ? promoSinIgvRaw : roundSapNetUnitPrice(promoSinIgvRaw))
+    : 0;
+  const promoPriceConIgv = hasPromo
+    ? (rawPromoConIgv > 0 ? rawPromoConIgv : (promoSinIgvRaw > 0 ? promoSinIgvRaw * taxFactor : 0))
+    : null;
+
+  const totalDiscountPct = hasPromo
+    ? (precioSinIgv > 0 && promoSinIgv > 0
+        ? computeNetUnitPercentage({
+            precioSinIgv,
+            costoSinIgv: promoSinIgv,
+            precioConIgv: precioListaConIgv,
+            costoConIgv: promoPriceConIgv,
+            taxFactor,
+          })
+        : Number(promo?.totalDiscountPct || 0))
+    : descuentoPct;
+
+  const baseDiscountPct = descuentoPct > 0
+    ? descuentoPct
+    : (promo?.discountPct ? Math.max(0, totalDiscountPct - Number(promo.discountPct)) : 43.3);
+
+  const anteriorPriceConIgv = prvtDescVal > 0
+    ? prvtDescVal
+    : (precioListaConIgv > 0 ? precioListaConIgv * (1 - baseDiscountPct / 100) : regularPriceConIgv);
+
+  return {
+    precioSinIgv,
+    promoSinIgv,
+    precioListaConIgv,
+    precioDescConIgv,
+    regularPriceConIgv,
+    hasPromo,
+    promoPriceConIgv,
+    totalDiscountPct,
+    baseDiscountPct,
+    anteriorPriceConIgv,
+    effectiveRegularPrice: Number(anteriorPriceConIgv || regularPriceConIgv || 0),
+    displayPromoDiscountPct: formatUiDecimal2(totalDiscountPct),
+    displayBaseDiscountPct: formatUiDecimal2(baseDiscountPct),
+  };
+}
+
 /**
  * Resuelve la promoción vigente de un artículo priorizando el dato verificado en vivo en SAP (`_promoChecked` / `U_US_PROMO`)
  * sobre el mapa global de promociones (`promotionsMap`), evitando que promociones viejas o de otra BD pisen a SAP.
@@ -129,7 +262,7 @@ export function resolveLiveSapPromo(record, promotionsMap = {}, promotionsSapDb 
     : null;
 
   const rawPromoConIgv = Number(record.U_US_PROMO ?? record.promoPriceConIGV ?? 0);
-  const rawPromoNeto = Number(record.promoPriceNeto || record.promoPrice || 0);
+  const rawPromoNeto = Number(record.costoSinIgv ?? record.COSTO_SIN_IGV ?? record.promoPriceNeto ?? record.promoPrice ?? 0);
   const promoChecked = Boolean(record._promoChecked || record.promoChecked);
 
   if (promoChecked) {
@@ -138,57 +271,77 @@ export function resolveLiveSapPromo(record, promotionsMap = {}, promotionsSapDb 
     }
     const finalConIgv = rawPromoConIgv > 0
       ? rawPromoConIgv
-      : Number((rawPromoNeto * 1.18).toFixed(2));
-    const listConIgv = Number(
-      record.PRECIO_LISTA_CON_IGV ||
-      record.U_TQC_PRVT ||
-      (Number(record.PRECIO_LISTA || record.price || record.unitPrice || 0) * 1.18) ||
-      0
-    );
+      : Number((rawPromoNeto * IGV_FACTOR).toFixed(6));
+    const listSinIgv = resolveNetAmount({
+      net: record.PRECIO_LISTA || record.precioSinIgv || record.price || record.unitPrice,
+      gross: record.PRECIO_LISTA_CON_IGV || record.U_TQC_PRVT,
+    });
+    const promoSinIgvRaw = resolveNetAmount({ net: rawPromoNeto, gross: finalConIgv });
+    const promoSinIgvSap = roundSapNetUnitPrice(promoSinIgvRaw);
     const baseDiscPct = Number(record.DESCUENTO_PCT ?? record.discount ?? record.sapDiscount ?? 0);
-    const totalDisc = listConIgv > 0
-      ? Number((((listConIgv - finalConIgv) / listConIgv) * 100).toFixed(2))
+    const totalDisc = listSinIgv > 0
+      ? computeNetUnitPercentage({ precioSinIgv: listSinIgv, costoSinIgv: promoSinIgvSap })
       : Number(record.totalDiscountPct || promoFromMap?.totalDiscountPct || 0);
-    const extraDisc = totalDisc > baseDiscPct ? Number((totalDisc - baseDiscPct).toFixed(2)) : 0;
+    const extraDisc = totalDisc > baseDiscPct ? Number((totalDisc - baseDiscPct).toFixed(6)) : 0;
     const samePriceAsMap = promoFromMap && Math.abs(Number(promoFromMap.promoPriceConIGV || promoFromMap.U_US_PROMO || 0) - finalConIgv) < 0.01;
+    const persistedPromoNeto = Number(promoSinIgvRaw.toFixed(6));
 
     return {
       ...(samePriceAsMap ? promoFromMap : {}),
       promoPriceConIGV: finalConIgv,
       U_US_PROMO: finalConIgv,
-      promoPrice: Number((finalConIgv / 1.18).toFixed(6)),
-      promoPriceNeto: Number((finalConIgv / 1.18).toFixed(6)),
+      promoPrice: persistedPromoNeto,
+      promoPriceNeto: persistedPromoNeto,
       discountPct: extraDisc,
       totalDiscountPct: totalDisc,
       campaignName: (samePriceAsMap && promoFromMap?.campaignName) || record.campaignName || "Oferta del Mes",
     };
   }
 
-  if (rawPromoConIgv > 0) {
-    if (promoFromMap && Math.abs(Number(promoFromMap.promoPriceConIGV || promoFromMap.U_US_PROMO || 0) - rawPromoConIgv) < 0.01) {
+  if (rawPromoConIgv > 0 || rawPromoNeto > 0) {
+    const finalConIgv = rawPromoConIgv > 0 ? rawPromoConIgv : Number((rawPromoNeto * IGV_FACTOR).toFixed(6));
+    const baseDiscPct = Number(record.DESCUENTO_PCT ?? record.discount ?? record.sapDiscount ?? 0);
+    if (promoFromMap && Math.abs(Number(promoFromMap.promoPriceConIGV || promoFromMap.U_US_PROMO || 0) - finalConIgv) < 0.01) {
+      const mapTotal = Number(promoFromMap.totalDiscountPct || 0);
+      if (baseDiscPct > 0 && mapTotal > baseDiscPct) {
+        return {
+          ...promoFromMap,
+          discountPct: Number((mapTotal - baseDiscPct).toFixed(6)),
+        };
+      }
       return promoFromMap;
     }
-    const listConIgv = Number(
-      record.PRECIO_LISTA_CON_IGV ||
-      record.U_TQC_PRVT ||
-      (Number(record.PRECIO_LISTA || record.price || record.unitPrice || 0) * 1.18) ||
-      0
-    );
-    const baseDiscPct = Number(record.DESCUENTO_PCT ?? record.discount ?? record.sapDiscount ?? 0);
-    const totalDisc = listConIgv > 0
-      ? Number((((listConIgv - rawPromoConIgv) / listConIgv) * 100).toFixed(2))
+    const listSinIgv = resolveNetAmount({
+      net: record.PRECIO_LISTA || record.precioSinIgv || record.price || record.unitPrice,
+      gross: record.PRECIO_LISTA_CON_IGV || record.U_TQC_PRVT,
+    });
+    const promoSinIgvRaw = resolveNetAmount({ net: rawPromoNeto, gross: finalConIgv });
+    const promoSinIgvSap = roundSapNetUnitPrice(promoSinIgvRaw);
+    const totalDisc = listSinIgv > 0
+      ? computeNetUnitPercentage({ precioSinIgv: listSinIgv, costoSinIgv: promoSinIgvSap })
       : 0;
-    const extraDisc = totalDisc > baseDiscPct ? Number((totalDisc - baseDiscPct).toFixed(2)) : 0;
+    const extraDisc = totalDisc > baseDiscPct ? Number((totalDisc - baseDiscPct).toFixed(6)) : 0;
+    const persistedPromoNeto = Number(promoSinIgvRaw.toFixed(6));
     return {
-      promoPriceConIGV: rawPromoConIgv,
-      U_US_PROMO: rawPromoConIgv,
-      promoPrice: Number((rawPromoConIgv / 1.18).toFixed(6)),
-      promoPriceNeto: Number((rawPromoConIgv / 1.18).toFixed(6)),
+      promoPriceConIGV: finalConIgv,
+      U_US_PROMO: finalConIgv,
+      promoPrice: persistedPromoNeto,
+      promoPriceNeto: persistedPromoNeto,
       discountPct: extraDisc,
       totalDiscountPct: totalDisc,
       campaignName: record.campaignName || "Oferta del Mes",
     };
   }
 
+  if (promoFromMap) {
+    const baseDiscPct = Number(record.DESCUENTO_PCT ?? record.discount ?? record.sapDiscount ?? 0);
+    const mapTotal = Number(promoFromMap.totalDiscountPct || 0);
+    if (baseDiscPct > 0 && mapTotal > baseDiscPct) {
+      return {
+        ...promoFromMap,
+        discountPct: Number((mapTotal - baseDiscPct).toFixed(6)),
+      };
+    }
+  }
   return promoFromMap;
 }

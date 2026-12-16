@@ -787,6 +787,24 @@ export default function SapItemGrid({
                 <Flex align="start" justify="space-between" gap={2} mb={2}>
                   <Box flex="1" minW={0}>
                     <Flex align="center" wrap="wrap" gap={1.5}>
+                      <Text
+                        as="span"
+                        display="inline-flex"
+                        alignItems="center"
+                        justifyContent="center"
+                        minW="18px"
+                        h="18px"
+                        px={1}
+                        borderRadius="md"
+                        bg="gray.100"
+                        color="gray.600"
+                        fontSize="10px"
+                        fontWeight="800"
+                        fontFamily="mono"
+                        flexShrink={0}
+                      >
+                        {index + 1}
+                      </Text>
                       <Text fontSize="xs" fontWeight="900" color="gray.900" lineHeight="tight" title={itemName}>
                         {itemName}
                       </Text>
@@ -1077,6 +1095,9 @@ export default function SapItemGrid({
           <Table size="sm" variant="simple">
             <Thead bg="#0f5132">
               <Tr>
+                <Th color="white" py={3} px={2} w="32px" textAlign="center" fontSize="11px" fontWeight="800" textTransform="none" letterSpacing="normal">
+                  #
+                </Th>
                 <Th color="white" py={3} fontSize="xs" fontWeight="800" textTransform="none" letterSpacing="normal">
                   Descripción del artículo
                 </Th>
@@ -1102,7 +1123,7 @@ export default function SapItemGrid({
             <Tbody>
               {inStockProducts.length === 0 ? (
                 <Tr>
-                  <Td colSpan={isReadOnly ? 5 : 6} textAlign="center" py={8} color="gray.500">
+                  <Td colSpan={isReadOnly ? 6 : 7} textAlign="center" py={8} color="gray.500">
                     <VStack spacing={2}>
                       <Package className="w-8 h-8 opacity-40 text-gray-400" />
                       <Text fontSize="xs" fontWeight="700">No hay artículos con stock disponibles en la grilla principal</Text>
@@ -1152,6 +1173,25 @@ export default function SapItemGrid({
 
                   return (
                     <Tr key={item.id || index} bg={isOutOfStock ? "#fff8f8" : isSpecial ? "#f0fdf4" : "transparent"} _hover={{ bg: isOutOfStock ? "#fee2e2" : isSpecial ? "#dcfce7" : "gray.50" }} transition="background 0.2s">
+                      <Td px={2} py={2.5} textAlign="center" w="32px">
+                        <Text
+                          as="span"
+                          display="inline-flex"
+                          alignItems="center"
+                          justifyContent="center"
+                          minW="20px"
+                          h="20px"
+                          px={1}
+                          borderRadius="md"
+                          bg="gray.100"
+                          color="gray.600"
+                          fontSize="10px"
+                          fontWeight="800"
+                          fontFamily="mono"
+                        >
+                          {index + 1}
+                        </Text>
+                      </Td>
                       <Td px={3} py={2.5}>
                         <VStack align="start" spacing={0.5}>
                           <Text fontWeight="800" fontSize="xs" color="gray.900" lineHeight="short">

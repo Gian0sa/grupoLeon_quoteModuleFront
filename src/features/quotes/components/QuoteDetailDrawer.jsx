@@ -102,6 +102,7 @@ import WhatsAppQuoteModal from "./WhatsAppQuoteModal";
 import { SapPayloadJsonModal } from "./SapPayloadJsonModal";
 import { TaxOnlyConfirmModal } from "./TaxOnlyConfirmModal";
 import { resolveUserProfileTitle, acquireQuoteLock, releaseQuoteLock, checkQuoteLock, forceUnlockQuote } from "../services/quoteLockService";
+import { checkDraftEditLock, takeoverDraftEditLock, syncDraftEditLocksFromRest } from "../services/draftEditLockService";
 import { calculateQuoteTotals, formatThousands, isItemTaxOnly, resolveOfficialDocumentTotals } from "../../../shared/utils/quoteCalculator";
 import { useAuthStore } from "../../../features/auth/stores/useAuthStore";
 import { useGetQuoteById } from "../hooks/queries/quotesQueries";
@@ -166,7 +167,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
     if (Array.isArray(sellersResponse.data)) return sellersResponse.data;
     return [];
   }, [sellersResponse]);
-  const { username: authUsername, role: authRole, salesEmployeeCode: authSalesCode } = useAuthStore();
+  const { userId: authUserId, username: authUsername, role: authRole, salesEmployeeCode: authSalesCode } = useAuthStore();
   const isAdminHook = useIsAdmin();
   const hasAccess = useHasAccess();
   const roleUpper = String(authRole || localStorage.getItem("role") || "").toUpperCase();
@@ -208,6 +209,15 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
   const [isSyncingSap, setIsSyncingSap] = useState(false);
   const [sapSyncResult, setSapSyncResult] = useState(null);
   const [isSapSuccessModalOpen, setIsSapSuccessModalOpen] = useState(false);
+  const [draftEditLockTick, setDraftEditLockTick] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    syncDraftEditLocksFromRest();
+    const onDraftLocksChanged = () => setDraftEditLockTick((t) => t + 1);
+    window.addEventListener("draftEditLocksUpdated", onDraftLocksChanged);
+    return () => window.removeEventListener("draftEditLocksUpdated", onDraftLocksChanged);
+  }, [isOpen]);
   const [hasCopiedDocNum, setHasCopiedDocNum] = useState(false);
   const [isJsonModalOpen, setIsJsonModalOpen] = useState(false);
   const toast = useToast();
@@ -236,6 +246,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
     "PENDIENTE_FACTURACION",
     "PENDIENTE_GERENCIA",
     "BORRADOR",
+    "AUTOGUARDADO",
     "GENERADO",
     "DRAFT",
     "draft",
@@ -885,6 +896,18 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
   const isPendingGerencia = String(status).toUpperCase() === "PENDIENTE_GERENCIA";
   const isPendingQuote = ["ENVIADO", "PENDIENTE_APROBACION", "EN_PROCESO", "PENDIENTE_FACTURACION", "PENDIENTE_GERENCIA"].includes(String(status).toUpperCase());
   const isDrawerLockedByOther = Boolean(drawerLockCheck.isLocked);
+  const draftEditLockCheck = (() => {
+    void draftEditLockTick;
+    const isDraftDoc = !status || ["GENERADO", "BORRADOR", "DRAFT", "draft", "AUTOGUARDADO"].includes(String(status));
+    if (!isDraftDoc) return { isLockedByOther: false, isLockedByOtherTab: false, hasActiveLock: false, lockInfo: null };
+    const lockA = checkDraftEditLock(quoteId, authUserId, authUsername);
+    if (lockA.hasActiveLock) return lockA;
+    if (effectiveQuote?.id && String(effectiveQuote.id) !== String(quoteId)) {
+      return checkDraftEditLock(effectiveQuote.id, authUserId, authUsername);
+    }
+    return lockA;
+  })();
+  const isDraftEditedByOther = Boolean(draftEditLockCheck.isLockedByOther);
 
   const getItemStockInfo = (item) => {
     const codeKey = String(item.itemCode || item.code || item.productCode || item.id || "").trim().toUpperCase();
@@ -2686,49 +2709,108 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                   </Box>
                 </HStack>
               </Box>
-            ) : (!status || ["GENERADO", "BORRADOR", "DRAFT", "draft"].includes(status)) ? (
-              <Box bg="#eff6ff" p={{ base: 2, md: 2 }} borderRadius="lg" border="1.5px solid" borderColor="#bfdbfe" boxShadow="xs" mb={1.5}>
+            ) : (!status || ["GENERADO", "BORRADOR", "DRAFT", "draft", "AUTOGUARDADO"].includes(status)) ? (
+              <Box
+                bg={isDraftEditedByOther ? "#fff7ed" : "#eff6ff"}
+                p={{ base: 2, md: 2 }}
+                borderRadius="lg"
+                border="1.5px solid"
+                borderColor={isDraftEditedByOther ? "#fdba74" : "#bfdbfe"}
+                boxShadow="xs"
+                mb={1.5}
+              >
                 <Flex direction={{ base: "column", md: "row" }} align={{ base: "stretch", md: "center" }} justify="space-between" gap={2}>
                   <HStack spacing={2} align="center" flex="1" minW="0">
-                    <Flex w="24px" h="24px" borderRadius="full" bg="#2563eb" align="center" justify="center" color="white" flexShrink={0}>
+                    <Flex w="24px" h="24px" borderRadius="full" bg={isDraftEditedByOther ? "#ea580c" : "#2563eb"} align="center" justify="center" color="white" flexShrink={0}>
                       <Edit3 className="w-3.5 h-3.5 stroke-[2.5]" />
                     </Flex>
                     <Box flex="1" minW="0">
-                      <Text fontSize="11px" fontWeight="900" color="#1e3a8a" textTransform="uppercase" letterSpacing="wide" lineHeight="1.2">
-                        📝 Cotización en Modo Borrador
+                      <Text fontSize="11px" fontWeight="900" color={isDraftEditedByOther ? "#9a3412" : "#1e3a8a"} textTransform="uppercase" letterSpacing="wide" lineHeight="1.2">
+                        {isDraftEditedByOther
+                          ? `✍️ Borrador en edición activa por ${draftEditLockCheck.lockInfo?.lockedByUsername || "otro usuario"}`
+                          : (String(status).toUpperCase() === "AUTOGUARDADO"
+                              ? "⏳ Autoguardado"
+                              : "📝 Cotización en Modo Borrador")}
                       </Text>
-                      <Text fontSize="11.5px" color="#1e40af" fontWeight="600" lineHeight="1.2">
-                        Este documento es un borrador interno y aún no ha sido enviado a validación comercial.
+                      <Text fontSize="11.5px" color={isDraftEditedByOther ? "#7c2d12" : "#1e40af"} fontWeight="600" lineHeight="1.2">
+                        {isDraftEditedByOther
+                          ? "Vista en solo lectura para evitar cruces de datos mientras el usuario termina de editar."
+                          : (String(status).toUpperCase() === "AUTOGUARDADO"
+                              ? "Solo tú ves este autoguardado hasta que pulses 'Guardar como Borrador' o 'Enviar'."
+                              : "Este documento es un borrador interno y aún no ha sido enviado a validación comercial.")}
                       </Text>
                     </Box>
                   </HStack>
-                  <Button
-                    size="xs"
-                    h="26px"
-                    colorScheme="blue"
-                    bg="#2563eb"
-                    _hover={{ bg: "#1d4ed8" }}
-                    leftIcon={<Edit3 className="w-3 h-3" />}
-                    flexShrink={0}
-                    whiteSpace="nowrap"
-                    alignSelf={{ base: "stretch", md: "center" }}
-                    onClick={() => {
-                      onClose();
-                      const quoteToLoad = effectiveQuote || quote;
-                      if (typeof useQuoteStore.getState().loadQuote === "function") {
-                        useQuoteStore.getState().loadQuote(quoteToLoad);
-                      } else if (typeof useQuoteStore.getState().setQuoteData === "function") {
-                        useQuoteStore.getState().setQuoteData(quoteToLoad);
-                      }
-                      sessionStorage.removeItem("admin_force_edit");
-                      navigate("/newquotes");
-                    }}
-                    fontWeight="800"
-                    borderRadius="md"
-                    px={2.5}
-                  >
-                    Abrir y Editar en Formulario
-                  </Button>
+                  {isDraftEditedByOther ? (
+                    canForceUnlock && (
+                      <Button
+                        size="xs"
+                        h="26px"
+                        colorScheme="orange"
+                        bg="#ea580c"
+                        _hover={{ bg: "#c2410c" }}
+                        leftIcon={<Edit3 className="w-3 h-3" />}
+                        flexShrink={0}
+                        whiteSpace="nowrap"
+                        alignSelf={{ base: "stretch", md: "center" }}
+                        onClick={() => {
+                          const quoteToLoad = effectiveQuote || quote;
+                          takeoverDraftEditLock({
+                            quoteId: quoteToLoad?.id || quoteId,
+                            docNumber: quoteToLoad?.docNumber || quoteId,
+                            user: {
+                              id: authUserId,
+                              username: authUsername || "Administrador",
+                              role: authRole,
+                              endpoints: useAuthStore.getState().endpoints,
+                              salesEmployeeCode: authSalesCode,
+                            },
+                          });
+                          onClose();
+                          if (typeof useQuoteStore.getState().loadQuote === "function") {
+                            useQuoteStore.getState().loadQuote(quoteToLoad);
+                          } else if (typeof useQuoteStore.getState().setQuoteData === "function") {
+                            useQuoteStore.getState().setQuoteData(quoteToLoad);
+                          }
+                          sessionStorage.removeItem("admin_force_edit");
+                          navigate("/newquotes");
+                        }}
+                        fontWeight="800"
+                        borderRadius="md"
+                        px={2.5}
+                      >
+                        Tomar Control y Editar
+                      </Button>
+                    )
+                  ) : (
+                    <Button
+                      size="xs"
+                      h="26px"
+                      colorScheme="blue"
+                      bg="#2563eb"
+                      _hover={{ bg: "#1d4ed8" }}
+                      leftIcon={<Edit3 className="w-3 h-3" />}
+                      flexShrink={0}
+                      whiteSpace="nowrap"
+                      alignSelf={{ base: "stretch", md: "center" }}
+                      onClick={() => {
+                        onClose();
+                        const quoteToLoad = effectiveQuote || quote;
+                        if (typeof useQuoteStore.getState().loadQuote === "function") {
+                          useQuoteStore.getState().loadQuote(quoteToLoad);
+                        } else if (typeof useQuoteStore.getState().setQuoteData === "function") {
+                          useQuoteStore.getState().setQuoteData(quoteToLoad);
+                        }
+                        sessionStorage.removeItem("admin_force_edit");
+                        navigate("/newquotes");
+                      }}
+                      fontWeight="800"
+                      borderRadius="md"
+                      px={2.5}
+                    >
+                      Abrir y Editar en Formulario
+                    </Button>
+                  )}
                 </Flex>
               </Box>
             ) : (status === "PENDIENTE_GERENCIA" && isAdminUser) ? (
