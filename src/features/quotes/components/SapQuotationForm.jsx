@@ -1616,22 +1616,6 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     ) {
       return false;
     }
-    if (!silent && !isSellerFieldsLocked && client) {
-      const sellerDetection = detectSellerContactInClient(client?.raw || client);
-      if (sellerDetection.hasSellerData) {
-        toast({
-          title: "Actualiza los datos del cliente",
-          description: sellerDetection.shortReasonText || "Reemplaza el correo/teléfono de vendedor.",
-          status: "warning",
-          duration: 3500,
-          isClosable: true,
-          position: "top",
-          containerStyle: { maxWidth: "340px" },
-        });
-        setIsSellerContactModalOpen(true);
-        return false;
-      }
-    }
     if (!client || !products || products.length === 0) {
       if (!silent) {
         if (!client) {
@@ -2571,22 +2555,6 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
   };
 
   const validateBeforeAdminApproval = () => {
-    if (!isSellerFieldsLocked && client) {
-      const sellerDetection = detectSellerContactInClient(client?.raw || client);
-      if (sellerDetection.hasSellerData) {
-        toast({
-          title: "Actualiza los datos del cliente",
-          description: sellerDetection.shortReasonText || "Reemplaza el correo/teléfono de vendedor.",
-          status: "warning",
-          duration: 3500,
-          isClosable: true,
-          position: "top",
-          containerStyle: { maxWidth: "340px" },
-        });
-        setIsSellerContactModalOpen(true);
-        return false;
-      }
-    }
     // 1. Validar Cliente
     if (!client || (!client.CardCode && !client.CardName && !client.name)) {
       toast({
@@ -3497,22 +3465,6 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
         isClosable: true,
       });
       return;
-    }
-    if (!isSellerFieldsLocked) {
-      const sellerDetection = detectSellerContactInClient(client?.raw || client);
-      if (sellerDetection.hasSellerData) {
-        toast({
-          title: "Actualiza los datos del cliente",
-          description: sellerDetection.shortReasonText || "Reemplaza el correo/teléfono de vendedor.",
-          status: "warning",
-          duration: 3500,
-          isClosable: true,
-          position: "top",
-          containerStyle: { maxWidth: "340px" },
-        });
-        setIsSellerContactModalOpen(true);
-        return;
-      }
     }
     if (products.length === 0) {
       toast({
