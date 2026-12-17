@@ -29,46 +29,70 @@ const KNOWN_SELLER_EMAILS = new Set([
   "erickacunaroque@gmail.com",
 ]);
 
-// Teléfonos confirmados de vendedores / empresa en SAP (SBO_PCVS_BASE.OCRD)
+// Teléfonos corporativos oficiales (nómina Entel Autopartes - 46 líneas activas)
+// + líneas anteriores de vendedores confirmadas por duplicidad masiva (>= 5 clientes con correo @autopartes.pe en SAP OCRD/OCPR)
 const SELLER_PHONE_CATALOG = {
-  "979568074": "Marketing / Ventas Autopartes",
-  "963108726": "541.Manuel Zapata",
-  "918753446": "541.Manuel Zapata / Ventas",
-  "923936357": "723.Arturo Jeri",
-  "960237821": "Ventas (541 / 744)",
-  "933222343": "729.Eder Vargas",
-  "997450708": "540.Eric Acuña",
-  "994068704": "540.Eric Acuña",
+  // === 1. Líneas corporativas oficiales Entel (Autopartes) ===
+  "933817281": "Hugo Romero (Chofer Admin)",
   "979572774": "552.Richard Talavera",
-  "916821240": "552.Richard Talavera",
-  "908888692": "727.Pedro Pazos",
-  "922789107": "727.Pedro Pazos",
-  "998375161": "432.Carlos Paz",
-  "994067718": "439.Rene Villanueva",
-  "997740295": "744.Martin Torres",
-  "928153495": "734.Joel Rivera",
-  "979804596": "005.Guillermo Alcas",
-  "994068046": "548.Daniel Capuñay",
-  "970558779": "548.Daniel Capuñay",
-  "933219241": "711.Manuel Villalta",
-  "959073752": "417.Gleen Rodriguez",
-  "972522052": "062.Gerardo Phun",
-  "994273258": "062.Gerardo Phun",
-  "999850582": "032.Alberto Chamorro",
-  "956809726": "520.Benny Borja",
-  "922656296": "Administración Autopartes",
-  "995282455": "535.Wilson Ramirez",
+  "981019443": "FastLane Web",
+  "946543279": "Antonio Gutierrez (Almacén)",
+  "960237821": "744.Martin Torres (Comercial)",
+  "994156119": "Alberto Laura (Tesorero)",
+  "981038976": "Ricardo Ramos (Posventa)",
   "933222542": "738.Jaime Flores",
-  "951005554": "739.Ronald Lavado",
-  "985996081": "741.Yordy Sosa",
-  "988488637": "David Santiago / Administración",
-  "994068500": "552.Richard Talavera",
-  "987383489": "711.Manuel Villalta",
-  "922670828": "552.Richard Talavera",
-  "930649579": "552.Richard Talavera",
-  "957496251": "729.Eder Vargas",
-  "980419875": "729.Eder Vargas",
-  "948596460": "535.Wilson Ramirez / Ventas",
+  "923173678": "James Rupay (Chofer Admin)",
+  "981092537": "Jean Louis Fernald (Seminuevos)",
+  "998375164": "Rafael Nolasco (Almacén)",
+  "981022822": "Joselyn Li (RRHH)",
+  "981018821": "Carmen Quispe (Administración)",
+  "994066515": "Francisco Davalos (Servicio)",
+  "998375161": "432.Carlos Paz",
+  "908888692": "727.Pedro Pazos",
+  "981039095": "Enrique Chaman (Sistemas)",
+  "924289202": "Cesar Zevallos (Gerencia General)",
+  "994177534": "Juan Pun (Gerente Operaciones)",
+  "908888715": "David Nieto (Almacén)",
+  "933990353": "741.Yordi Sosa",
+  "923174101": "Patrick Holbrook (Almacén)",
+  "994009282": "Omar Gelacio (Almacén)",
+  "912623042": "Línea Corporativa Autopartes",
+  "924272275": "Jeferson Cardenas (Autopartes)",
+  "994068704": "540.Eric Acuña",
+  "942774200": "Sandra Nakamura (Marketing)",
+  "981016732": "GuruBOT (Autopartes)",
+  "922656296": "Angela Rocha (Administración)",
+  "994067718": "439.Renee Villanueva",
+  "908888706": "Línea Corporativa Autopartes",
+  "981017779": "Victoria Ochante (Gerente Admin)",
+  "979571524": "Daniel Valdivia (Almacén)",
+  "994068046": "548.Daniel Capuñay",
+  "960125311": "Juana Timoteo (Administración)",
+  "979568074": "Karina Cherres (Marketing)",
+  "933222343": "729.Eder Vargas",
+  "923936357": "723.Arturo Jeri",
+  "923652943": "Antonio Sisinarro (Mantenimiento)",
+  "933219241": "711.Manuel Villalta",
+  "998372187": "Celia Salazar (Administración)",
+  "981018870": "Recepción Fastlane",
+  "934040986": "Josepham Ruiz (Ventas Baterías)",
+  "977471172": "Andrea Babiche (Ventas)",
+  "924272358": "Línea Corporativa Autopartes",
+  "922022544": "541.Manuel Zapata",
+
+  // === 2. Líneas anteriores de vendedores confirmadas por duplicidad en SAP (>= 5 clientes) ===
+  "963108726": "541.Manuel Zapata (línea anterior)",
+  "918753446": "541.Manuel Zapata (línea anterior)",
+  "997450708": "540.Eric Acuña (línea anterior)",
+  "997740295": "744.Martin Torres (línea anterior)",
+  "928153495": "734.Joel Rivera (línea anterior)",
+  "979804596": "005.Guillermo Alcas",
+  "999850582": "032.Alberto Chamorro",
+  "959073752": "417.Gleen Rodriguez",
+  "916821240": "552.Richard Talavera (línea anterior)",
+  "972522052": "062.Gerardo Phun",
+  "956809726": "520.Benny Borja",
+  "948596460": "535.Wilson Ramirez (línea anterior)",
 };
 
 // Fichas personales de los propios vendedores en OCRD (excluir para no bloquear su propia ficha)
@@ -208,9 +232,15 @@ export function detectSellerContactInClient(clientInput) {
     compactItems.push(emailCandidate);
   }
   if (hasSellerPhone) {
-    const uniqueNums = [...new Set(matchedPhones.map((p) => p.normalized))];
-    parts.push(`teléfono de vendedor/empresa (${uniqueNums.join(", ")})`);
-    compactItems.push(...uniqueNums);
+    const uniquePhoneEntries = [];
+    const seenNormalized = new Set();
+    for (const p of matchedPhones) {
+      if (seenNormalized.has(p.normalized)) continue;
+      seenNormalized.add(p.normalized);
+      uniquePhoneEntries.push(p.owner ? `${p.normalized} (${p.owner})` : p.normalized);
+    }
+    parts.push(`teléfono de vendedor/empresa (${uniquePhoneEntries.join(", ")})`);
+    compactItems.push(...uniquePhoneEntries);
   }
 
   return {
