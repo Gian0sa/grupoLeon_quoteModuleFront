@@ -29,10 +29,8 @@ const KNOWN_SELLER_EMAILS = new Set([
   "erickacunaroque@gmail.com",
 ]);
 
-// Teléfonos corporativos oficiales (nómina Entel Autopartes - 46 líneas activas)
-// + líneas anteriores de vendedores confirmadas por duplicidad masiva (>= 5 clientes con correo @autopartes.pe en SAP OCRD/OCPR)
+// Teléfonos corporativos oficiales (ÚNICAMENTE las 46 líneas activas de la nómina Entel Autopartes)
 const SELLER_PHONE_CATALOG = {
-  // === 1. Líneas corporativas oficiales Entel (Autopartes) ===
   "933817281": "Hugo Romero (Chofer Admin)",
   "979572774": "552.Richard Talavera",
   "981019443": "FastLane Web",
@@ -79,20 +77,6 @@ const SELLER_PHONE_CATALOG = {
   "977471172": "Andrea Babiche (Ventas)",
   "924272358": "Línea Corporativa Autopartes",
   "922022544": "541.Manuel Zapata",
-
-  // === 2. Líneas anteriores de vendedores confirmadas por duplicidad en SAP (>= 5 clientes) ===
-  "963108726": "541.Manuel Zapata (línea anterior)",
-  "918753446": "541.Manuel Zapata (línea anterior)",
-  "997450708": "540.Eric Acuña (línea anterior)",
-  "997740295": "744.Martin Torres (línea anterior)",
-  "928153495": "734.Joel Rivera (línea anterior)",
-  "979804596": "005.Guillermo Alcas",
-  "999850582": "032.Alberto Chamorro",
-  "959073752": "417.Gleen Rodriguez",
-  "916821240": "552.Richard Talavera (línea anterior)",
-  "972522052": "062.Gerardo Phun",
-  "956809726": "520.Benny Borja",
-  "948596460": "535.Wilson Ramirez (línea anterior)",
 };
 
 // Fichas personales de los propios vendedores en OCRD (excluir para no bloquear su propia ficha)
