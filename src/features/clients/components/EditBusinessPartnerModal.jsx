@@ -61,6 +61,7 @@ import {
 } from "../utils/clientUpdateDiff";
 import {
   detectSellerContactInClient,
+  getSellerPhoneOwner,
   isSellerEmail,
   isSellerPhone,
 } from "../utils/sellerContactDetector";
@@ -522,7 +523,7 @@ export default function EditBusinessPartnerModal({
       { label: "Nombre Comercial", val: String(headerForm.U_VS_NOMCOM || "").trim(), max: 50 },
       { label: "Teléfono Móvil", val: cleanCellular, max: 20 },
       { label: "Correo Principal", val: cleanEmail, max: 100 },
-      { label: "Contacto Principal", val: String(headerForm.ContactPerson || "").trim(), max: 90 },
+      { label: "Contacto Principal", val: String(headerForm.ContactPerson || "").trim(), max: 50 },
       { label: "Comentarios u Observaciones Comerciales", val: String(headerForm.Notes || "").trim(), max: 100 },
     ];
     if (isEditingAddress || isAddingAddress) {
@@ -1638,7 +1639,10 @@ export default function EditBusinessPartnerModal({
                     />
                     {(isSellerPhone(headerForm.Cellular) || (sellerContactDetection.hasSellerPhone && headerForm.Cellular === (sapProfile?.Cellular || sapProfile?.Phone1 || ""))) && (
                       <Text fontSize="10px" fontWeight="700" color="orange.700" mt={1}>
-                        Dato de vendedor — reemplazar
+                        {(() => {
+                          const owner = getSellerPhoneOwner(headerForm.Cellular);
+                          return owner ? `Dato de vendedor (${owner}) — reemplazar` : "Dato de vendedor — reemplazar";
+                        })()}
                       </Text>
                     )}
                   </FormControl>
