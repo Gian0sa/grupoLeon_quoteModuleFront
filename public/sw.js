@@ -1,5 +1,74 @@
-const CACHE_NAME = 'autopartes-pwa-v16';
+const CACHE_NAME = 'autopartes-pwa-v17';
 const MAX_STATIC_CACHE_ENTRIES = 80;
+const APP_SHELL_KEY = '/index.html';
+
+const OFFLINE_FALLBACK_HTML = `<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sin conexión — Autopartes App</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: linear-gradient(160deg, #0e572b 0%, #126c36 55%, #0b4a24 100%);
+      color: #ffffff;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      background: #ffffff;
+      color: #1a202c;
+      border-radius: 24px;
+      padding: 28px 24px;
+      width: 100%;
+      max-width: 360px;
+      text-align: center;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+    }
+    .badge {
+      display: inline-block;
+      background: #fef2f2;
+      color: #b91c1c;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+      letter-spacing: 0.4px;
+    }
+    h1 { font-size: 20px; font-weight: 800; margin-bottom: 8px; color: #0f172a; }
+    p { font-size: 14px; line-height: 1.5; color: #475569; margin-bottom: 22px; }
+    button {
+      width: 100%;
+      border: none;
+      border-radius: 14px;
+      background: #126c36;
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 700;
+      padding: 14px 18px;
+      cursor: pointer;
+    }
+    button:active { opacity: 0.88; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">SIN CONEXIÓN</div>
+    <h1>No pudimos conectar con Autopartes</h1>
+    <p>Verifica tu conexión a Wi-Fi o datos móviles e intenta ingresar nuevamente.</p>
+    <button onclick="window.location.reload()">Reintentar conexión</button>
+  </div>
+  <script>
+    window.addEventListener('online', function () { window.location.reload(); });
+  </script>
+</body>
+</html>`;
 
 async function trimCache(cacheName, maxItems) {
   try {
@@ -18,7 +87,20 @@ async function trimCache(cacheName, maxItems) {
 }
 
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
+  event.waitUntil(
+    caches.open(CACHE_NAME)
+      .then((cache) =>
+        fetch('/', { cache: 'no-store' })
+          .then((res) => {
+            const ct = (res?.headers?.get('content-type') || '').toLowerCase();
+            if (res && res.status === 200 && ct.includes('text/html')) {
+              return cache.put(APP_SHELL_KEY, res.clone());
+            }
+          })
+          .catch(() => {})
+      )
+      .finally(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -140,21 +222,25 @@ self.addEventListener('fetch', (event) => {
         .then((networkResponse) => {
           const contentType = (networkResponse?.headers?.get('content-type') || '').toLowerCase();
           if (networkResponse && networkResponse.status === 200 && contentType.includes('text/html')) {
-            const responseToCache = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, responseToCache));
+            const responseForRoute = networkResponse.clone();
+            const responseForShell = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(request, responseForRoute);
+              cache.put(APP_SHELL_KEY, responseForShell);
+            });
           }
           return networkResponse;
         })
         .catch(async () => {
-          const cachedHtml = (await caches.match('/index.html')) || (await caches.match(request));
+          const cachedHtml =
+            (await caches.match(request)) ||
+            (await caches.match(APP_SHELL_KEY)) ||
+            (await caches.match('/'));
           if (cachedHtml) return cachedHtml;
-          return new Response(
-            '<!DOCTYPE html><html><body><h2>Sin conexión a la red</h2><p>Por favor reconéctese a internet para continuar.</p></body></html>',
-            {
-              status: 503,
-              headers: { 'Content-Type': 'text/html; charset=utf-8' }
-            }
-          );
+          return new Response(OFFLINE_FALLBACK_HTML, {
+            status: 503,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' }
+          });
         })
     );
   }
