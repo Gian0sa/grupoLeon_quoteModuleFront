@@ -8,6 +8,7 @@ import {
     getUnsyncedForVendor,
     getOpenVisitGroupId,
 } from "../services/visitLogQueue";
+import { sendDeviceTelemetry } from "../services/telemetryService";
 
 const LOCATION_ERRORS = {
     GEOLOCATION_NOT_SUPPORTED: {
@@ -15,12 +16,13 @@ const LOCATION_ERRORS = {
         description: "Tu navegador no soporta geolocalización",
     },
     PERMISSION_DENIED: {
-        title: "Permiso denegado",
-        description: "Debes permitir el acceso a la ubicación",
+        title: "Permiso de ubicación denegado",
+        description:
+            "Activa el permiso de ubicación en los ajustes del navegador o del teléfono (ícono de candado junto a la dirección web → Permisos → Ubicación → Permitir) y vuelve a intentarlo.",
     },
     POSITION_UNAVAILABLE: {
         title: "Ubicación no disponible",
-        description: "No se pudo determinar tu ubicación. Verifica el GPS",
+        description: "No se pudo determinar tu ubicación. Verifica que el GPS esté encendido",
     },
     TIMEOUT: {
         title: "Tiempo agotado",
@@ -28,12 +30,30 @@ const LOCATION_ERRORS = {
     },
 };
 
-export function useVisitSubmit({ username, userCode, hasActiveCheckIn, activeVisit, selectedClient, image, existingImageData }) {
+const isRetryableVisitError = (error) => {
+    if (!error?.response) return true;
+    if (error.code === "ECONNABORTED" || /Network|timeout/i.test(error.message || "")) return true;
+    const status = error.response.status;
+    return status >= 500 || status === 408 || status === 429;
+};
+
+export function useVisitSubmit({
+    username,
+    userCode,
+    hasActiveCheckIn,
+    activeVisit,
+    selectedClient,
+    image,
+    existingImageData,
+    onGpsUpdate,
+    onQueueUpdated,
+}) {
     const [isSubmitting, setIsSubmitting] = useState(false);
     // `isSubmitting` solo bloquea el botón tras un re-render; en un teléfono un
     // doble toque rápido entra antes de eso. Este candado es síncrono.
     const inFlightRef = useRef(false);
     const lastGpsWarningTimeRef = useRef(0);
+    const lastGpsErrorRef = useRef(null);
     const { mutate: createVisit, isLoading: isCreatingVisit, isPending } = useCreateVisitLog();
     const toast = useToast();
     const navigate = useNavigate();
@@ -111,34 +131,101 @@ export function useVisitSubmit({ username, userCode, hasActiveCheckIn, activeVis
             let location = null;
             let reviewReason = null;
             const now = Date.now();
-            // Si el usuario ya fue advertido de GPS en los últimos 30 segundos y vuelve a presionar,
-            // se autoriza el registro inmediato sin GPS (ej. en locales cerrados, sótanos o techados)
-            const isGpsBypass = (now - lastGpsWarningTimeRef.current < 30000);
+            // Si el usuario ya fue advertido de falta de señal GPS en los últimos 30s,
+            // se realiza primero un reintento rápido por si acaba de encender el GPS.
+            const isGpsBypass = now - lastGpsWarningTimeRef.current < 30000;
 
             if (isGpsBypass) {
-                lastGpsWarningTimeRef.current = 0;
-                reviewReason = "Sin ubicación: Confirmado por vendedor en interior / sin señal GPS";
-                toast({
-                    title: "Registrando sin coordenadas",
-                    description: "La marca se registrará sin GPS y quedará señalada para revisión.",
-                    status: "info",
-                    duration: 4000,
-                    isClosable: true,
-                    position: "top",
-                });
+                try {
+                    location = await getLocation({ fast: true });
+                    lastGpsWarningTimeRef.current = 0;
+                    lastGpsErrorRef.current = null;
+                    reviewReason = null;
+                    onGpsUpdate?.("ready", location?.accuracy ?? null);
+                } catch (retryErr) {
+                    const retryCode = retryErr?.message || lastGpsErrorRef.current || "POSITION_UNAVAILABLE";
+                    if (retryCode === "PERMISSION_DENIED") {
+                        lastGpsWarningTimeRef.current = 0;
+                        lastGpsErrorRef.current = retryCode;
+                        onGpsUpdate?.("denied", null);
+                        void sendDeviceTelemetry("GPS_FAILURE", {
+                            code: "PERMISSION_DENIED",
+                            type,
+                            phase: "retry",
+                            storeName: selectedClient?.firstName || null,
+                        });
+                        toast({
+                            title: LOCATION_ERRORS.PERMISSION_DENIED.title,
+                            description: LOCATION_ERRORS.PERMISSION_DENIED.description,
+                            status: "error",
+                            duration: 8000,
+                            isClosable: true,
+                            position: "top",
+                        });
+                        finishSubmit();
+                        return;
+                    }
+
+                    lastGpsWarningTimeRef.current = 0;
+                    lastGpsErrorRef.current = null;
+                    location = null;
+                    reviewReason = "Sin ubicación: Confirmado por vendedor en interior / sin señal GPS";
+                    onGpsUpdate?.("unavailable", null);
+                    void sendDeviceTelemetry("GPS_BYPASS_USED", {
+                        type,
+                        lastError: retryCode,
+                        storeName: selectedClient?.firstName || null,
+                    });
+                    toast({
+                        title: "Registrando sin coordenadas",
+                        description: "La marca se registrará sin GPS y quedará señalada para revisión.",
+                        status: "info",
+                        duration: 4000,
+                        isClosable: true,
+                        position: "top",
+                    });
+                }
             } else {
                 try {
                     location = await getLocation();
+                    lastGpsErrorRef.current = null;
+                    onGpsUpdate?.("ready", location?.accuracy ?? null);
                 } catch (locErr) {
-                    // Primer intento fallido: DETENER el envío y avisar al usuario para que active su GPS o confirme en interiores
-                    lastGpsWarningTimeRef.current = Date.now();
-                    inFlightRef.current = false;
-                    setIsSubmitting(false);
+                    const code = locErr?.message || "POSITION_UNAVAILABLE";
+                    lastGpsErrorRef.current = code;
+                    void sendDeviceTelemetry("GPS_FAILURE", {
+                        code,
+                        type,
+                        storeName: selectedClient?.firstName || null,
+                    });
 
-                    const info = LOCATION_ERRORS[locErr.message];
+                    if (code === "PERMISSION_DENIED") {
+                        // Permiso denegado: no disfrazar como falta de señal en interiores
+                        lastGpsWarningTimeRef.current = 0;
+                        onGpsUpdate?.("denied", null);
+                        toast({
+                            title: LOCATION_ERRORS.PERMISSION_DENIED.title,
+                            description: LOCATION_ERRORS.PERMISSION_DENIED.description,
+                            status: "error",
+                            duration: 8000,
+                            isClosable: true,
+                            position: "top",
+                        });
+                        finishSubmit();
+                        return;
+                    }
+
+                    // Primer intento fallido por señal/timeout: avisar al usuario para que active GPS o confirme
+                    lastGpsWarningTimeRef.current = Date.now();
+                    onGpsUpdate?.("unavailable", null);
+                    finishSubmit();
+
+                    const info = LOCATION_ERRORS[code];
                     toast({
                         title: "📍 Enciende tu GPS / Ubicación",
-                        description: (info?.description || "No se detectaron coordenadas.") + " Si estás en un local cerrado sin señal, pulsa nuevamente para registrar sin GPS.",
+                        description:
+                            (info?.description || "No se detectaron coordenadas.") +
+                            " Si estás en un local cerrado sin señal, pulsa nuevamente dentro de 30s para registrar sin GPS.",
                         status: "warning",
                         duration: 7000,
                         isClosable: true,
@@ -221,6 +308,7 @@ export function useVisitSubmit({ username, userCode, hasActiveCheckIn, activeVis
             const unsynced = await getUnsyncedForVendor(username, userCode);
             if (unsynced.length > 0) {
                 const localId = await addToQueue(formData);
+                onQueueUpdated?.();
                 toast({
                     title: `Check-${type === "IN" ? "In" : "Out"} guardado localmente`,
                     description: type === "IN"
@@ -258,8 +346,28 @@ export function useVisitSubmit({ username, userCode, hasActiveCheckIn, activeVis
                     }
                 },
                 onError: async (error) => {
+                    if (!isRetryableVisitError(error)) {
+                        const serverMessage =
+                            error?.response?.data?.message ||
+                            error?.response?.data?.error ||
+                            error?.message ||
+                            "El servidor rechazó el registro. Verifica los datos e intenta nuevamente.";
+                        toast({
+                            title: "No se pudo registrar la visita",
+                            description: serverMessage,
+                            status: "error",
+                            duration: 6000,
+                            isClosable: true,
+                            position: "top",
+                        });
+                        finishSubmit();
+                        onError?.(error);
+                        return;
+                    }
+
                     try {
                         const localId = await addToQueue(formData);
+                        onQueueUpdated?.();
                         toast({
                             title: `Check-${type === "IN" ? "In" : "Out"} guardado localmente`,
                             description: type === "IN"

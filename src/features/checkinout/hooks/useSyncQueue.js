@@ -1,6 +1,7 @@
 import { useEffect, useCallback, useState, useRef } from "react";
 import { useToast } from "@chakra-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useAuthStore } from "../../auth/stores/useAuthStore";
 import {
   getQueue,
   removeFromQueue,
@@ -8,27 +9,91 @@ import {
   updateQueueItem,
   QUEUE_STATUS,
   isUnsynced,
+  belongsToVendor,
+  stripQueueItemBlobs,
+  VISIT_QUEUE_CHANGED_EVENT,
 } from "../services/visitLogQueue";
 import { createBulkVisitLogs } from "../services/visitLogService";
+
+const SYNC_INTERVAL_MS = 45 * 1000;
+
+/**
+ * Agrupa ítems en lotes de hasta `maxBatchSize` sin dividir nunca registros
+ * que comparten el mismo `visitGroupId` (ej. IN + OUT de la misma visita).
+ */
+const buildAtomicBatches = (items, maxBatchSize) => {
+  const batches = [];
+  const consumed = new Set();
+  let currentBatch = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (consumed.has(item.id)) continue;
+
+    const unit = item.visitGroupId
+      ? items.filter(
+          (candidate) =>
+            !consumed.has(candidate.id) &&
+            candidate.visitGroupId === item.visitGroupId
+        )
+      : [item];
+
+    unit.forEach((u) => consumed.add(u.id));
+
+    if (currentBatch.length > 0 && currentBatch.length + unit.length > maxBatchSize) {
+      batches.push(currentBatch);
+      currentBatch = [];
+    }
+
+    currentBatch.push(...unit);
+
+    if (currentBatch.length >= maxBatchSize) {
+      batches.push(currentBatch);
+      currentBatch = [];
+    }
+  }
+
+  if (currentBatch.length > 0) {
+    batches.push(currentBatch);
+  }
+  return batches;
+};
+
+const filterForCurrentVendor = (items, username, salesEmployeeCode) => {
+  if (!username && !salesEmployeeCode) return items || [];
+  return (items || []).filter((item) =>
+    belongsToVendor(item, username, salesEmployeeCode)
+  );
+};
 
 export const useSyncQueue = ({ enabled = true } = {}) => {
   const toast = useToast();
   const queryClient = useQueryClient();
+  const username = useAuthStore((s) => s.username);
+  const salesEmployeeCode = useAuthStore((s) => s.salesEmployeeCode);
   const [pendingCount, setPendingCount] = useState(0);
   const [queueItems, setQueueItems] = useState([]);
   const [isSyncing, setIsSyncing] = useState(false);
 
   const isSyncingRef = useRef(false);
-  // Se lee dentro de syncPending para no recrear la función en cada cambio.
+  // Se leen dentro de syncPending/refreshQueue para no recrear callbacks en cada cambio.
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
+  const vendorRef = useRef({ username, salesEmployeeCode });
+  vendorRef.current = { username, salesEmployeeCode };
 
   const refreshQueue = useCallback(async () => {
     try {
       const items = await getQueue();
-      const sortedItems = (items || []).sort((a, b) => a.id - b.id);
-      setPendingCount(sortedItems.filter(isUnsynced).length);
-      setQueueItems(sortedItems);
+      const scoped = filterForCurrentVendor(
+        items,
+        vendorRef.current.username,
+        vendorRef.current.salesEmployeeCode
+      );
+      const sortedItems = scoped.sort((a, b) => a.id - b.id);
+      const lightItems = stripQueueItemBlobs(sortedItems);
+      setPendingCount(lightItems.filter(isUnsynced).length);
+      setQueueItems(lightItems);
     } catch (error) {
       // Ignorar silenciosamente si el navegador bloquea el almacenamiento local
     }
@@ -41,9 +106,12 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
       return;
     }
 
+    const { username: currentUser, salesEmployeeCode: currentCode } = vendorRef.current;
+
     isSyncingRef.current = true;
     try {
-      const items = await getQueue();
+      const allItems = await getQueue();
+      const items = filterForCurrentVendor(allItems, currentUser, currentCode);
 
       if (!items || items.length === 0) {
         setPendingCount(0);
@@ -72,7 +140,8 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
         }
       }
 
-      const currentItems = await getQueue();
+      const freshAll = await getQueue();
+      const currentItems = filterForCurrentVendor(freshAll, currentUser, currentCode);
       if (!currentItems || currentItems.length === 0) {
         setPendingCount(0);
         setQueueItems([]);
@@ -91,8 +160,13 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
         }
         if (item.status === QUEUE_STATUS.SYNCING) continue;
 
-        // Si no se fuerza sincronización total, omitir items marcados para revisión
-        if (item.status === QUEUE_STATUS.NEEDS_REVIEW && !forceAll) continue;
+        // Si no se fuerza sincronización total, omitir items marcados para revisión o fallidos
+        if (
+          (item.status === QUEUE_STATUS.NEEDS_REVIEW || item.status === "FAILED") &&
+          !forceAll
+        ) {
+          continue;
+        }
 
         if (item.type === "OUT") {
           const matchingIn = sortedQueue.find(
@@ -134,25 +208,45 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
         ? Math.min(100, Math.max(1, configuredBatchSize))
         : 30;
 
-      for (let i = 0; i < itemsToProcess.length; i += batchSize) {
-        const batch = itemsToProcess.slice(i, i + batchSize);
+      const batches = buildAtomicBatches(itemsToProcess, batchSize);
+
+      for (const batch of batches) {
         const batchFormData = new FormData();
         const logsArray = [];
+        const validBatch = [];
 
         for (const item of batch) {
+          const { id, _queuedAt, _syncStartedAt, status, errorMessage, ...data } = item;
+
+          if (data.image && data.image.__type === "File") {
+            try {
+              if (!data.image.blob) {
+                throw new Error("Blob de imagen ausente o inaccesible");
+              }
+              const file = new File(
+                [data.image.blob],
+                data.image.name || "foto_checkin.jpg",
+                { type: data.image.mime || "image/jpeg" }
+              );
+              batchFormData.append(`image_${data.uuid}`, file);
+              delete data.image;
+            } catch (fileErr) {
+              console.error(`❌ Error leyendo foto local del item ${item.id}:`, fileErr);
+              await updateQueueItem(item.id, {
+                status: "FAILED",
+                errorMessage:
+                  "No se pudo leer la fotografía almacenada localmente. Vuelve a registrar la visita o elimina este elemento.",
+              });
+              continue;
+            }
+          }
+
           await updateQueueItem(item.id, {
             status: QUEUE_STATUS.SYNCING,
             _syncStartedAt: Date.now(),
           });
 
-          const { id, _queuedAt, status, errorMessage, ...data } = item;
-
-          if (data.image && data.image.__type === "File") {
-            const file = new File([data.image.blob], data.image.name, { type: data.image.mime });
-            batchFormData.append(`image_${data.uuid}`, file);
-            delete data.image; 
-          }
-
+          validBatch.push(item);
           logsArray.push(data);
         }
 
@@ -164,7 +258,7 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
           const response = await createBulkVisitLogs(batchFormData);
           const { syncedUuids = [], failedUuids = [] } = response;
 
-          for (const item of batch) {
+          for (const item of validBatch) {
             if (syncedUuids.includes(item.uuid)) {
               // Sincronizado exitosamente en el servidor -> eliminar de la cola local inmediatamente
               await removeFromQueue(item.id);
@@ -206,10 +300,20 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
                 continue;
               }
 
-              // Si es un Check-In rechazado porque ya existe un Check-In activo o colisión de UUID,
-              // conciliar con el servidor para no dejar la cola trabada indefinidamente.
-              if (item.type === "IN" && (msg.includes("Ya tienes un Check-In activo") || msg.includes("ya registrado") || msg.includes("VisitLog_uuid_key"))) {
-                console.log(`ℹ️ Check-In ${item.id} conciliado con el servidor. Eliminando de cola.`);
+              // Conflicto de Check-In activo en servidor: NO borrar en silencio ni contar como sincronizado,
+              // porque podría tratarse de otra visita distinta. Marcar para revisión visible al vendedor.
+              if (item.type === "IN" && msg.includes("Ya tienes un Check-In activo")) {
+                console.warn(`⚠️ Check-In ${item.id} marcado para revisión por conflicto de Check-In activo.`);
+                await updateQueueItem(item.id, {
+                  status: QUEUE_STATUS.NEEDS_REVIEW,
+                  errorMessage: `${msg}. Revisa o cierra tu visita activa para no perder este registro.`,
+                });
+                continue;
+              }
+
+              // Colisión exacta de UUID idempotente: el registro ya existe en el servidor
+              if (item.type === "IN" && (msg.includes("VisitLog_uuid_key") || msg.includes("ya registrado"))) {
+                console.log(`ℹ️ Check-In ${item.id} ya existía en el servidor (UUID). Eliminando de cola.`);
                 await removeFromQueue(item.id);
                 syncedCount++;
                 continue;
@@ -237,7 +341,7 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
 
           const msg = err.response?.data?.message || err.message || "Error del servidor";
 
-          for (const item of batch) {
+          for (const item of validBatch) {
             await updateQueueItem(item.id, {
               status: isTransient ? QUEUE_STATUS.PENDING : QUEUE_STATUS.NEEDS_REVIEW,
               errorMessage: isTransient ? "Sin conexión o sesión expirada. Se reintentará." : msg,
@@ -272,9 +376,10 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
         });
       }
 
-      // Si quedaron ítems postergados que ahora pueden enviarse, encadenar pasada adicional SOLO si hubo éxito previo
+      // Si quedaron ítems postergados del vendedor actual que ahora pueden enviarse, encadenar pasada adicional SOLO si hubo éxito previo
       if (syncedCount > 0) {
-        const remainingItems = await getQueue();
+        const remainingAll = await getQueue();
+        const remainingItems = filterForCurrentVendor(remainingAll, currentUser, currentCode);
         if (remainingItems.some((i) => i.status === QUEUE_STATUS.PENDING)) {
           setTimeout(() => {
             syncPending().catch(() => {});
@@ -291,7 +396,12 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
 
   const onSyncAll = useCallback(async () => {
     try {
-      const current = await getQueue();
+      const currentAll = await getQueue();
+      const current = filterForCurrentVendor(
+        currentAll,
+        vendorRef.current.username,
+        vendorRef.current.salesEmployeeCode
+      );
       for (const it of current) {
         if (it.status === QUEUE_STATUS.NEEDS_REVIEW || it.status === "FAILED") {
           await updateQueueItem(it.id, { status: QUEUE_STATUS.PENDING, errorMessage: null });
@@ -338,7 +448,17 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
       toast.close("sync-queue-success-toast");
     }
     refreshQueue().catch(() => {});
-    if (!enabled) return undefined;
+
+    const onQueueChanged = () => {
+      refreshQueue().catch(() => {});
+    };
+    window.addEventListener(VISIT_QUEUE_CHANGED_EVENT, onQueueChanged);
+
+    if (!enabled) {
+      return () => {
+        window.removeEventListener(VISIT_QUEUE_CHANGED_EVENT, onQueueChanged);
+      };
+    }
 
     syncPending().catch(() => {});
     const onOnline = () => {
@@ -346,15 +466,35 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
     };
     window.addEventListener("online", onOnline);
 
-    const interval = setInterval(() => {
-      syncPending().catch(() => {});
-    }, 3600000);
+    const interval = setInterval(async () => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      if (isSyncingRef.current || !enabledRef.current) return;
+      try {
+        const allItems = await getQueue();
+        const scoped = filterForCurrentVendor(
+          allItems,
+          vendorRef.current.username,
+          vendorRef.current.salesEmployeeCode
+        );
+        const hasRetryable = scoped.some(
+          (item) =>
+            item.status === QUEUE_STATUS.PENDING ||
+            item.status === QUEUE_STATUS.SYNCING ||
+            item.status === QUEUE_STATUS.SYNCED
+        );
+        if (!hasRetryable) return;
+        await syncPending();
+      } catch {
+        // Ignorar silenciosamente si el almacenamiento no está disponible
+      }
+    }, SYNC_INTERVAL_MS);
 
     return () => {
+      window.removeEventListener(VISIT_QUEUE_CHANGED_EVENT, onQueueChanged);
       window.removeEventListener("online", onOnline);
       clearInterval(interval);
     };
-  }, [enabled, syncPending, refreshQueue]);
+  }, [enabled, username, salesEmployeeCode, syncPending, refreshQueue]);
 
   return {
     pendingCount,

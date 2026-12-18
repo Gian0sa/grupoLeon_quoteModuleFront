@@ -40,6 +40,7 @@
 
         function recoverFromStaleAssets() {
           if (recovering) return;
+          if (typeof navigator !== 'undefined' && !navigator.onLine) return;
           try {
             var now = Date.now();
             var last = Number(sessionStorage.getItem(RELOAD_KEY) || 0);
@@ -55,6 +56,10 @@
             }).catch(function () {});
           }
           cleanup.finally(function () {
+            if (typeof navigator !== 'undefined' && !navigator.onLine) {
+              recovering = false;
+              return;
+            }
             window.location.reload();
           });
         }
@@ -62,13 +67,21 @@
         window.addEventListener('error', function (event) {
           var target = event && event.target;
           if (!target || target === window) return;
+          var tag = String(target.tagName || '').toUpperCase();
+          if (tag !== 'SCRIPT' && tag !== 'LINK') return;
           var url = target.src || target.href || '';
           if (url.indexOf('/assets/') !== -1) {
             recoverFromStaleAssets();
           }
         }, true);
 
-        window.addEventListener('vite:preloadError', function () {
+        window.addEventListener('vite:preloadError', function (event) {
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            if (event && typeof event.preventDefault === 'function') {
+              event.preventDefault();
+            }
+            return;
+          }
           recoverFromStaleAssets();
         });
       })();

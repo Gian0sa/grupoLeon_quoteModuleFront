@@ -26,7 +26,7 @@ import { fetchClientSapProfile } from "../../clients/services/clientService";
 import { detectSellerContactInClient } from "../../clients/utils/sellerContactDetector";
 import { mergeUpdatedSapProfileIntoClient } from "../../clients/utils/clientUpdateDiff";
 import { adaptClientFromApi } from "../../clients/adapters/clientAdapter";
-import { getLocation } from "../utils/deviceUtils";
+import { getLocation, checkGpsPermissionState } from "../utils/deviceUtils";
 import { getCheckinDraftOwner, readCheckinDraft, saveCheckinDraft, clearCheckinDraft, consumeCameraRecovery } from "../utils/checkinSession";
 import { sendDeviceTelemetry } from "../services/telemetryService";
 
@@ -54,6 +54,7 @@ export default function VisitLogPage() {
         retryItem,
         removeItem,
         clearAll,
+        refreshQueue,
     } = useSyncQueueContext();
 
     const {
@@ -155,6 +156,55 @@ export default function VisitLogPage() {
         }
     }, [selectedSapCodeForCheckIn, sapProfileResponse?.profile, sellerContactDetection, toast]);
 
+    const [gpsStatus, setGpsStatus] = useState("acquiring");
+    const [gpsAccuracy, setGpsAccuracy] = useState(null);
+    const isMountedRef = useRef(true);
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
+
+    const handleGpsUpdate = useCallback((status, accuracy = null) => {
+        if (!isMountedRef.current) return;
+        setGpsStatus(status);
+        setGpsAccuracy(accuracy);
+    }, []);
+
+    const acquireGps = useCallback(async ({ checkPermissionFirst = true } = {}) => {
+        if (!isMountedRef.current) return;
+        setGpsStatus("acquiring");
+        if (checkPermissionFirst) {
+            const permState = await checkGpsPermissionState();
+            if (!isMountedRef.current) return;
+            if (permState === "denied") {
+                setGpsStatus("denied");
+                setGpsAccuracy(null);
+                return;
+            }
+        }
+        try {
+            const loc = await getLocation();
+            if (!isMountedRef.current) return;
+            setGpsStatus("ready");
+            setGpsAccuracy(loc?.accuracy ?? null);
+        } catch (err) {
+            if (!isMountedRef.current) return;
+            if (err?.message === "PERMISSION_DENIED") {
+                setGpsStatus("denied");
+            } else {
+                setGpsStatus("unavailable");
+            }
+            setGpsAccuracy(null);
+        }
+    }, []);
+
+    const handleRetryGps = useCallback(() => {
+        acquireGps({ checkPermissionFirst: false });
+    }, [acquireGps]);
+
     const { submit, isCreatingVisit, isPending, isSubmitting } = useVisitSubmit({
         username,
         userCode: salesEmployeeCode,
@@ -163,6 +213,8 @@ export default function VisitLogPage() {
         selectedClient,
         image,
         existingImageData: clientImageData,
+        onGpsUpdate: handleGpsUpdate,
+        onQueueUpdated: refreshQueue,
     });
 
     draftSnapshotRef.current = {
@@ -208,15 +260,15 @@ export default function VisitLogPage() {
         });
     }, [restoredDraft, toast]);
 
-    const handleBeforeCamera = () => {
+    const handleBeforeCamera = useCallback(() => {
         persistDraft();
         prepareForCamera();
-    };
+    }, [persistDraft, prepareForCamera]);
 
     useEffect(() => {
-        // Pre-calentar el GPS y solicitar permisos desde que el usuario entra a la pantalla
-        getLocation().catch(() => {});
-    }, []);
+        // Pre-calentar el GPS y verificar estado real de permisos al entrar a la pantalla
+        acquireGps({ checkPermissionFirst: true });
+    }, [acquireGps]);
 
     useEffect(() => {
         if (hasActiveCheckIn && activeVisit && !selectedClient) {
@@ -348,6 +400,9 @@ export default function VisitLogPage() {
                             onCheckIn={() => handleSubmit("IN")}
                             onCheckOut={() => handleSubmit("OUT")}
                             onNavigateHistory={handleNavigateHistory}
+                            gpsStatus={gpsStatus}
+                            gpsAccuracy={gpsAccuracy}
+                            onRetryGps={handleRetryGps}
                         />
                     </VStack>
                 </Flex>

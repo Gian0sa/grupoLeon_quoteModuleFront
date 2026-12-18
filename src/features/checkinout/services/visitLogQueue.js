@@ -2,9 +2,21 @@ import { openDB } from "idb";
 
 const DB_NAME = "checkin-offline-db";
 const STORE_NAME = "pending-checkins";
+export const VISIT_QUEUE_CHANGED_EVENT = "gl-visit-queue-changed";
 
 let memoryQueue = [];
-let nextMemoryId = 1;
+let nextMemoryId = 1000000000;
+let flushingMemoryPromise = null;
+
+export const notifyVisitQueueChanged = () => {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    try {
+      window.dispatchEvent(new CustomEvent(VISIT_QUEUE_CHANGED_EVENT));
+    } catch {
+      // Fallback para entornos sin CustomEvent
+    }
+  }
+};
 
 const getDB = async () => {
   try {
@@ -22,6 +34,77 @@ const getDB = async () => {
   } catch (err) {
     return null;
   }
+};
+
+// Reconcilia ítems guardados en memoria cuando IndexedDB vuelve a estar disponible
+const flushMemoryQueueToDB = async (db) => {
+  if (!db || memoryQueue.length === 0) return;
+  if (flushingMemoryPromise) {
+    await flushingMemoryPromise;
+    return;
+  }
+  flushingMemoryPromise = (async () => {
+    const snapshot = [...memoryQueue];
+    const remaining = [];
+    for (const item of snapshot) {
+      try {
+        const { id: _memId, ...rest } = item;
+        await db.add(STORE_NAME, rest);
+      } catch {
+        remaining.push(item);
+      }
+    }
+    memoryQueue = remaining;
+  })();
+  try {
+    await flushingMemoryPromise;
+  } finally {
+    flushingMemoryPromise = null;
+  }
+};
+
+/**
+ * Elimina los File/Blob binarios de los ítems para evitar retener decenas de
+ * fotografías en memoria de React (SyncQueueProvider). Conserva metadatos livianos.
+ */
+export const stripQueueItemBlobs = (items) => {
+  if (!Array.isArray(items)) return [];
+  return items.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const { image, ...rest } = item;
+    if (image && image.__type === "File") {
+      return {
+        ...rest,
+        hasImage: true,
+        imageName: image.name || null,
+        imageSize: image.blob?.size ?? image.size ?? null,
+      };
+    }
+    return {
+      ...rest,
+      hasImage: Boolean(item.hasImage || item.existingImageUrl),
+      imageName: item.imageName || null,
+      imageSize: item.imageSize ?? null,
+    };
+  });
+};
+
+/**
+ * Obtiene el objeto de imagen binario (File/Blob) directamente desde IndexedDB
+ * (o memoria de respaldo) para un ítem específico de la cola.
+ */
+export const getQueueItemBlob = async (id) => {
+  try {
+    const db = await getDB();
+    if (db) {
+      const item = await db.get(STORE_NAME, id);
+      if (item?.image?.__type === "File") return item.image;
+    }
+  } catch {
+    // fallback a memoryQueue
+  }
+  const memItem = memoryQueue.find((i) => i.id === id);
+  return memItem?.image?.__type === "File" ? memItem.image : null;
 };
 
 // FormData → objeto guardable en IndexedDB (preserva el File/Blob)
@@ -61,12 +144,14 @@ export const addToQueue = async (formData) => {
   try {
     const db = await getDB();
     if (db) {
+      await flushMemoryQueueToDB(db);
       const id = await db.add(STORE_NAME, {
         ...storable,
         status: "PENDING",
         _queuedAt: Date.now(),
       });
       console.log("📦 Check-in guardado offline con id:", id);
+      notifyVisitQueueChanged();
       return id;
     }
   } catch (err) {
@@ -79,6 +164,7 @@ export const addToQueue = async (formData) => {
     status: "PENDING",
     _queuedAt: Date.now(),
   });
+  notifyVisitQueueChanged();
   return id;
 };
 
@@ -86,7 +172,12 @@ export const getQueue = async () => {
   try {
     const db = await getDB();
     if (db) {
-      return await db.getAll(STORE_NAME);
+      await flushMemoryQueueToDB(db);
+      const dbItems = await db.getAll(STORE_NAME);
+      if (memoryQueue.length > 0) {
+        return [...dbItems, ...memoryQueue];
+      }
+      return dbItems;
     }
   } catch (err) {
     // fallback
@@ -99,7 +190,6 @@ export const removeFromQueue = async (id) => {
     const db = await getDB();
     if (db) {
       await db.delete(STORE_NAME, id);
-      return;
     }
   } catch (err) {
     // fallback
@@ -112,7 +202,6 @@ export const clearAllQueue = async () => {
     const db = await getDB();
     if (db) {
       await db.clear(STORE_NAME);
-      return;
     }
   } catch (err) {
     // fallback
@@ -124,7 +213,9 @@ export const getQueueCount = async () => {
   try {
     const db = await getDB();
     if (db) {
-      return await db.count(STORE_NAME);
+      await flushMemoryQueueToDB(db);
+      const dbCount = await db.count(STORE_NAME);
+      return dbCount + memoryQueue.length;
     }
   } catch (err) {
     // fallback
@@ -133,6 +224,7 @@ export const getQueueCount = async () => {
 };
 
 export const updateQueueItem = async (id, updates) => {
+  let updatedInDb = false;
   try {
     const db = await getDB();
     if (db) {
@@ -142,16 +234,18 @@ export const updateQueueItem = async (id, updates) => {
       if (item) {
         Object.assign(item, updates);
         await store.put(item);
+        updatedInDb = true;
       }
       await tx.done;
-      return;
     }
   } catch (err) {
     // fallback
   }
-  const item = memoryQueue.find((i) => i.id === id);
-  if (item) {
-    Object.assign(item, updates);
+  if (!updatedInDb) {
+    const item = memoryQueue.find((i) => i.id === id);
+    if (item) {
+      Object.assign(item, updates);
+    }
   }
 };
 
@@ -218,6 +312,7 @@ export const getActiveVisitState = async (vendorName, serverActiveVisitData, ven
         id: `local-${item.id}`,
         storeName: item.storeName,
         sapCode: item.sapCode || null,
+        newClientId: item.newClientId || null,
         latitude: item.latitude,
         longitude: item.longitude,
         createdAt: item.createdAt || item._queuedAt || Date.now(),

@@ -6,15 +6,15 @@ import { CAMERA_PENDING_KEY } from '../features/checkinout/utils/checkinSession'
 const LOCAL_STORAGE_KEY = 'autopartes_installed_build_time';
 const LOCAL_STORAGE_VERSION_KEY = 'autopartes_installed_version';
 const CHECK_INTERVAL_MS = 2.5 * 60 * 1000; // Verificación periódica cada 2.5 minutos
-// Pantallas donde recargar destruye trabajo que vive solo en memoria (foto recién tomada o cotización en redacción).
-const PROTECTED_PATHS = ['/visitlog', '/newquotes'];
+// Pantallas donde recargar destruye trabajo o flujo activo de campo (foto recién tomada, visita o cotización).
+const PROTECTED_PATHS = ['/visitlog', '/newquotes', '/clientebusqueda'];
 
 /**
  * Al volver de la cámara nativa el navegador dispara visibilitychange con la RAM al mínimo.
- * Recargar en ese instante pierde la foto y obliga a re-descargar todo el bundle,
- * que es lo que en equipos de 4 GB termina en "memoria insuficiente".
+ * Recargar en ese instante (o sin internet) pierde la foto / lanza ERR_INTERNET_DISCONNECTED.
  */
 const isReloadUnsafe = (path) => {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
   try {
     if (sessionStorage.getItem(CAMERA_PENDING_KEY)) return true;
   } catch (_) { /* Storage bloqueado: decidir solo por la ruta. */ }
@@ -50,6 +50,11 @@ export function useAppUpdater() {
    */
   const performCleanReload = useCallback(async (remoteData) => {
     if (isReloadingRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      pendingUpdateRef.current = remoteData || pendingUpdateRef.current;
+      console.log('⚠️ [AutoUpdater] Sin conexión: recarga pospuesta hasta recuperar internet.');
+      return;
+    }
     isReloadingRef.current = true;
 
     console.log('🔄 [AutoUpdater] Ejecutando refresh limpio y automático hacia versión:', remoteData?.version);
@@ -174,6 +179,7 @@ export function useAppUpdater() {
       prevPathRef.current = to;
 
       if (pendingUpdateRef.current && !isReloadUnsafe(to)) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
         console.log(`🚀 [AutoUpdater] Navegando de "${from}" a "${to}". Aplicando refresh automático con última versión...`);
         const updateToApply = pendingUpdateRef.current;
         pendingUpdateRef.current = null;
@@ -203,8 +209,9 @@ export function useAppUpdater() {
       if (document.visibilityState === 'visible') {
         // Si ya teníamos una actualización pendiente detectada mientras trabajaba
         if (pendingUpdateRef.current) {
-          // Volver de la cámara también dispara este evento: no recargar encima de la foto.
+          // Volver de la cámara o sin conexión: no recargar encima del flujo.
           if (isReloadUnsafe(locationRef.current)) return;
+          if (typeof navigator !== 'undefined' && !navigator.onLine) return;
           console.log('🟢 [AutoUpdater] Pantalla desbloqueada con actualización pendiente. Aplicando refresh limpio...');
           const updateToApply = pendingUpdateRef.current;
           pendingUpdateRef.current = null;

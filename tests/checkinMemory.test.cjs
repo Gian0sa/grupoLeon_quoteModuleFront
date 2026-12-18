@@ -87,17 +87,17 @@ function device(overrides = {}) {
     return { api, context, counters, canvases, sessionStorage };
 }
 
-test("108MP JPEG with tiny compressed size still requests a 768x576 bitmap", async () => {
+test("108MP JPEG with tiny compressed size requests an 800x600 bitmap under universal profile", async () => {
     const env = device();
     const result = await env.api.compressImage(jpeg());
     assert.ok(jpeg().size < 60 * 1024);
     assert.deepEqual(normalized(env.counters.decode[0]), {
-        resizeWidth: 768, resizeHeight: 576, resizeQuality: "low", imageOrientation: "from-image",
+        resizeWidth: 800, resizeHeight: 600, resizeQuality: "low", imageOrientation: "from-image",
     });
     assert.equal(result.type, "image/jpeg");
-    assert.equal(result.optimizedInfo.width, 768);
+    assert.equal(result.optimizedInfo.width, 800);
     assert.equal(env.counters.close, 1);
-    assert.equal(env.canvases[0].quality, 0.60);
+    assert.equal(env.canvases[0].quality, 0.65);
     assert.equal(env.canvases[0].width, 0);
     assert.equal(env.canvases[0].height, 0);
 });
@@ -114,8 +114,8 @@ test("header reads are bounded to 64KiB and cover all SOF variants", async () =>
 test("EXIF portrait rotation preserves aspect ratio", async () => {
     const env = device();
     const result = await env.api.compressImage(jpeg(12000, 9000, 6));
-    assert.equal(result.optimizedInfo.width, 576);
-    assert.equal(result.optimizedInfo.height, 768);
+    assert.equal(result.optimizedInfo.width, 600);
+    assert.equal(result.optimizedInfo.height, 800);
 });
 test("PNG and WebP dimensions are obtained without pixels", async () => {
     const env = device();
@@ -129,26 +129,26 @@ test("PNG and WebP dimensions are obtained without pixels", async () => {
     webp.writeUIntLE(5999, 24, 3); webp.writeUIntLE(3999, 27, 3);
     assert.deepEqual(normalized(await env.api.getHeaderDimensions(new Blob([webp]))), { width: 6000, height: 4000 });
 });
-test("low memory profile caps dimensions at 640 and numeric quality remains compatible", async () => {
+test("universal profile respects numeric quality override for compatibility", async () => {
     const env = device({ navigator: { deviceMemory: 2, hardwareConcurrency: 4 } });
     const result = await env.api.compressImage(jpeg(), 0.35);
-    assert.equal(result.optimizedInfo.width, 640);
-    assert.equal(result.optimizedInfo.profile, "LITE");
+    assert.equal(result.optimizedInfo.width, 800);
+    assert.equal(result.optimizedInfo.profile, "UNIVERSAL_OPTIMIZED");
     assert.equal(env.canvases[0].quality, 0.35);
 });
-test("ultra low memory profile selects ULTRA_LITE with 480 cap", async () => {
+test("low memory devices still use universal 800px profile with 0.65 quality", async () => {
     const env = device({ navigator: { deviceMemory: 1, hardwareConcurrency: 2 } });
     const result = await env.api.compressImage(jpeg());
-    assert.equal(result.optimizedInfo.width, 480);
-    assert.equal(result.optimizedInfo.profile, "ULTRA_LITE");
-    assert.equal(env.canvases[0].quality, 0.40);
+    assert.equal(result.optimizedInfo.width, 800);
+    assert.equal(result.optimizedInfo.profile, "UNIVERSAL_OPTIMIZED");
+    assert.equal(env.canvases[0].quality, 0.65);
 });
-test("bitmap decoder OOM failure recovers with 320 fallback", async () => {
+test("bitmap decoder OOM failure recovers with 480 fallback", async () => {
     let attempts = 0;
     const env = device({
         createImageBitmap: async (file, options) => {
             attempts++;
-            if (options.resizeWidth > 320) {
+            if (options.resizeWidth > 480) {
                 throw new Error("Out of memory on initial bitmap decode");
             }
             return { width: options.resizeWidth, height: options.resizeHeight, close() {} };
@@ -156,7 +156,7 @@ test("bitmap decoder OOM failure recovers with 320 fallback", async () => {
     });
     const result = await env.api.compressImage(jpeg());
     assert.equal(attempts, 2);
-    assert.equal(result.optimizedInfo.width, 320);
+    assert.equal(result.optimizedInfo.width, 480);
 });
 test("unknown or truncated headers reject without any pixel decoder", async () => {
     const env = device();
@@ -166,11 +166,11 @@ test("unknown or truncated headers reject without any pixel decoder", async () =
     assert.equal(env.counters.decode.length, 0);
     assert.equal(env.canvases.length, 0);
 });
-test("missing or failing native decoder never falls back to Image", async () => {
-    const missing = device({ createImageBitmap: undefined });
+test("missing or failing decoders reject cleanly without leaking canvases", async () => {
+    const missing = device({ createImageBitmap: undefined, Image: undefined });
     await assert.rejects(missing.api.compressImage(jpeg()), /Actualiza/);
-    const failed = device({ createImageBitmap: async () => { throw new Error("decoder failed"); } });
-    await assert.rejects(failed.api.compressImage(jpeg()), /decoder failed/);
+    const failed = device({ createImageBitmap: async () => { throw new Error("decoder failed"); }, Image: undefined });
+    await assert.rejects(failed.api.compressImage(jpeg()), /No se pudo leer la foto|decoder failed/);
     assert.equal(failed.canvases.length, 0);
 });
 test("ignored resize options close the original bitmap before canvas allocation", async () => {
@@ -368,12 +368,13 @@ function uploadHarness(compressImage) {
         createImagePreviewUrl(file) { const url = "blob:" + created.length; created.push({ url, file }); return url; },
         revokeImagePreviewUrl(url) { if (url) revoked.push(url); },
         clearCameraPending() {},
+        purgeMemoryBeforeCamera() {},
     };
     const loaded = load("src/features/checkinout/hooks/useImageUpload.js", { hooks, deps, toast }, [
         ['import { useState, useCallback, useEffect, useRef } from "react";', "const { useState, useCallback, useEffect, useRef } = globalThis.hooks;"],
         ['import { useToast } from "@chakra-ui/react";', "const useToast = () => globalThis.toast;"],
-        ['import { compressImage, createImagePreviewUrl, revokeImagePreviewUrl, clearCameraPending } from "../utils/deviceUtils";',
-            "const { compressImage, createImagePreviewUrl, revokeImagePreviewUrl, clearCameraPending } = globalThis.deps;"],
+        [/import\s*\{[\s\S]*?\}\s*from\s*"\.\.\/utils\/deviceUtils";/,
+            "const { compressImage, createImagePreviewUrl, revokeImagePreviewUrl, clearCameraPending, purgeMemoryBeforeCamera } = globalThis.deps;"],
         ['import { sendDeviceTelemetry } from "../services/telemetryService";', "const sendDeviceTelemetry = async () => {};"],
     ]);
     function render() {

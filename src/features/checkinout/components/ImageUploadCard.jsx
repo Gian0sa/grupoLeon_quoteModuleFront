@@ -60,6 +60,7 @@ export function ImageUploadCard({
 
     const handleOpenNativeCamera = () => {
         if (!fileInputRef.current || isProcessingImage) return;
+        onBeforeCamera?.();
         fileInputRef.current.click();
     };
 
