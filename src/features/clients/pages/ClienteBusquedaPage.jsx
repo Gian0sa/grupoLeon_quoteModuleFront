@@ -18,8 +18,8 @@ import {
   Text,
   VStack,
 } from "@chakra-ui/react";
-import { FiLock, FiRefreshCw, FiSearch } from "react-icons/fi";
-import { useSearchParams } from "react-router-dom";
+import { FiArrowLeft, FiLock, FiRefreshCw, FiSearch, FiWifiOff } from "react-icons/fi";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { BackButton } from "../../../components/BackButton";
 import { useClientHistoryDates } from "../hooks/queries/clientQueries";
 import { ClientHistoryByDateList } from "../components/ClientHistoryByDateList";
@@ -27,7 +27,23 @@ import { ClientHistoryByDateList } from "../components/ClientHistoryByDateList";
 const PAGE_SIZE = 10;
 
 export default function ClienteBusquedaPage() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const [isOffline, setIsOffline] = useState(
+    () => typeof navigator !== "undefined" && !navigator.onLine
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
   const storeNameFromUrl = (searchParams.get("storeName") || "").trim();
   const clientCodeFromUrl = (
     searchParams.get("clientCode") ||
@@ -363,6 +379,58 @@ export default function ClienteBusquedaPage() {
           </Box>
         </VStack>
 
+        {/* OFFLINE STATE WHEN NO CACHED DATA YET */}
+        {isOffline && clientQuery && !data && !error && (
+          <Alert
+            status="warning"
+            borderRadius="2xl"
+            flexDirection={{ base: "column", sm: "row" }}
+            alignItems={{ base: "stretch", sm: "center" }}
+            justifyContent="space-between"
+            gap={3}
+            p={4}
+            bg="orange.50"
+            border="1px solid"
+            borderColor="orange.200"
+            boxShadow="sm"
+          >
+            <Flex align="flex-start" gap={3}>
+              <Icon as={FiWifiOff} color="orange.600" boxSize={5} mt={0.5} flexShrink={0} />
+              <Box>
+                <AlertTitle fontSize="sm" color="orange.900">
+                  Modo sin conexión
+                </AlertTitle>
+                <AlertDescription fontSize="xs" display="block" color="orange.800">
+                  Tu Check-In quedó guardado en el teléfono. El historial de compras en SAP se cargará automáticamente cuando recuperes señal.
+                </AlertDescription>
+              </Box>
+            </Flex>
+            <Button
+              size="sm"
+              leftIcon={<Icon as={FiArrowLeft} />}
+              bg="linear-gradient(135deg, #14532d 0%, #166534 50%, #15803d 100%)"
+              color="white"
+              borderRadius="xl"
+              fontWeight="700"
+              _hover={{ bg: "#0d4226" }}
+              onClick={() => navigate(returnToFromUrl)}
+              flexShrink={0}
+            >
+              Volver a Visitas
+            </Button>
+          </Alert>
+        )}
+
+        {/* OFFLINE NOTICE WHEN SHOWING CACHED DATA */}
+        {isOffline && clientQuery && Boolean(data) && !error && (
+          <Alert status="warning" borderRadius="xl" py={2} px={3} bg="orange.50" border="1px solid" borderColor="orange.200">
+            <Icon as={FiWifiOff} color="orange.600" boxSize={4} mr={2} />
+            <Text fontSize="xs" color="orange.900" fontWeight="600">
+              Sin conexión — mostrando última consulta guardada en caché.
+            </Text>
+          </Alert>
+        )}
+
         {/* ERROR STATE */}
         {error && (
           <Alert
@@ -437,13 +505,13 @@ export default function ClienteBusquedaPage() {
         )}
 
         {/* HISTORY BY DATE LIST */}
-        {clientQuery && !error && (
+        {clientQuery && !error && (!isOffline || Boolean(data)) && (
           <ClientHistoryByDateList
             client={client}
             dates={dates}
             pagination={pagination}
-            isLoading={isLoading}
-            isFetching={isFetching}
+            isLoading={isLoading && !isOffline}
+            isFetching={isFetching && !isOffline}
             page={pagination.totalPages > 0 ? Math.min(page, pagination.totalPages) : page}
             onPageChange={setPage}
             searchFilter={dateFilter}

@@ -1,6 +1,12 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useToast } from "@chakra-ui/react";
-import { compressImage, createImagePreviewUrl, revokeImagePreviewUrl, clearCameraPending } from "../utils/deviceUtils";
+import {
+    compressImage,
+    createImagePreviewUrl,
+    revokeImagePreviewUrl,
+    clearCameraPending,
+    purgeMemoryBeforeCamera,
+} from "../utils/deviceUtils";
 import { sendDeviceTelemetry } from "../services/telemetryService";
 
 export function useImageUpload() {
@@ -94,14 +100,22 @@ export function useImageUpload() {
         if (mountedRef.current && imageRef.current && !previewRef.current) replacePreview(imageRef.current);
     }, [replacePreview]);
     const handleImageChange = useCallback((event) => {
-        const file = event.target.files?.[0];
-        event.target.value = "";
-        if (!file) { handleCameraCancel(); return; }
+        const inputEl = event.target;
+        const file = inputEl.files?.[0];
+        if (!file) {
+            inputEl.value = "";
+            handleCameraCancel();
+            return;
+        }
+        // No limpiar inputEl.value antes de terminar la lectura: en Android WebView / MagicOS (Honor)
+        // vaciar el input síncronamente puede invalidar el URI temporal antes de decodificar.
+        // El remount vía setFileInputKey en finally limpia el input al finalizar.
         return processImage(file);
     }, [processImage, handleCameraCancel]);
     const prepareForCamera = useCallback(() => {
         releasePreview();
         setImagePreview(null);
+        purgeMemoryBeforeCamera();
     }, [releasePreview]);
     const resetImage = useCallback(() => {
         operationRef.current?.abort();

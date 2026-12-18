@@ -1,5 +1,5 @@
-const CACHE_NAME = 'autopartes-pwa-v15';
-const MAX_STATIC_CACHE_ENTRIES = 30;
+const CACHE_NAME = 'autopartes-pwa-v16';
+const MAX_STATIC_CACHE_ENTRIES = 80;
 
 async function trimCache(cacheName, maxItems) {
   try {
@@ -84,6 +84,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/assets/') ||
     url.pathname.endsWith('.woff2') ||
     url.pathname.endsWith('.png') ||
+    url.pathname.endsWith('.webp') ||
     url.pathname.endsWith('.svg') ||
     url.pathname.endsWith('.ico')
   ) {

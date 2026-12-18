@@ -10,7 +10,9 @@ export const createVisitLog = async (data) => {
   const startTime = Date.now();
 
   try {
-    const response = await axiosInstance.post(`/reportModule/visit-logs`, data);
+    const response = await axiosInstance.post(`/reportModule/visit-logs`, data, {
+      timeout: 25000,
+    });
     const endTime = Date.now();
     console.log(`✅ Check-in completado en ${endTime - startTime} ms`, response.data);
     return response.data;
@@ -25,7 +27,9 @@ export const createBulkVisitLogs = async (data) => {
   console.log("📥 [Bulk] Datos a enviar en lote");
   const startTime = Date.now();
   try {
-    const response = await axiosInstance.post(`/reportModule/visit-logs/bulk`, data);
+    const response = await axiosInstance.post(`/reportModule/visit-logs/bulk`, data, {
+      timeout: 45000,
+    });
     const endTime = Date.now();
     console.log(`✅ [Bulk] Check-ins completados en ${endTime - startTime} ms`, response.data);
     return response.data;

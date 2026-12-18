@@ -52,8 +52,11 @@ import { DashboardCommercialPanel } from "../components/DashboardCommercialPanel
 import SellerSelect from "../../../components/SellerSelect";
 
 // recharts (~500 KB) se descarga solo cuando la gráfica se muestra, no en cada arranque de la app.
+// En modo offline evita tumbar todo el Dashboard si el chunk aún no está en caché.
 const SurfaceChartCard = lazy(() =>
-  import("../components/SurfaceChartCard").then((m) => ({ default: m.SurfaceChartCard }))
+  import("../components/SurfaceChartCard")
+    .then((m) => ({ default: m.SurfaceChartCard }))
+    .catch(() => ({ default: () => null }))
 );
 
 const MONTH_NAMES = [

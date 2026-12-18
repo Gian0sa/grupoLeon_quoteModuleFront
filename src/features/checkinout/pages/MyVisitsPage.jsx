@@ -18,7 +18,13 @@ import { useMemo, useState, useEffect } from "react";
 import { useMyVisitLogs } from "../hooks/queries/visitLogQueries";
 import { useSyncQueueContext } from "../context/SyncQueueProvider";
 import { BackButton } from "../../../components/BackButton";
-import { getQueue } from "../services/visitLogQueue";
+import {
+  getQueue,
+  belongsToVendor,
+  QUEUE_STATUS,
+  stripQueueItemBlobs,
+  VISIT_QUEUE_CHANGED_EVENT,
+} from "../services/visitLogQueue";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { TopHeaderBanner } from "../../../components/TopHeaderBanner";
 import Estadisticas from "../components/Estadisticas";
@@ -101,10 +107,13 @@ const isThisMonth = (date) => {
   );
 };
 
+const isErrorStatus = (status) =>
+  status === "FAILED" || status === QUEUE_STATUS.NEEDS_REVIEW;
+
 export default function MyVisitsPage() {
-  const { username } = useAuthStore();
+  const { username, salesEmployeeCode } = useAuthStore();
   const { data, isLoading, error } = useMyVisitLogs();
-  const { retryGroup, syncPending, isSyncing } = useSyncQueueContext();
+  const { retryGroup, syncPending, onSyncAll, isSyncing } = useSyncQueueContext();
   const [queueItems, setQueueItems] = useState([]);
   const [filterType, setFilterType] = useState("today");
   const [statusFilter, setStatusFilter] = useState("all"); // 'all', 'pending', 'errors'
@@ -112,33 +121,53 @@ export default function MyVisitsPage() {
   const [customEndDate, setCustomEndDate] = useState("");
 
   useEffect(() => {
-    getQueue().then(items => {
-      setQueueItems(items || []);
-    });
-  }, [data, isSyncing]);
+    let active = true;
+    const loadQueue = () => {
+      getQueue()
+        .then((items) => {
+          if (active) setQueueItems(stripQueueItemBlobs(items || []));
+        })
+        .catch(() => {});
+    };
+    loadQueue();
+    window.addEventListener(VISIT_QUEUE_CHANGED_EVENT, loadQueue);
+    return () => {
+      active = false;
+      window.removeEventListener(VISIT_QUEUE_CHANGED_EVENT, loadQueue);
+    };
+  }, [data, isSyncing, username, salesEmployeeCode]);
 
   const localVisits = useMemo(() => {
     return queueItems
-      .filter((item) => item.vendorName === username && item.status !== "SYNCED")
+      .filter(
+        (item) =>
+          belongsToVendor(item, username, salesEmployeeCode) &&
+          item.status !== QUEUE_STATUS.SYNCED
+      )
       .map((item) => ({
         id: `local-${item.id}`,
         type: item.type,
         storeName: item.storeName,
-        createdAt: new Date(item._queuedAt).toISOString(),
+        createdAt: item.createdAt || new Date(item._queuedAt).toISOString(),
         isLocal: true,
         status: item.status,
         errorMessage: item.errorMessage,
         uuid: item.uuid,
+        visitGroupId: item.visitGroupId || null,
       }));
-  }, [queueItems, username]);
+  }, [queueItems, username, salesEmployeeCode]);
 
   const serverErrorVisits = useMemo(() => {
     if (!data?.errorVisits) return [];
-    
-    const localUuids = new Set(localVisits.map(v => v.uuid).filter(Boolean));
-    
+
+    const localUuids = new Set(localVisits.map((v) => v.uuid).filter(Boolean));
+    const serverUuids = new Set((data?.visits || []).map((v) => v.uuid).filter(Boolean));
+
     return data.errorVisits
-      .filter(errorVisit => !localUuids.has(errorVisit.uuid))
+      .filter(
+        (errorVisit) =>
+          !localUuids.has(errorVisit.uuid) && !serverUuids.has(errorVisit.uuid)
+      )
       .map((item) => ({
         id: `server-error-${item.id}`,
         type: item.type,
@@ -149,7 +178,7 @@ export default function MyVisitsPage() {
         errorMessage: item.errorReason || "Error del servidor",
         uuid: item.uuid,
       }));
-  }, [data?.errorVisits, localVisits]);
+  }, [data?.errorVisits, data?.visits, localVisits]);
 
   const visits = useMemo(() => {
     const serverVisits = data?.visits || [];
@@ -238,7 +267,13 @@ export default function MyVisitsPage() {
       return grouped.filter((g) => g.in && !g.out);
     }
     if (statusFilter === "errors") {
-      return grouped.filter((g) => g.in?.status === "FAILED" || g.out?.status === "FAILED" || g.in?.isLocal || g.out?.isLocal);
+      return grouped.filter(
+        (g) =>
+          isErrorStatus(g.in?.status) ||
+          isErrorStatus(g.out?.status) ||
+          g.in?.isLocal ||
+          g.out?.isLocal
+      );
     }
     return grouped;
   }, [grouped, statusFilter]);
@@ -247,12 +282,20 @@ export default function MyVisitsPage() {
     const total = grouped.length;
     const completed = grouped.filter((g) => g.in && g.out).length;
     const pending = grouped.filter((g) => g.in && !g.out).length;
-    const errors = grouped.filter((g) => g.in?.status === "FAILED" || g.out?.status === "FAILED" || g.in?.isLocal || g.out?.isLocal).length;
+    const errors = grouped.filter(
+      (g) =>
+        isErrorStatus(g.in?.status) ||
+        isErrorStatus(g.out?.status) ||
+        g.in?.isLocal ||
+        g.out?.isLocal
+    ).length;
 
     return { total, completed, pending, errors };
   }, [grouped]);
 
-  if (isLoading) {
+  const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
+
+  if (isLoading && !isOffline && localVisits.length === 0) {
     return (
       <Box textAlign="center" py={12}>
         <Spinner size="xl" color="green.500" thickness="4px" />
@@ -302,7 +345,7 @@ export default function MyVisitsPage() {
                 </HStack>
 
                 <HStack spacing={2} w={{ base: "full", sm: "auto" }}>
-                  {stats.errors > 0 && (
+                  {stats.errors > 0 && localVisits.length > 0 && (
                     <Button
                       size="sm"
                       bg="linear-gradient(135deg, #14532d 0%, #166534 50%, #15803d 100%)"
@@ -315,7 +358,7 @@ export default function MyVisitsPage() {
                       boxShadow="0 4px 12px rgba(22, 101, 52, 0.3)"
                       leftIcon={<Icon as={RefreshCw} boxSize={3.5} />}
                       isLoading={isSyncing}
-                      onClick={() => syncPending()}
+                      onClick={() => (onSyncAll ? onSyncAll() : syncPending())}
                       _hover={{ bg: "#0d4226" }}
                       flex={{ base: 1, sm: "auto" }}
                     >
@@ -472,8 +515,17 @@ export default function MyVisitsPage() {
           ) : (
             finalDisplayedGroups.map((group) => {
               const isPendingCheckout = group.in && !group.out;
-              const hasError = group.in?.status === "FAILED" || group.out?.status === "FAILED";
+              const hasError = isErrorStatus(group.in?.status) || isErrorStatus(group.out?.status);
               const isLocalGroup = group.in?.isLocal || group.out?.isLocal;
+              const inIdStr = group.in?.id != null ? String(group.in.id) : "";
+              const outIdStr = group.out?.id != null ? String(group.out.id) : "";
+              const inLocalId = inIdStr.startsWith("local-")
+                ? Number(inIdStr.replace("local-", ""))
+                : null;
+              const outLocalId = outIdStr.startsWith("local-")
+                ? Number(outIdStr.replace("local-", ""))
+                : null;
+              const canRetryLocally = inLocalId !== null || outLocalId !== null;
 
               let cardBorderColor = borderColor;
               let cardBgColor = cardBg;
@@ -520,7 +572,7 @@ export default function MyVisitsPage() {
 
                         {/* Badges y Botón de Reintento */}
                         <HStack spacing={2}>
-                          {(hasError || isLocalGroup) && (
+                          {(hasError || isLocalGroup) && canRetryLocally && (
                             <Button
                               size="xs"
                               colorScheme="red"
@@ -531,14 +583,19 @@ export default function MyVisitsPage() {
                               leftIcon={<Icon as={RefreshCw} />}
                               isLoading={isSyncing}
                               onClick={() => {
-                                const inId = group.in?.id?.startsWith("local-") ? Number(group.in.id.replace("local-", "")) : null;
-                                const outId = group.out?.id?.startsWith("local-") ? Number(group.out.id.replace("local-", "")) : null;
-                                retryGroup(inId, outId);
+                                if (!canRetryLocally) return;
+                                retryGroup(inLocalId, outLocalId);
                               }}
                               _hover={{ bg: "red.700" }}
                             >
                               Reintentar Sincronización
                             </Button>
+                          )}
+
+                          {hasError && !canRetryLocally && (
+                            <Badge colorScheme="red" variant="solid" borderRadius="full" px={3} py={1} fontSize="xs" fontWeight="800" display="flex" align="center" gap={1}>
+                              <Icon as={AlertCircle} boxSize={3.5} /> REQUIERE REVISIÓN
+                            </Badge>
                           )}
 
                           {isPendingCheckout && (
@@ -573,7 +630,9 @@ export default function MyVisitsPage() {
                           <HStack spacing={2}>
                             <Icon as={AlertCircle} boxSize={4} color="red.800" />
                             <Text fontSize="xs" color="red.900" fontWeight="700">
-                              🔴 Marca almacenada localmente o rechazada por el servidor. Haz clic en &quot;Reintentar Sincronización&quot; o conéctate a internet.
+                              {canRetryLocally
+                                ? '🔴 Marca almacenada localmente o rechazada por el servidor. Haz clic en "Reintentar Sincronización" o conéctate a internet.'
+                                : "🔴 Registro rechazado en el servidor. Requiere revisión administrativa."}
                             </Text>
                           </HStack>
                         </Box>

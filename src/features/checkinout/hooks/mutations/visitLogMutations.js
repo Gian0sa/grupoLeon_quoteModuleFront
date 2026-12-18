@@ -12,6 +12,7 @@ export const useCreateVisitLog = () => {
       queryClient.invalidateQueries({ queryKey: ["visitLogs"] });
       queryClient.invalidateQueries({ queryKey: ["activeVisit"] });
       queryClient.invalidateQueries({ queryKey: ["myVisitLogs"] });
+      queryClient.invalidateQueries({ queryKey: ["clientImage"] });
     },
     networkMode: "always",
   });

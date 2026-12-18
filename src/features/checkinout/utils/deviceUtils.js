@@ -101,18 +101,21 @@ export const getHeaderDimensions = async (file) => {
     }
 
     if (size >= 4 && view.getUint16(0) === 0xFFD8) {
+        const MAX_JPEG_HEADER_SCAN_BYTES = 1572864; // 1.5 MB para EXIF/XMP/GainMap de cámaras 50MP
         const sofMarkers = new Set([0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF]);
         let offset = 2;
         let dimensions = null;
         let orientation = 1;
         while (offset + 1 < size) {
+            const markerStart = offset;
             if (view.getUint8(offset++) !== 0xFF) return null;
             while (offset < size && view.getUint8(offset) === 0xFF) offset++;
             if (offset >= size) {
-                if (size < totalSize && size < 524288) {
-                    sliceSize = Math.min(totalSize, size + 131072);
+                if (size < totalSize && size < MAX_JPEG_HEADER_SCAN_BYTES) {
+                    sliceSize = Math.min(totalSize, Math.min(MAX_JPEG_HEADER_SCAN_BYTES, size + 131072));
                     view = new DataView(await file.slice(0, sliceSize).arrayBuffer());
                     size = view.byteLength;
+                    offset = markerStart;
                     continue;
                 }
                 break;
@@ -121,11 +124,11 @@ export const getHeaderDimensions = async (file) => {
             if (marker === 0xDA || marker === 0xD9) break;
             if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD8)) continue;
             if (offset + 2 > size) {
-                if (size < totalSize && size < 524288) {
-                    sliceSize = Math.min(totalSize, size + 131072);
+                if (size < totalSize && size < MAX_JPEG_HEADER_SCAN_BYTES) {
+                    sliceSize = Math.min(totalSize, Math.min(MAX_JPEG_HEADER_SCAN_BYTES, size + 131072));
                     view = new DataView(await file.slice(0, sliceSize).arrayBuffer());
                     size = view.byteLength;
-                    offset -= 2;
+                    offset = markerStart;
                     continue;
                 }
                 break;
@@ -133,10 +136,11 @@ export const getHeaderDimensions = async (file) => {
             const length = view.getUint16(offset);
             if (length < 2) break;
             if (offset + length > size) {
-                if (size < totalSize && size < 524288) {
-                    sliceSize = Math.min(totalSize, offset + length + 65536);
+                if (size < totalSize && size < MAX_JPEG_HEADER_SCAN_BYTES) {
+                    sliceSize = Math.min(totalSize, Math.min(MAX_JPEG_HEADER_SCAN_BYTES, offset + length + 65536));
                     view = new DataView(await file.slice(0, sliceSize).arrayBuffer());
                     size = view.byteLength;
+                    if (offset + length > size) break;
                 } else {
                     break;
                 }
@@ -197,16 +201,30 @@ const decodeViaImageElement = (file, targetWidth, targetHeight) => {
             img.onerror = null;
         };
         img.onload = () => {
+            let cv = null;
             try {
-                const cv = document.createElement("canvas");
+                cv = document.createElement("canvas");
                 cv.width = targetWidth;
                 cv.height = targetHeight;
                 const ctx = cv.getContext("2d", { alpha: false });
-                if (!ctx) { cleanup(); reject(new Error("No hay memoria para el canvas")); return; }
+                if (!ctx) {
+                    cv.width = 0;
+                    cv.height = 0;
+                    cleanup();
+                    reject(new Error("No hay memoria para el canvas"));
+                    return;
+                }
                 ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
                 cleanup();
                 resolve(cv);
-            } catch (e) { cleanup(); reject(e); }
+            } catch (e) {
+                if (cv) {
+                    cv.width = 0;
+                    cv.height = 0;
+                }
+                cleanup();
+                reject(e);
+            }
         };
         img.onerror = () => { cleanup(); reject(new Error("Error al cargar la imagen")); };
         img.src = url;
@@ -231,6 +249,9 @@ const measureViaImageElement = (file) => {
                 if (!cleaned) {
                     cleaned = true;
                     URL.revokeObjectURL(url);
+                    img.src = "";
+                    img.onload = null;
+                    img.onerror = null;
                 }
             };
             img.onload = () => {
@@ -298,6 +319,9 @@ export const compressImage = async (file, customOptions = {}) => {
     let firstDecodeError = null;
     try {
         if (!file) throw new Error("No se proporcionó ningún archivo");
+        if (Number.isFinite(file.size) && file.size === 0) {
+            throw new Error("No pudimos leer esta foto: la cámara devolvió un archivo vacío. Vuelve a presionar Tomar Fotografía.");
+        }
         checkAborted(signal);
         let original = null;
         let isHeic = false;
@@ -324,109 +348,141 @@ export const compressImage = async (file, customOptions = {}) => {
             ? Math.max(1, Math.min(1024, Math.round(options.maxDimension))) : profile.maxDimension;
         const quality = Number.isFinite(options.quality) ? Math.max(0.1, Math.min(1, options.quality)) : profile.quality;
         const target = calculateTargetDimensions(original.width, original.height, maxDimension);
+        let activeTarget = target;
+        let usedFallback = false;
 
-        // ─── Decodificación Segura Universal para evitar picos de 200 MB en RAM ───
-        // Si el archivo pesa más de 1.5 MB (típico de fotos de 12 MP a 50 MP de celulares como Honor X6b, Xiaomi o Samsung),
-        // usamos decodeViaImageElement que redimensiona directo al canvas sin cargar el bitmap completo de 200 MB en RAM.
-        const fileSizeMB = file.size / (1024 * 1024);
-        if (fileSizeMB > 1.5 || typeof createImageBitmap !== "function") {
-            checkAborted(signal);
+        // ─── Ruta preferida universal: createImageBitmap con resizeWidth/resizeHeight ───
+        // Permite a Chromium/libjpeg-turbo submuestrear al decodificar sin asignar un
+        // buffer RGBA completo de ~200 MB en fotos de 12–50 MP (>1.5 MB).
+        if (typeof createImageBitmap === "function") {
             try {
-                canvas = await decodeViaImageElement(file, target.width, target.height);
-            } catch {
-                checkAborted(signal);
-                const nanoTarget = calculateTargetDimensions(original.width, original.height, 360);
-                await new Promise((r) => setTimeout(r, 200));
-                canvas = await decodeViaImageElement(file, nanoTarget.width, nanoTarget.height);
-            }
-            const blob = await new Promise((resolve, reject) => {
-                canvas.toBlob(
-                    (v) => v ? resolve(v) : reject(new Error("No se pudo comprimir la foto")),
-                    "image/jpeg", quality
-                );
-            });
-            checkAborted(signal);
-            const fileName = file.name ? file.name.replace(/\.[^/.]+$/, "") + ".jpg" : "foto_checkin.jpg";
-            const result = new File([blob], fileName, { type: "image/jpeg", lastModified: Date.now() });
-            result.optimizedInfo = {
-                profile: profile.profile, profileLabel: profile.label,
-                originalSizeKB: Math.round(file.size / 1024), sizeKB: Math.round(blob.size / 1024),
-                width: target.width, height: target.height,
-            };
-            return result;
-        }
-
-        // ─── Ruta normal para archivos pequeños: createImageBitmap ────────────────
-        try {
-            bitmap = await createImageBitmap(file, {
-                resizeWidth: target.width, resizeHeight: target.height,
-                resizeQuality: "low", imageOrientation: "from-image",
-            });
-        } catch (bitmapError) {
-            checkAborted(signal);
-            firstDecodeError = bitmapError;
-            // Fallback 1 — 320px + pausa para liberar el decodificador anterior
-            const fallbackTarget = calculateTargetDimensions(original.width, original.height, 320);
-            try {
-                await new Promise((r) => setTimeout(r, 250));
                 bitmap = await createImageBitmap(file, {
-                    resizeWidth: fallbackTarget.width, resizeHeight: fallbackTarget.height,
-                    resizeQuality: "low", imageOrientation: "from-image",
+                    resizeWidth: activeTarget.width,
+                    resizeHeight: activeTarget.height,
+                    resizeQuality: "low",
+                    imageOrientation: "from-image",
                 });
-            } catch {
+            } catch (bitmapError) {
                 checkAborted(signal);
-                // Fallback 2 — Image+Canvas (evita createImageBitmap completamente)
+                firstDecodeError = bitmapError;
+                // Intento 2 — 480px tras pausa breve para liberar el decodificador anterior
+                activeTarget = calculateTargetDimensions(original.width, original.height, 480);
                 try {
-                    await new Promise((r) => setTimeout(r, 400));
-                    const nanoTarget = calculateTargetDimensions(original.width, original.height, 280);
-                    canvas = await decodeViaImageElement(file, nanoTarget.width, nanoTarget.height);
-                    const blob = await new Promise((resolve, reject) => {
-                        canvas.toBlob(
-                            (v) => v ? resolve(v) : reject(new Error("No se pudo comprimir la foto")),
-                            "image/jpeg", 0.45
-                        );
-                    });
+                    await new Promise((r) => setTimeout(r, 200));
                     checkAborted(signal);
-                    const fName = file.name ? file.name.replace(/\.[^/.]+$/, "") + ".jpg" : "foto_checkin.jpg";
-                    const result = new File([blob], fName, { type: "image/jpeg", lastModified: Date.now() });
-                    result.optimizedInfo = {
-                        profile: "FALLBACK", profileLabel: "Modo compatibilidad",
-                        originalSizeKB: Math.round(file.size / 1024), sizeKB: Math.round(blob.size / 1024),
-                        width: nanoTarget.width, height: nanoTarget.height,
-                    };
-                    return result;
+                    bitmap = await createImageBitmap(file, {
+                        resizeWidth: activeTarget.width,
+                        resizeHeight: activeTarget.height,
+                        resizeQuality: "low",
+                        imageOrientation: "from-image",
+                    });
+                } catch (retryBitmapError) {
+                    checkAborted(signal);
+                    // Intento 2b — Compatibilidad OEM WebView (Honor MagicOS / Huawei / MIUI):
+                    // algunos WebViews rechazan combinar imageOrientation + resizeWidth; reintentar
+                    // solo con resizeWidth/resizeHeight mantiene el submuestreo nativo sin 200-400 MB RAM.
+                    try {
+                        bitmap = await createImageBitmap(file, {
+                            resizeWidth: activeTarget.width,
+                            resizeHeight: activeTarget.height,
+                        });
+                    } catch (minimalBitmapError) {
+                        checkAborted(signal);
+                        // Intento 3 — Rescate a 360px mediante Image + Canvas
+                        try {
+                            await new Promise((r) => setTimeout(r, 300));
+                            checkAborted(signal);
+                            activeTarget = calculateTargetDimensions(original.width, original.height, 360);
+                            canvas = await decodeViaImageElement(file, activeTarget.width, activeTarget.height);
+                            usedFallback = true;
+                        } catch (fallbackError) {
+                            if (fallbackError?.name === "AbortError") throw fallbackError;
+                            throw buildDecodeError(
+                                file,
+                                firstDecodeError,
+                                fallbackError || minimalBitmapError || retryBitmapError
+                            );
+                        }
+                    }
+                }
+            }
+        } else {
+            // Navegadores sin createImageBitmap: usar Image + Canvas con rescate a 360px
+            try {
+                canvas = await decodeViaImageElement(file, activeTarget.width, activeTarget.height);
+            } catch (imgError) {
+                checkAborted(signal);
+                firstDecodeError = imgError;
+                try {
+                    await new Promise((r) => setTimeout(r, 200));
+                    checkAborted(signal);
+                    activeTarget = calculateTargetDimensions(original.width, original.height, 360);
+                    canvas = await decodeViaImageElement(file, activeTarget.width, activeTarget.height);
+                    usedFallback = true;
                 } catch (fallbackError) {
                     if (fallbackError?.name === "AbortError") throw fallbackError;
                     throw buildDecodeError(file, firstDecodeError, fallbackError);
                 }
             }
         }
+
         checkAborted(signal);
-        if (bitmap && (Math.abs(bitmap.width - target.width) > 2 || Math.abs(bitmap.height - target.height) > 2)) {
-            throw new Error("El navegador no redujo la foto de forma segura. Actualiza el navegador o toma una foto con menor resolución.");
+
+        if (bitmap) {
+            const maxAllowedDim = Math.max(activeTarget.width, activeTarget.height) + 4;
+            const matchesExpected =
+                Math.abs(bitmap.width - activeTarget.width) <= 4 &&
+                Math.abs(bitmap.height - activeTarget.height) <= 4;
+            const matchesSwapped =
+                Math.abs(bitmap.width - activeTarget.height) <= 4 &&
+                Math.abs(bitmap.height - activeTarget.width) <= 4;
+            const isSafelyDownscaled =
+                matchesExpected ||
+                matchesSwapped ||
+                (bitmap.width <= maxAllowedDim && bitmap.height <= maxAllowedDim && Math.max(bitmap.width, bitmap.height) <= 1024);
+
+            if (!isSafelyDownscaled) {
+                throw new Error("El navegador no redujo la foto de forma segura. Actualiza el navegador o toma una foto con menor resolución.");
+            }
+
+            const drawWidth = bitmap.width;
+            const drawHeight = bitmap.height;
+            activeTarget = { width: drawWidth, height: drawHeight };
+
+            canvas = document.createElement("canvas");
+            canvas.width = drawWidth;
+            canvas.height = drawHeight;
+            const context = canvas.getContext("2d", { alpha: false, desynchronized: true });
+            if (!context) throw new Error("No hay memoria disponible para procesar la foto. Intenta nuevamente.");
+            context.drawImage(bitmap, 0, 0, drawWidth, drawHeight);
+            bitmap.close();
+            bitmap = null;
         }
-        canvas = document.createElement("canvas");
-        canvas.width = target.width;
-        canvas.height = target.height;
-        const context = canvas.getContext("2d", { alpha: false, desynchronized: true });
-        if (!context) throw new Error("No hay memoria disponible para procesar la foto. Intenta nuevamente.");
-        context.drawImage(bitmap, 0, 0, target.width, target.height);
-        bitmap.close();
-        bitmap = null;
+
+        const encodeQuality = usedFallback ? Math.min(quality, 0.55) : quality;
         const blob = await new Promise((resolve, reject) => {
-            canvas.toBlob((v) => v ? resolve(v) : reject(new Error("No se pudo comprimir la foto")), "image/jpeg", quality);
+            canvas.toBlob(
+                (v) => v ? resolve(v) : reject(new Error("No se pudo comprimir la foto")),
+                "image/jpeg",
+                encodeQuality
+            );
         });
         checkAborted(signal);
         const fileName = file.name ? file.name.replace(/\.[^/.]+$/, "") + ".jpg" : "foto_checkin.jpg";
         const result = new File([blob], fileName, { type: "image/jpeg", lastModified: Date.now() });
         result.optimizedInfo = {
-            profile: profile.profile, profileLabel: profile.label,
-            originalSizeKB: Math.round(file.size / 1024), sizeKB: Math.round(blob.size / 1024),
-            width: target.width, height: target.height,
+            profile: usedFallback ? "FALLBACK" : profile.profile,
+            profileLabel: usedFallback ? "Modo compatibilidad" : profile.label,
+            originalSizeKB: Math.round(file.size / 1024),
+            sizeKB: Math.round(blob.size / 1024),
+            width: activeTarget.width,
+            height: activeTarget.height,
         };
         return result;
     } finally {
-        if (bitmap) bitmap.close();
+        if (bitmap) {
+            try { bitmap.close(); } catch (_) {}
+        }
         if (canvas) { canvas.width = 0; canvas.height = 0; }
         clearCameraPending();
     }
@@ -434,129 +490,211 @@ export const compressImage = async (file, customOptions = {}) => {
 
 // Memoria en sesión para coordenadas recientes válidas (evita demoras en campo)
 const LOCATION_CACHE_KEY = "gl_checkin_location";
-const LOCATION_MAX_AGE_MS = 5 * 60 * 1000;
+const LOCATION_MAX_AGE_MS = 2 * 60 * 1000;
 let cachedLocation = null;
 let cachedTimestamp = 0;
 
+const isValidCoordinates = (latitude, longitude) => {
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return false;
+    // Rechazar "Null Island" (0, 0) devuelto por receptores sin señal real
+    if (lat === 0 && lon === 0) return false;
+    return true;
+};
+
+export const checkGpsPermissionState = async () => {
+    try {
+        if (typeof navigator === "undefined" || !navigator.permissions?.query) {
+            return "unknown";
+        }
+        const status = await navigator.permissions.query({ name: "geolocation" });
+        if (status?.state === "granted" || status?.state === "prompt" || status?.state === "denied") {
+            return status.state;
+        }
+        return "unknown";
+    } catch {
+        return "unknown";
+    }
+};
+
 export const getCachedLocation = () => {
+    const now = Date.now();
     if (!cachedLocation) {
         try {
             const saved = JSON.parse(readSessionValue(LOCATION_CACHE_KEY));
-            if (saved && Number.isFinite(saved.timestamp) && saved.timestamp <= Date.now() &&
-                Date.now() - saved.timestamp < LOCATION_MAX_AGE_MS &&
-                Number.isFinite(saved.location?.latitude) && Math.abs(saved.location.latitude) <= 90 &&
-                Number.isFinite(saved.location?.longitude) && Math.abs(saved.location.longitude) <= 180) {
-                cachedLocation = saved.location;
+            const age = saved && Number.isFinite(saved.timestamp) ? now - saved.timestamp : Infinity;
+            if (
+                saved &&
+                age > -5000 &&
+                age < LOCATION_MAX_AGE_MS &&
+                isValidCoordinates(saved.location?.latitude, saved.location?.longitude)
+            ) {
+                cachedLocation = {
+                    latitude: Number(saved.location.latitude),
+                    longitude: Number(saved.location.longitude),
+                    accuracy: saved.location.accuracy ?? null,
+                };
                 cachedTimestamp = saved.timestamp;
             }
         } catch { /* Coordenadas ausentes o inválidas. */ }
     }
-    if (cachedLocation && Date.now() - cachedTimestamp < LOCATION_MAX_AGE_MS) {
+    const currentAge = now - cachedTimestamp;
+    if (
+        cachedLocation &&
+        currentAge > -5000 &&
+        currentAge < LOCATION_MAX_AGE_MS &&
+        isValidCoordinates(cachedLocation.latitude, cachedLocation.longitude)
+    ) {
         return cachedLocation;
     }
+    cachedLocation = null;
+    cachedTimestamp = 0;
     return null;
 };
 
 /**
  * Obtención de ubicación ultra-robusta y tolerante a fallos para móviles:
- * 1. Intento rápido de alta precisión (GPS por satélite).
- * 2. Fallback automático a precisión de red (antenas celulares / Wi-Fi de Google).
- * 3. Escucha activa (watchPosition) durante unos segundos para cuando el usuario
- *    acaba de tocar "Aceptar" y el chip GPS del teléfono aún está encendiendo.
- * 4. Respaldo de última ubicación conocida de los últimos 5 minutos.
+ * 1. Intento de alta precisión (GPS por satélite).
+ * 2. Fallback automático a precisión de red (antenas celulares / Wi-Fi).
+ * 3. Escucha activa (watchPosition) en modo normal para chips GPS despertando.
+ * 4. Respaldo de última ubicación válida de los últimos 2 minutos.
+ * Aborta inmediatamente si el navegador devuelve PERMISSION_DENIED (code === 1).
  */
-export const getLocation = (options = {}) => {
-    return new Promise(async (resolve, reject) => {
-        if (typeof window === "undefined" || !navigator.geolocation) {
-            return reject(new Error("GEOLOCATION_NOT_SUPPORTED"));
+export const getLocation = async (options = {}) => {
+    if (typeof window === "undefined" || !navigator.geolocation) {
+        throw new Error("GEOLOCATION_NOT_SUPPORTED");
+    }
+
+    const fast = Boolean(options?.fast);
+    const l1Timeout = fast ? 3500 : 7000;
+    const l2Timeout = fast ? 2500 : 5000;
+    const l3Timeout = 5000;
+    let lastErrorCode = null;
+
+    const saveAndReturn = (coords) => {
+        if (!coords || !isValidCoordinates(coords.latitude, coords.longitude)) {
+            return null;
         }
-
-        const saveAndResolve = (coords) => {
-            const loc = {
-                latitude: Number(coords.latitude),
-                longitude: Number(coords.longitude),
-                accuracy: coords.accuracy || null,
-            };
-            cachedLocation = loc;
-            cachedTimestamp = Date.now();
-            writeSessionValue(LOCATION_CACHE_KEY, JSON.stringify({ location: loc, timestamp: cachedTimestamp }));
-            console.log("📍 Coordenadas GPS obtenidas exitosamente:", loc);
-            resolve(loc);
+        const loc = {
+            latitude: Number(coords.latitude),
+            longitude: Number(coords.longitude),
+            accuracy: Number.isFinite(Number(coords.accuracy)) ? Number(coords.accuracy) : null,
         };
+        cachedLocation = loc;
+        cachedTimestamp = Date.now();
+        writeSessionValue(LOCATION_CACHE_KEY, JSON.stringify({ location: loc, timestamp: cachedTimestamp }));
+        console.log("📍 Coordenadas GPS obtenidas exitosamente:", loc);
+        return loc;
+    };
 
-        const tryPosition = (highAccuracy, timeoutMs, maxAgeMs) => {
-            return new Promise((res, rej) => {
-                navigator.geolocation.getCurrentPosition(
-                    (pos) => res(pos.coords),
-                    (err) => rej(err),
-                    {
-                        enableHighAccuracy: highAccuracy,
-                        timeout: timeoutMs,
-                        maximumAge: maxAgeMs,
+    const tryPosition = (highAccuracy, timeoutMs, maxAgeMs) => {
+        return new Promise((res, rej) => {
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    if (!pos?.coords || !isValidCoordinates(pos.coords.latitude, pos.coords.longitude)) {
+                        const err = new Error("INVALID_COORDS");
+                        err.code = 2;
+                        return rej(err);
                     }
-                );
-            });
-        };
+                    res(pos.coords);
+                },
+                (err) => rej(err),
+                {
+                    enableHighAccuracy: highAccuracy,
+                    timeout: timeoutMs,
+                    maximumAge: maxAgeMs,
+                }
+            );
+        });
+    };
 
-        // 1. Intentar GPS de alta precisión (satelital)
-        try {
-            console.log("📡 Solicitando GPS (Nivel 1 - Alta precisión)...");
-            const coords = await tryPosition(true, 4000, 15000);
-            return saveAndResolve(coords);
-        } catch (err1) {
-            console.warn("⚠️ GPS alta precisión falló o demoró, intentando Nivel 2 (Red/Wi-Fi)...", err1?.message || err1);
-        }
+    // 1. Intentar GPS de alta precisión (satelital)
+    try {
+        console.log(`📡 Solicitando GPS (Nivel 1 - Alta precisión, ${l1Timeout}ms)...`);
+        const coords = await tryPosition(true, l1Timeout, 15000);
+        const saved = saveAndReturn(coords);
+        if (saved) return saved;
+    } catch (err1) {
+        if (err1?.code === 1) throw new Error("PERMISSION_DENIED");
+        if (err1?.code) lastErrorCode = err1.code;
+        console.warn("⚠️ GPS alta precisión falló o demoró, intentando Nivel 2 (Red/Wi-Fi)...", err1?.message || err1);
+    }
 
-        // 2. Intentar ubicación por red móvil / Wi-Fi (funciona en interiores o con GPS en reposo)
-        try {
-            console.log("📡 Solicitando ubicación (Nivel 2 - Red/Wi-Fi)...");
-            const coords = await tryPosition(false, 3000, 60000);
-            return saveAndResolve(coords);
-        } catch (err2) {
-            console.warn("⚠️ Ubicación por red falló, activando Nivel 3 (watchPosition)...", err2?.message || err2);
-        }
+    // 2. Intentar ubicación por red móvil / Wi-Fi
+    try {
+        console.log(`📡 Solicitando ubicación (Nivel 2 - Red/Wi-Fi, ${l2Timeout}ms)...`);
+        const coords = await tryPosition(false, l2Timeout, 60000);
+        const saved = saveAndReturn(coords);
+        if (saved) return saved;
+    } catch (err2) {
+        if (err2?.code === 1) throw new Error("PERMISSION_DENIED");
+        if (err2?.code) lastErrorCode = err2.code;
+        console.warn("⚠️ Ubicación por red falló...", err2?.message || err2);
+    }
 
-        // 3. Escucha activa (watchPosition) por hasta 3s:
-        // Ideal para cuando el usuario pulsó "Aceptar" en el diálogo de Android/iOS
-        // y el sistema tarda 1 a 3 segundos en activar la señal.
+    // 3. Escucha activa (watchPosition) solo en modo normal (omitida en fast retry)
+    if (!fast) {
         try {
             const watchCoords = await new Promise((res, rej) => {
                 let watchId = null;
-                const timer = setTimeout(() => {
+                let settled = false;
+                const finish = (fn, val) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
                     if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-                    rej(new Error("TIMEOUT"));
-                }, 3000);
+                    fn(val);
+                };
+
+                const timer = setTimeout(() => {
+                    const timeoutErr = new Error("TIMEOUT");
+                    timeoutErr.code = 3;
+                    finish(rej, timeoutErr);
+                }, l3Timeout);
 
                 watchId = navigator.geolocation.watchPosition(
                     (pos) => {
-                        clearTimeout(timer);
-                        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-                        res(pos.coords);
+                        if (!pos?.coords || !isValidCoordinates(pos.coords.latitude, pos.coords.longitude)) {
+                            return;
+                        }
+                        finish(res, pos.coords);
                     },
                     (err) => {
+                        if (err?.code === 1) {
+                            finish(rej, err);
+                            return;
+                        }
+                        if (err?.code) lastErrorCode = err.code;
                         console.log("watchPosition esperando señal de GPS...", err?.code);
                     },
                     {
                         enableHighAccuracy: false,
-                        timeout: 3000,
+                        timeout: l3Timeout,
                         maximumAge: 30000,
                     }
                 );
             });
-            return saveAndResolve(watchCoords);
+            const saved = saveAndReturn(watchCoords);
+            if (saved) return saved;
         } catch (err3) {
+            if (err3?.code === 1) throw new Error("PERMISSION_DENIED");
+            if (err3?.code) lastErrorCode = err3.code;
             console.warn("⚠️ watchPosition agotó tiempo:", err3?.message || err3);
         }
+    }
 
-        // 4. Última ubicación reciente en memoria (hasta 5 min de antigüedad)
-        const cached = getCachedLocation();
-        if (cached) {
-            console.log("📍 Utilizando ubicación reciente en caché:", cached);
-            return resolve(cached);
-        }
+    // 4. Última ubicación válida reciente en caché (hasta 2 min)
+    const cached = getCachedLocation();
+    if (cached) {
+        console.log("📍 Utilizando ubicación reciente en caché:", cached);
+        return cached;
+    }
 
-        // Si fallaron todos los niveles
-        console.error("❌ No se pudo obtener ubicación en ningún nivel.");
-        reject(new Error("POSITION_UNAVAILABLE"));
-    });
+    // Si fallaron todos los niveles, propagar el motivo real (TIMEOUT vs POSITION_UNAVAILABLE)
+    console.error("❌ No se pudo obtener ubicación en ningún nivel. lastErrorCode:", lastErrorCode);
+    if (lastErrorCode === 1) throw new Error("PERMISSION_DENIED");
+    if (lastErrorCode === 3) throw new Error("TIMEOUT");
+    throw new Error("POSITION_UNAVAILABLE");
 };
