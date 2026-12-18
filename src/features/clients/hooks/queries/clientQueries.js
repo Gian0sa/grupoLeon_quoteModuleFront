@@ -1,5 +1,6 @@
+import { useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { fetchClientByCode, fetchDeliveryPoints , fetchClientByName , fetchClientProductHistory , fetchClientProductHistoryAdmin , fetchPriceListByItemCodes , fetchPurchaseOrdersImportacion , fetchPurchaseOrderDetail, fetchNewClients, searchNewClients, updateNewClient} from "../../services/clientService";
+import { fetchClientByCode, fetchDeliveryPoints , fetchClientByName , fetchClientProductHistory , fetchClientProductHistoryAdmin , fetchClientHistoryDates , fetchClientHistoryDateProducts , fetchPriceListByItemCodes , fetchPurchaseOrdersImportacion , fetchPurchaseOrderDetail, fetchNewClients, searchNewClients, updateNewClient} from "../../services/clientService";
 
 export function useClientQueries(code) {
   const { data, isLoading, error, refetch } = useQuery({
@@ -191,6 +192,96 @@ export function useUpdateNewClientMutation() {
       queryClient.invalidateQueries({ queryKey: ["newClients"] });
     },
   });
+}
+
+export function useClientHistoryDates({
+  clientQuery,
+  page = 1,
+  pageSize = 10,
+  search = "",
+} = {}) {
+  const queryClient = useQueryClient();
+  const forceRefreshRef = useRef(false);
+
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
+    queryKey: ["clientHistoryDates", clientQuery, page, pageSize, search],
+    queryFn: () => {
+      const shouldRefresh = forceRefreshRef.current;
+      forceRefreshRef.current = false;
+      return fetchClientHistoryDates({
+        clientQuery,
+        page,
+        pageSize,
+        search,
+        refresh: shouldRefresh,
+      });
+    },
+    enabled: !!clientQuery,
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey?.[1] === clientQuery ? previousData : undefined,
+    staleTime: 2 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    retry: 1,
+  });
+
+  const refresh = async () => {
+    if (!clientQuery) return;
+    forceRefreshRef.current = true;
+    await refetch();
+    queryClient.invalidateQueries({
+      queryKey: ["clientHistoryDates", clientQuery],
+      refetchType: "none",
+    });
+    await queryClient.invalidateQueries({
+      queryKey: ["clientHistoryDateProducts"],
+    });
+  };
+
+  return {
+    data,
+    isLoading,
+    isFetching,
+    error,
+    refetch,
+    refresh,
+  };
+}
+
+export function useClientHistoryDateProducts({
+  cardCode,
+  date,
+  docEntries = [],
+  enabled = false,
+} = {}) {
+  const docEntriesKey = Array.isArray(docEntries)
+    ? [...docEntries]
+        .map((e) => Number(e))
+        .filter((e) => Number.isFinite(e) && e > 0)
+        .sort((a, b) => a - b)
+        .join(",")
+    : "";
+
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
+    queryKey: ["clientHistoryDateProducts", cardCode, date, docEntriesKey],
+    queryFn: () =>
+      fetchClientHistoryDateProducts({
+        cardCode,
+        date,
+        docEntries,
+      }),
+    enabled: Boolean(enabled && cardCode && date),
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    retry: 1,
+  });
+
+  return {
+    data,
+    isLoading,
+    isFetching,
+    error,
+    refetch,
+  };
 }
 
 
