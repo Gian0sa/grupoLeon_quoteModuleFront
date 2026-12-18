@@ -159,6 +159,11 @@ export default function VisitLogPage() {
     const [gpsStatus, setGpsStatus] = useState("acquiring");
     const [gpsAccuracy, setGpsAccuracy] = useState(null);
     const isMountedRef = useRef(true);
+    const acquiringGpsRef = useRef(false);
+    const gpsStatusRef = useRef("acquiring");
+    const toastRef = useRef(toast);
+    gpsStatusRef.current = gpsStatus;
+    toastRef.current = toast;
 
     useEffect(() => {
         isMountedRef.current = true;
@@ -173,36 +178,100 @@ export default function VisitLogPage() {
         setGpsAccuracy(accuracy);
     }, []);
 
-    const acquireGps = useCallback(async ({ checkPermissionFirst = true } = {}) => {
-        if (!isMountedRef.current) return;
+    const acquireGps = useCallback(async ({ checkPermissionFirst = true, manual = false } = {}) => {
+        if (!isMountedRef.current || acquiringGpsRef.current) return;
+        acquiringGpsRef.current = true;
         setGpsStatus("acquiring");
-        if (checkPermissionFirst) {
-            const permState = await checkGpsPermissionState();
-            if (!isMountedRef.current) return;
-            if (permState === "denied") {
-                setGpsStatus("denied");
-                setGpsAccuracy(null);
-                return;
-            }
-        }
         try {
+            if (checkPermissionFirst) {
+                const permState = await checkGpsPermissionState();
+                if (!isMountedRef.current) return;
+                if (permState === "denied") {
+                    setGpsStatus("denied");
+                    setGpsAccuracy(null);
+                    return;
+                }
+            }
             const loc = await getLocation();
             if (!isMountedRef.current) return;
             setGpsStatus("ready");
             setGpsAccuracy(loc?.accuracy ?? null);
+            if (manual && !toastRef.current.isActive("gps-retry-feedback")) {
+                toastRef.current({
+                    id: "gps-retry-feedback",
+                    title: "Ubicación GPS activada",
+                    description: "Coordenadas sincronizadas correctamente.",
+                    status: "success",
+                    duration: 2500,
+                    isClosable: true,
+                    position: "top",
+                });
+            }
         } catch (err) {
             if (!isMountedRef.current) return;
-            if (err?.message === "PERMISSION_DENIED") {
-                setGpsStatus("denied");
-            } else {
-                setGpsStatus("unavailable");
-            }
+            const isDenied = err?.message === "PERMISSION_DENIED";
+            setGpsStatus(isDenied ? "denied" : "unavailable");
             setGpsAccuracy(null);
+            if (manual && !toastRef.current.isActive("gps-retry-feedback")) {
+                toastRef.current({
+                    id: "gps-retry-feedback",
+                    title: isDenied ? "Ubicación bloqueada por el navegador" : "No se pudo obtener señal GPS",
+                    description: isDenied
+                        ? "Toca el ícono del candado (🔒) junto a la dirección web → Permisos → Ubicación → Permitir (y verifica que la Ubicación del dispositivo esté encendida)."
+                        : "Verifica que el GPS del dispositivo esté encendido o acércate a una zona con señal e inténtalo de nuevo.",
+                    status: isDenied ? "error" : "warning",
+                    duration: 6000,
+                    isClosable: true,
+                    position: "top",
+                });
+            }
+        } finally {
+            acquiringGpsRef.current = false;
         }
     }, []);
 
     const handleRetryGps = useCallback(() => {
-        acquireGps({ checkPermissionFirst: false });
+        acquireGps({ checkPermissionFirst: false, manual: true });
+    }, [acquireGps]);
+
+    // Escuchar cambios de permiso en vivo y retorno desde Ajustes para pasar a verde automáticamente
+    useEffect(() => {
+        let permStatus = null;
+        let cancelled = false;
+
+        const handlePermissionChange = () => {
+            if (cancelled || !permStatus) return;
+            if (permStatus.state === "granted") {
+                acquireGps({ checkPermissionFirst: false, manual: false });
+            } else if (permStatus.state === "denied") {
+                setGpsStatus("denied");
+                setGpsAccuracy(null);
+            }
+        };
+
+        if (typeof navigator !== "undefined" && navigator.permissions?.query) {
+            navigator.permissions
+                .query({ name: "geolocation" })
+                .then((status) => {
+                    if (cancelled) return;
+                    permStatus = status;
+                    status.addEventListener?.("change", handlePermissionChange);
+                })
+                .catch(() => {});
+        }
+
+        const handleVisible = () => {
+            if (document.visibilityState === "visible" && (gpsStatusRef.current === "denied" || gpsStatusRef.current === "unavailable")) {
+                acquireGps({ checkPermissionFirst: true, manual: false });
+            }
+        };
+        document.addEventListener("visibilitychange", handleVisible);
+
+        return () => {
+            cancelled = true;
+            permStatus?.removeEventListener?.("change", handlePermissionChange);
+            document.removeEventListener("visibilitychange", handleVisible);
+        };
     }, [acquireGps]);
 
     const { submit, isCreatingVisit, isPending, isSubmitting } = useVisitSubmit({
