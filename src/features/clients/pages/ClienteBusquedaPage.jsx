@@ -1,296 +1,456 @@
-import { useState, useMemo, useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-    Container, VStack, Flex, Box, Heading, Input, Button, Text, TabPanel,
-    Divider, Spinner, Alert, AlertIcon, AlertTitle, AlertDescription
+  Alert,
+  AlertDescription,
+  AlertIcon,
+  AlertTitle,
+  Badge,
+  Box,
+  Button,
+  Container,
+  Flex,
+  Heading,
+  HStack,
+  Icon,
+  Input,
+  InputGroup,
+  InputLeftElement,
+  Text,
+  VStack,
 } from "@chakra-ui/react";
-import { 
-    useClientProductHistoryAdmin, 
-    usePriceListByItemCodes,
-    usePurchaseOrdersImportacion
-} from "../hooks/queries/clientQueries";
-import { BackButton } from "../../../components/BackButton";
-import { ClientTabs } from "../components/ClientTabs";
-import { InvoiceHistoryTab } from "../components/tabs/InvoiceHistoryTab";
-import { StockPricesTab } from "../components/tabs/StockPricesTab";
-import { ImportationsTab } from "../components/tabs/ImportationsTab";
+import { FiLock, FiRefreshCw, FiSearch } from "react-icons/fi";
 import { useSearchParams } from "react-router-dom";
+import { BackButton } from "../../../components/BackButton";
+import { useClientHistoryDates } from "../hooks/queries/clientQueries";
+import { ClientHistoryByDateList } from "../components/ClientHistoryByDateList";
 
-const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
+const PAGE_SIZE = 10;
 
 export default function ClienteBusquedaPage() {
-    const [searchParams] = useSearchParams();
-    const storeNameFromUrl = searchParams.get("storeName");
-    const clientCodeFromUrl = searchParams.get("clientCode") || searchParams.get("sapCode") || searchParams.get("cardCode");
-    const returnToFromUrl = searchParams.get("returnTo") || "/visitLog";
+  const [searchParams] = useSearchParams();
+  const storeNameFromUrl = (searchParams.get("storeName") || "").trim();
+  const clientCodeFromUrl = (
+    searchParams.get("clientCode") ||
+    searchParams.get("sapCode") ||
+    searchParams.get("cardCode") ||
+    ""
+  ).trim();
+  const returnToFromUrl = searchParams.get("returnTo") || "/visitLog";
 
-    const [search, setSearch] = useState("");
-    const [clientQuery, setClientQuery] = useState("");
-    const [isLockedFromUrl, setIsLockedFromUrl] = useState(false);
+  const initialDisplay = storeNameFromUrl || clientCodeFromUrl;
+  const initialQuery = clientCodeFromUrl || storeNameFromUrl;
+  const hasUrlClient = Boolean(initialDisplay);
 
-    useEffect(() => {
-        const initialSearch = storeNameFromUrl || clientCodeFromUrl;
-        const initialQuery = clientCodeFromUrl || storeNameFromUrl;
-        if (initialSearch) {
-            setSearch(initialSearch);
-            setClientQuery(initialQuery);
-            setIsLockedFromUrl(true);
-        }
-    }, [storeNameFromUrl, clientCodeFromUrl]);
+  const [search, setSearch] = useState(initialDisplay);
+  const [clientQuery, setClientQuery] = useState(initialQuery);
+  const [isLockedFromUrl, setIsLockedFromUrl] = useState(hasUrlClient);
+  const [page, setPage] = useState(1);
+  const [dateFilter, setDateFilter] = useState("");
 
-    const {
-        dataProductHistory,
-        isLoadingProductHistory,
-        errorProductHistory,
-        refetchProductHistory
-    } = useClientProductHistoryAdmin(clientQuery);
+  const urlKey = `${storeNameFromUrl}::${clientCodeFromUrl}`;
+  const prevUrlKeyRef = useRef(urlKey);
 
-    console.log("dataProductHistory : ", dataProductHistory);
+  useEffect(() => {
+    if (prevUrlKeyRef.current === urlKey) return;
+    prevUrlKeyRef.current = urlKey;
 
-    const {
-        dataPurchaseOrdersImportacion,
-        isLoadingPurchaseOrdersImportacion,
-        errorPurchaseOrdersImportacion,
-        refetchPurchaseOrdersImportacion,
-    } = usePurchaseOrdersImportacion();
+    const nextDisplay = storeNameFromUrl || clientCodeFromUrl;
+    const nextQuery = clientCodeFromUrl || storeNameFromUrl;
+    if (nextDisplay) {
+      setSearch(nextDisplay);
+      setClientQuery(nextQuery);
+      setIsLockedFromUrl(true);
+    } else {
+      setIsLockedFromUrl(false);
+    }
+    setPage(1);
+    setDateFilter("");
+  }, [urlKey, storeNameFromUrl, clientCodeFromUrl]);
 
-    const processedData = useMemo(() => {
-        if (!dataProductHistory?.length) {
-            return { invoices: [], products: [], clientInfo: null };
-        }
+  const { data, isLoading, isFetching, error, refetch, refresh } =
+    useClientHistoryDates({
+      clientQuery,
+      page,
+      pageSize: PAGE_SIZE,
+      search: dateFilter,
+    });
 
-        const first = dataProductHistory[0];
+  const client = data?.client || null;
+  const dates = Array.isArray(data?.dates) ? data.dates : [];
+  const pagination = data?.pagination || {
+    page,
+    pageSize: PAGE_SIZE,
+    totalDates: dates.length,
+    totalInvoices: 0,
+    totalPages: 0,
+  };
 
-        const clientInfo = {
-            clientCode: first.clientCode || first.client?.code,
-            clientName: first.clientName || first.client?.name,
-            lastSellerName: first.sellerName || first.seller?.name,
-            lastSellerCode: first.sellerCode || first.seller?.code
-        };
+  useEffect(() => {
+    if (pagination.totalPages > 0 && page > pagination.totalPages) {
+      setPage(pagination.totalPages);
+    }
+  }, [pagination.totalPages, page]);
 
-        const productMap = new Map();
+  const resolvedCardCode =
+    client?.cardCode || client?.clientCode || clientCodeFromUrl || "";
+  const resolvedCardName = client?.cardName || client?.clientName || "";
 
-        dataProductHistory.forEach(item => {
-            const code = item.productCode;
-            const existing = productMap.get(code);
+  const lockedDisplayValue =
+    storeNameFromUrl || resolvedCardName || clientCodeFromUrl || search;
 
-            if (!existing) {
-                productMap.set(code, {
-                    productCode: code,
-                    productName: item.productName,
-                    historicQuantity: item.quantity || 0,
-                    lastPurchaseDate: item.lastPurchaseDate || item.invoice?.date || null,
-                    lastSalePrice: item.lastSalePrice || item.unitPrice || 0,
-                    invoiceCount: item.invoiceCount || 1
-                });
-            } else {
-                existing.historicQuantity += (item.quantity || 0);
-                existing.invoiceCount++;
+  const handleSearch = () => {
+    if (isLockedFromUrl) return;
+    const trimmed = search.trim();
+    if (!trimmed) return;
 
-                if (item.lastPurchaseDate && (!existing.lastPurchaseDate || 
-                    new Date(item.lastPurchaseDate) >= new Date(existing.lastPurchaseDate))) {
-                    existing.lastPurchaseDate = item.lastPurchaseDate;
-                    existing.lastSalePrice = item.lastSalePrice || item.unitPrice || existing.lastSalePrice;
-                }
-            }
-        });
+    const normalizedQuery = trimmed;
+    const isSameClient = normalizedQuery === clientQuery;
+    const alreadyReset = page === 1 && dateFilter === "";
 
-        console.log("processedData : ", dataProductHistory);
+    if (!alreadyReset) {
+      setPage(1);
+      setDateFilter("");
+    }
 
-        return {
-            invoices: dataProductHistory,
-            products: Array.from(productMap.values()),
-            clientInfo
-        };
-    }, [dataProductHistory]);
+    if (isSameClient) {
+      if (alreadyReset) {
+        refresh();
+      }
+    } else {
+      setClientQuery(normalizedQuery);
+    }
+  };
 
-    const historyProductCodesSet = useMemo(() => {
-        return new Set(
-            processedData.products.map(p => p.productCode)
-        );
-    }, [processedData.products]);
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter") {
+      handleSearch();
+    }
+  };
 
-    const filteredImportations = useMemo(() => {
-        if (!dataPurchaseOrdersImportacion?.length) return [];
+  const handleRefreshLockedClient = () => {
+    if (!clientQuery) return;
+    refresh();
+  };
 
-        return dataPurchaseOrdersImportacion.filter(importItem =>
-            historyProductCodesSet.has(importItem.itemCode)
-        );
-    }, [dataPurchaseOrdersImportacion, historyProductCodesSet]);
+  const handleDateFilterChange = useCallback((nextFilter) => {
+    setDateFilter(nextFilter);
+    setPage(1);
+  }, []);
 
-    const itemCodes = useMemo(
-        () => processedData.products.map(p => p.productCode),
-        [processedData.products]
-    );
+  const errorMessage =
+    typeof navigator !== "undefined" && !navigator.onLine
+      ? "Modo sin conexión: No se pudo consultar SAP en este momento. Puedes volver a Registro de Visitas con el botón superior."
+      : error?.response?.status === 504
+        ? "El servidor tardó demasiado en responder."
+        : error?.response?.data?.message ||
+          error?.message ||
+          "Ocurrió un error al consultar el historial";
 
-    const { dataPriceList, isLoadingPriceList } = usePriceListByItemCodes(itemCodes);
-
-    const stockData = useMemo(() => {
-        const priceMap = dataPriceList?.reduce((map, item) => {
-            map[item.ITEM_CODE || item.itemCode] = item;
-            return map;
-        }, {}) || {};
-
-        return processedData.products.map(producto => ({
-            ...producto,
-            priceInfo: priceMap[producto.productCode] || null
-        }));
-    }, [processedData.products, dataPriceList]);
-
-    const handleSearch = () => {
-        const trimmed = search.trim();
-        if (!trimmed) return;
-        setClientQuery(/^\d+$/.test(trimmed) ? `CL${trimmed}` : trimmed);
-    };
-
-    const handleKeyPress = (e) => {
-        if (e.key === "Enter") handleSearch();
-    };
-
-    const isOlderThanOneMonth = (date) =>
-        date && (Date.now() - new Date(date).getTime() > ONE_MONTH_MS);
-
-    const errorMessage = typeof navigator !== "undefined" && !navigator.onLine
-        ? "Modo sin conexión: No se pudo consultar SAP en este momento. Puedes volver a Registro de Visitas con el botón superior."
-        : errorProductHistory?.response?.status === 504
-            ? "El servidor tardó demasiado en responder."
-            : errorProductHistory?.message || "Ocurrió un error al consultar el historial";
-
-    return (
-        <Container
-            maxW="container.xl"
-            py={{ base: 3, md: 10 }}
-            px={{ base: 2, sm: 3, md: 6 }}
+  return (
+    <Container
+      maxW="container.xl"
+      py={{ base: 3, md: 8 }}
+      px={{ base: 2, sm: 3, md: 6 }}
+    >
+      <VStack
+        bg="green.50"
+        p={{ base: 3, sm: 4, md: 8 }}
+        borderRadius={{ base: "lg", md: "2xl" }}
+        spacing={{ base: 4, md: 6 }}
+        boxShadow="xl"
+        w="100%"
+        align="stretch"
+      >
+        {/* STICKY HEADER + CLIENT BAR */}
+        <VStack
+          position="sticky"
+          top={{ base: 2, md: 3 }}
+          zIndex={20}
+          bg="green.50"
+          spacing={{ base: 3, md: 4 }}
+          w="100%"
+          align="stretch"
+          pt={1}
+          pb={2}
+          borderRadius={{ base: "xl", md: "2xl" }}
+          boxShadow="0 10px 20px -14px rgba(18, 108, 54, 0.35)"
         >
-            <VStack
-                bg="green.50"
-                p={{ base: 3, sm: 4, md: 8 }}
-                borderRadius={{ base: "lg", md: "2xl" }}
-                spacing={{ base: 4, md: 8 }}
-                boxShadow="xl"
-                w="100%"
+          {/* HEADER BAR */}
+          <Flex
+            bg="#126C36"
+            color="white"
+            align="center"
+            justify="center"
+            w="100%"
+            minH={{ base: "48px", md: "56px" }}
+            px={{ base: 3, md: 4 }}
+            borderRadius={{ base: "xl", md: "2xl" }}
+            position="relative"
+            boxShadow="0 4px 15px rgba(18, 108, 54, 0.25)"
+          >
+            <Box position="absolute" left={3}>
+              <BackButton color="white" to={returnToFromUrl} />
+            </Box>
+
+            <Heading
+              textAlign="center"
+              fontSize={{ base: "md", sm: "lg", md: "xl" }}
+              fontWeight="800"
+              noOfLines={1}
+              px={{ base: 12, md: 16 }}
             >
-                {/* HEADER CON BOTÓN ATRÁS RETORNANDO A /visitLog */}
-                <Flex
-                    bg="#126C36"
-                    color="white"
-                    align="center"
-                    justify="center"
-                    w="100%"
-                    minH={{ base: "48px", md: "56px" }}
-                    px={{ base: 3, md: 4 }}
-                    borderRadius={{ base: "xl", md: "2xl" }}
-                    position="relative"
-                    boxShadow="0 4px 15px rgba(18, 108, 54, 0.25)"
-                >
-                    <Box position="absolute" left={3}>
-                        <BackButton color="white" to={returnToFromUrl} />
-                    </Box>
+              Búsqueda e Historial de Cliente
+            </Heading>
+          </Flex>
 
-                    <Heading
-                        textAlign="center"
-                        fontSize={{ base: "md", sm: "lg", md: "xl" }}
-                        fontWeight="800"
-                        noOfLines={1}
-                    >
-                        Búsqueda e Historial de Cliente
-                    </Heading>
-                </Flex>
-
-                {/* SEARCH */}
-                <Flex
-                    bg="white"
-                    p={{ base: 3, md: 4 }}
-                    borderRadius="2xl"
-                    w="100%"
-                    gap={3}
-                    direction={{ base: "column", md: "row" }}
-                    boxShadow="0 4px 15px rgba(0,0,0,0.04)"
-                    border="1px solid"
-                    borderColor="gray.100"
-                >
+          {/* CLIENT SEARCH / LOCKED CLIENT CARD */}
+          <Box
+            bg="white"
+            p={{ base: 3, md: 4 }}
+            borderRadius="2xl"
+            w="100%"
+            boxShadow="0 4px 15px rgba(0,0,0,0.04)"
+            border="1px solid"
+            borderColor="gray.100"
+          >
+            {isLockedFromUrl ? (
+              <Flex
+                gap={3}
+                direction={{ base: "column", md: "row" }}
+                align={{ base: "stretch", md: "center" }}
+              >
+                <Box flex={1} minW={0}>
+                  <InputGroup>
+                    <InputLeftElement h="46px" pointerEvents="none">
+                      <Icon as={FiLock} color="green.700" boxSize={4} />
+                    </InputLeftElement>
                     <Input
-                        placeholder="Nombre, apellido o código del cliente..."
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                        onKeyPress={handleKeyPress}
-                        h="46px"
-                        borderRadius="xl"
-                        fontSize={{ base: "sm", md: "md" }}
-                        bg="gray.50"
-                        border="1px solid"
-                        borderColor="gray.200"
-                        _focus={{ bg: "white", borderColor: "green.600" }}
+                      value={lockedDisplayValue}
+                      isReadOnly
+                      tabIndex={-1}
+                      pointerEvents="none"
+                      cursor="default"
+                      userSelect="none"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onFocus={(e) => e.target.blur()}
+                      aria-label="Cliente fijado en modo solo lectura"
+                      h="46px"
+                      borderRadius="xl"
+                      fontSize={{ base: "sm", md: "md" }}
+                      fontWeight="700"
+                      color="gray.800"
+                      bg="green.50"
+                      border="1px solid"
+                      borderColor="green.200"
+                      _hover={{ borderColor: "green.200" }}
+                      _focus={{ boxShadow: "none", borderColor: "green.200" }}
                     />
+                  </InputGroup>
 
-                    <Button
-                        bg="linear-gradient(135deg, #14532d 0%, #166534 50%, #15803d 100%)"
-                        color="white"
-                        px={{ base: 4, md: 8 }}
-                        h="46px"
-                        borderRadius="xl"
+                  {resolvedCardCode && (
+                    <HStack spacing={2} mt={1.5} px={1} flexWrap="wrap">
+                      <Badge
+                        colorScheme="green"
+                        borderRadius="full"
+                        px={2.5}
+                        py={0.5}
+                        fontSize="2xs"
                         fontWeight="700"
-                        onClick={handleSearch}
-                        isLoading={isLoadingProductHistory}
-                        isDisabled={!search.trim()}
-                        w={{ base: "100%", md: "auto" }}
-                        fontSize={{ base: "sm", md: "md" }}
-                        boxShadow="0 4px 14px rgba(22, 101, 52, 0.25)"
-                        _hover={{ bg: "#0d4226" }}
-                    >
-                        Buscar cliente
-                    </Button>
+                        fontFamily="mono"
+                      >
+                        {resolvedCardCode}
+                      </Badge>
+                      <Text fontSize="2xs" color="gray.500">
+                        Cliente seleccionado desde visita
+                      </Text>
+                    </HStack>
+                  )}
+                </Box>
+
+                <Button
+                  leftIcon={<Icon as={FiRefreshCw} />}
+                  bg="linear-gradient(135deg, #14532d 0%, #166534 50%, #15803d 100%)"
+                  color="white"
+                  px={{ base: 4, md: 7 }}
+                  h="46px"
+                  borderRadius="xl"
+                  fontWeight="700"
+                  onClick={handleRefreshLockedClient}
+                  isLoading={isFetching}
+                  loadingText="Actualizando"
+                  w={{ base: "100%", md: "auto" }}
+                  fontSize={{ base: "sm", md: "md" }}
+                  boxShadow="0 4px 14px rgba(22, 101, 52, 0.25)"
+                  _hover={{ bg: "#0d4226" }}
+                  flexShrink={0}
+                >
+                  Actualizar
+                </Button>
+              </Flex>
+            ) : (
+              <VStack align="stretch" spacing={2}>
+                <Flex
+                  gap={3}
+                  direction={{ base: "column", md: "row" }}
+                  align={{ base: "stretch", md: "center" }}
+                >
+                  <InputGroup flex={1}>
+                    <InputLeftElement h="46px" pointerEvents="none">
+                      <Icon as={FiSearch} color="gray.400" boxSize={4} />
+                    </InputLeftElement>
+                    <Input
+                      placeholder="Nombre, apellido o código del cliente..."
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      onKeyDown={handleKeyDown}
+                      h="46px"
+                      borderRadius="xl"
+                      fontSize={{ base: "sm", md: "md" }}
+                      bg="gray.50"
+                      border="1px solid"
+                      borderColor="gray.200"
+                      _focus={{ bg: "white", borderColor: "green.600" }}
+                    />
+                  </InputGroup>
+
+                  <Button
+                    bg="linear-gradient(135deg, #14532d 0%, #166534 50%, #15803d 100%)"
+                    color="white"
+                    px={{ base: 4, md: 8 }}
+                    h="46px"
+                    borderRadius="xl"
+                    fontWeight="700"
+                    onClick={handleSearch}
+                    isLoading={isLoading}
+                    isDisabled={!search.trim()}
+                    w={{ base: "100%", md: "auto" }}
+                    fontSize={{ base: "sm", md: "md" }}
+                    boxShadow="0 4px 14px rgba(22, 101, 52, 0.25)"
+                    _hover={{ bg: "#0d4226" }}
+                    flexShrink={0}
+                  >
+                    Buscar cliente
+                  </Button>
                 </Flex>
 
-                <Divider />
-
-                {/* LOADING */}
-                {isLoadingProductHistory && (
-                    <Flex py={6}>
-                        <Spinner size="lg" color="green.600" />
-                    </Flex>
+                {resolvedCardCode && (
+                  <HStack spacing={2} px={1} flexWrap="wrap">
+                    <Badge
+                      colorScheme="green"
+                      borderRadius="full"
+                      px={2.5}
+                      py={0.5}
+                      fontSize="2xs"
+                      fontWeight="700"
+                      fontFamily="mono"
+                    >
+                      {resolvedCardCode}
+                    </Badge>
+                    {resolvedCardName && (
+                      <Text
+                        fontSize="xs"
+                        color="gray.600"
+                        fontWeight="600"
+                        noOfLines={1}
+                      >
+                        {resolvedCardName}
+                      </Text>
+                    )}
+                  </HStack>
                 )}
+              </VStack>
+            )}
+          </Box>
+        </VStack>
 
-                {/* ERROR */}
-                {errorProductHistory && (
-                    <Alert status="error" borderRadius="md">
-                        <AlertIcon />
-                        <Box>
-                            <AlertTitle fontSize="sm">Error</AlertTitle>
-                            <AlertDescription fontSize="xs">
-                                {errorMessage}
-                            </AlertDescription>
-                        </Box>
-                    </Alert>
-                )}
+        {/* ERROR STATE */}
+        {error && (
+          <Alert
+            status="error"
+            borderRadius="2xl"
+            flexDirection={{ base: "column", sm: "row" }}
+            alignItems={{ base: "stretch", sm: "center" }}
+            justifyContent="space-between"
+            gap={3}
+            p={4}
+            boxShadow="sm"
+          >
+            <Flex align="flex-start">
+              <AlertIcon mt={0.5} />
+              <Box>
+                <AlertTitle fontSize="sm">Error al consultar historial</AlertTitle>
+                <AlertDescription fontSize="xs" display="block">
+                  {errorMessage}
+                </AlertDescription>
+              </Box>
+            </Flex>
+            <Button
+              size="sm"
+              leftIcon={<Icon as={FiRefreshCw} />}
+              bg="linear-gradient(135deg, #14532d 0%, #166534 50%, #15803d 100%)"
+              color="white"
+              borderRadius="xl"
+              fontWeight="700"
+              _hover={{ bg: "#0d4226" }}
+              onClick={() => refetch()}
+              flexShrink={0}
+            >
+              Reintentar
+            </Button>
+          </Alert>
+        )}
 
-                {/* CONTENT */}
-                {processedData.clientInfo && (
-                    <Box w="100%" overflow="hidden">
-                        <ClientTabs>
-                            <TabPanel p={{ base: 0, md: 4 }}>
-                                <InvoiceHistoryTab invoices={processedData.invoices} />
-                            </TabPanel>
+        {/* IDLE PROMPT WHEN NO CLIENT SELECTED YET */}
+        {!clientQuery && !error && (
+          <Box
+            bg="white"
+            borderRadius="2xl"
+            border="1px solid"
+            borderColor="gray.100"
+            boxShadow="0 4px 15px rgba(0,0,0,0.04)"
+            py={10}
+            px={6}
+            textAlign="center"
+          >
+            <Flex justify="center" mb={3}>
+              <Flex
+                w="56px"
+                h="56px"
+                borderRadius="2xl"
+                bg="green.50"
+                align="center"
+                justify="center"
+                border="1px solid"
+                borderColor="green.100"
+              >
+                <Icon as={FiSearch} boxSize={7} color="green.600" />
+              </Flex>
+            </Flex>
+            <Text fontWeight="800" color="gray.800" fontSize="md" mb={1}>
+              Consulta el historial por fechas
+            </Text>
+            <Text color="gray.500" fontSize="xs" maxW="420px" mx="auto">
+              Ingresa el nombre, apellido o código SAP del cliente para ver sus
+              fechas de compra y explorar los productos de cada pedido.
+            </Text>
+          </Box>
+        )}
 
-                            <TabPanel p={{ base: 0, md: 4 }}>
-                                <StockPricesTab
-                                    data={stockData}
-                                    isLoading={isLoadingPriceList}
-                                    isOlderThanOneMonth={isOlderThanOneMonth}
-                                />
-                            </TabPanel>
-
-                            <TabPanel p={{ base: 0, md: 4 }}>
-                                <ImportationsTab
-                                    data={filteredImportations}
-                                    isLoading={isLoadingPurchaseOrdersImportacion}
-                                    error={errorPurchaseOrdersImportacion}
-                                    onRetry={refetchPurchaseOrdersImportacion}
-                                />
-                            </TabPanel>
-                        </ClientTabs>
-                    </Box>
-                )}
-            </VStack>
-        </Container>
-    );
+        {/* HISTORY BY DATE LIST */}
+        {clientQuery && !error && (
+          <ClientHistoryByDateList
+            client={client}
+            dates={dates}
+            pagination={pagination}
+            isLoading={isLoading}
+            isFetching={isFetching}
+            page={pagination.totalPages > 0 ? Math.min(page, pagination.totalPages) : page}
+            onPageChange={setPage}
+            searchFilter={dateFilter}
+            onSearchFilterChange={handleDateFilterChange}
+          />
+        )}
+      </VStack>
+    </Container>
+  );
 }

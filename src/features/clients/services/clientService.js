@@ -113,6 +113,72 @@ export const fetchClientProductHistoryAdmin = async (params = {}) => {
     }
 }
 
+export const fetchClientHistoryDates = async ({
+    clientQuery,
+    page = 1,
+    pageSize = 10,
+    search = "",
+    refresh = false,
+} = {}) => {
+    const cleanQuery = String(clientQuery || "").trim();
+    if (!cleanQuery) {
+        return {
+            client: null,
+            dates: [],
+            pagination: {
+                page: 1,
+                pageSize,
+                totalDates: 0,
+                totalInvoices: 0,
+                totalPages: 0,
+            },
+        };
+    }
+
+    const cleanSearch = String(search || "").trim();
+    const params = {
+        clientQuery: cleanQuery,
+        page,
+        pageSize,
+        ...(cleanSearch ? { search: cleanSearch } : {}),
+        ...(refresh ? { refresh: "true" } : {}),
+    };
+
+    const response = await axiosInstance.get(`/reportModule/historyClientAdmin/dates`, { params });
+    return response.data;
+};
+
+export const fetchClientHistoryDateProducts = async ({
+    cardCode,
+    date,
+    docEntries = [],
+} = {}) => {
+    const cleanCardCode = String(cardCode || "").trim();
+    const cleanDate = String(date || "").trim();
+    if (!cleanCardCode || !cleanDate) {
+        return {
+            cardCode: cleanCardCode,
+            date: cleanDate,
+            products: [],
+            totalProducts: 0,
+            totalQuantity: 0,
+        };
+    }
+
+    const cleanDocEntries = Array.isArray(docEntries)
+        ? docEntries.map((entry) => String(entry).trim()).filter(Boolean)
+        : [];
+
+    const params = {
+        cardCode: cleanCardCode,
+        date: cleanDate,
+        ...(cleanDocEntries.length ? { docEntries: cleanDocEntries.join(",") } : {}),
+    };
+
+    const response = await axiosInstance.get(`/reportModule/historyClientAdmin/date-products`, { params });
+    return response.data;
+};
+
 export const fetchPriceListByItemCodes = async ({ itemCodes }) => {
     if (!itemCodes || (Array.isArray(itemCodes) && itemCodes.length === 0)) {
         throw new Error('itemCodes es requerido');
