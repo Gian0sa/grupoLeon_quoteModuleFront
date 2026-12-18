@@ -1,7 +1,7 @@
 import { useState, useRef } from "react";
 import { useToast } from "@chakra-ui/react";
 import { useCreateVisitLog } from "../../checkinout/hooks/mutations/visitLogMutations";
-import { getLocation } from "../utils/deviceUtils";
+import { getLocation, verifyLocationIntegrity } from "../utils/deviceUtils";
 import { useNavigate } from "react-router-dom";
 import {
     addToQueue,
@@ -281,8 +281,42 @@ export function useVisitSubmit({
                 );
             }
             if (location) {
+                const integrity = await verifyLocationIntegrity(location);
+                if (integrity?.spoofDetected) {
+                    lastGpsWarningTimeRef.current = 0;
+                    lastGpsErrorRef.current = "FAKE_GPS_BLOCKED";
+                    void sendDeviceTelemetry("FAKE_GPS_BLOCKED", {
+                        type,
+                        signals: integrity.spoofSignals || [],
+                        locationMeta: integrity.locationMeta || null,
+                        storeName: selectedClient?.firstName || null,
+                    });
+                    toast({
+                        title: "Ubicación simulada detectada (Fake GPS)",
+                        description:
+                            integrity.spoofReason ||
+                            "Desactiva cualquier aplicación de ubicación falsa e intenta nuevamente con tu GPS real.",
+                        status: "error",
+                        duration: 9000,
+                        isClosable: true,
+                        position: "top",
+                    });
+                    finishSubmit();
+                    return;
+                }
+                if (integrity?.spoofSignals?.length > 0) {
+                    void sendDeviceTelemetry("FAKE_GPS_SUSPECTED", {
+                        type,
+                        signals: integrity.spoofSignals,
+                        locationMeta: integrity.locationMeta || null,
+                        storeName: selectedClient?.firstName || null,
+                    });
+                }
                 formData.append("latitude", location.latitude);
                 formData.append("longitude", location.longitude);
+                if (integrity?.locationMeta) {
+                    formData.append("locationMeta", JSON.stringify(integrity.locationMeta));
+                }
             }
 
             if (type === "IN" && image) {

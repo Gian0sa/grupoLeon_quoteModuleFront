@@ -573,7 +573,8 @@ export const getLocation = async (options = {}) => {
     const l3Timeout = 5000;
     let lastErrorCode = null;
 
-    const saveAndReturn = (coords) => {
+    const saveAndReturn = (posOrCoords) => {
+        const coords = posOrCoords?.coords || posOrCoords;
         if (!coords || !isValidCoordinates(coords.latitude, coords.longitude)) {
             return null;
         }
@@ -581,6 +582,19 @@ export const getLocation = async (options = {}) => {
             latitude: Number(coords.latitude),
             longitude: Number(coords.longitude),
             accuracy: Number.isFinite(Number(coords.accuracy)) ? Number(coords.accuracy) : null,
+            altitude: coords.altitude !== null && coords.altitude !== undefined && Number.isFinite(Number(coords.altitude))
+                ? Number(coords.altitude)
+                : null,
+            altitudeAccuracy: coords.altitudeAccuracy !== null && coords.altitudeAccuracy !== undefined && Number.isFinite(Number(coords.altitudeAccuracy))
+                ? Number(coords.altitudeAccuracy)
+                : null,
+            speed: coords.speed !== null && coords.speed !== undefined && Number.isFinite(Number(coords.speed))
+                ? Number(coords.speed)
+                : null,
+            heading: coords.heading !== null && coords.heading !== undefined && Number.isFinite(Number(coords.heading))
+                ? Number(coords.heading)
+                : null,
+            gpsTimestamp: Number.isFinite(Number(posOrCoords?.timestamp)) ? Number(posOrCoords.timestamp) : Date.now(),
         };
         cachedLocation = loc;
         cachedTimestamp = Date.now();
@@ -598,7 +612,7 @@ export const getLocation = async (options = {}) => {
                         err.code = 2;
                         return rej(err);
                     }
-                    res(pos.coords);
+                    res(pos);
                 },
                 (err) => rej(err),
                 {
@@ -666,7 +680,7 @@ export const getLocation = async (options = {}) => {
                         if (!pos?.coords || !isValidCoordinates(pos.coords.latitude, pos.coords.longitude)) {
                             return;
                         }
-                        finish(res, pos.coords);
+                        finish(res, pos);
                     },
                     (err) => {
                         if (err?.code === 1) {
@@ -704,4 +718,141 @@ export const getLocation = async (options = {}) => {
     if (lastErrorCode === 1) throw new Error("PERMISSION_DENIED");
     if (lastErrorCode === 3) throw new Error("TIMEOUT");
     throw new Error("POSITION_UNAVAILABLE");
+};
+
+const haversineMeters = (lat1, lng1, lat2, lng2) => {
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+        Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+export const isLikelyMobileDevice = () => {
+    if (typeof navigator === "undefined") return false;
+    const ua = String(navigator.userAgent || "");
+    if (/Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(ua)) return true;
+    return false;
+};
+
+const isIntegerAccuracy = (acc) =>
+    acc !== null && Number.isFinite(acc) && Math.abs(acc - Math.round(acc)) < 1e-6;
+
+/**
+ * Verificación Anti-Fake-GPS para Web / PWA en móviles.
+ * Cuando el GPS reporta alta precisión (<20m) en un smartphone, toma una segunda
+ * lectura fresca (maximumAge: 0) para detectar coordenadas congeladas bit-a-bit
+ * con precisión/altitud artificial típicas de apps Fake GPS en Android.
+ * En PC / Wi-Fi / ubicación gruesa (>=25m) no bloquea para evitar falsos positivos.
+ */
+export const verifyLocationIntegrity = async (firstLocation, options = {}) => {
+    const isMobile = typeof options.isMobile === "boolean" ? options.isMobile : isLikelyMobileDevice();
+    const toFinite = (val) => (val !== null && val !== undefined && val !== "" && Number.isFinite(Number(val)) ? Number(val) : null);
+    const acc = toFinite(firstLocation?.accuracy);
+    const baseMeta = {
+        accuracy: acc,
+        altitude: toFinite(firstLocation?.altitude),
+        altitudeAccuracy: toFinite(firstLocation?.altitudeAccuracy),
+        speed: toFinite(firstLocation?.speed),
+        heading: toFinite(firstLocation?.heading),
+        gpsTimestamp: toFinite(firstLocation?.gpsTimestamp) ?? Date.now(),
+        sampleCount: 1,
+        driftMeters: null,
+        timestampDeltaMs: null,
+        isExactZeroDrift: false,
+        isMobile,
+        isMockFlag: firstLocation?.isMockFlag === true,
+        isVpnFlag: firstLocation?.isVpnFlag === true,
+        source: firstLocation?.source || "web",
+    };
+
+    const signals = [];
+    if (baseMeta.isMockFlag) {
+        return {
+            ...firstLocation,
+            locationMeta: baseMeta,
+            spoofDetected: true,
+            spoofSignals: ["FAKE_GPS_MOCK_FLAG"],
+            spoofReason: "Se detectó una aplicación de ubicación simulada (Fake GPS). Desactívala para registrar tu visita.",
+        };
+    }
+
+    if (!isMobile || !firstLocation || !isValidCoordinates(firstLocation.latitude, firstLocation.longitude)) {
+        return { ...firstLocation, locationMeta: baseMeta, spoofDetected: false, spoofSignals: [], spoofReason: null };
+    }
+
+    // Precisión exactamente 0m en smartphone real es una firma directa de emulación GPS
+    if (acc === 0) {
+        return {
+            ...firstLocation,
+            locationMeta: baseMeta,
+            spoofDetected: true,
+            spoofSignals: ["ZERO_ACCURACY"],
+            spoofReason: "Se detectó una señal GPS artificial (precisión 0 m). Desactiva cualquier app de ubicación falsa e intenta de nuevo.",
+        };
+    }
+
+    // No penalizar ubicaciones de red/Wi-Fi gruesas (>= 20m)
+    if (acc === null || acc >= 20 || typeof navigator === "undefined" || !navigator.geolocation) {
+        return { ...firstLocation, locationMeta: baseMeta, spoofDetected: false, spoofSignals: [], spoofReason: null };
+    }
+
+    const delayMs = Number.isFinite(options.sampleDelayMs) ? options.sampleDelayMs : 950;
+    const sampleTimeoutMs = Number.isFinite(options.sampleTimeoutMs) ? options.sampleTimeoutMs : 2200;
+
+    let secondPos = null;
+    try {
+        if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+        secondPos = await new Promise((res, rej) => {
+            navigator.geolocation.getCurrentPosition(
+                (pos) => res(pos),
+                (err) => rej(err),
+                { enableHighAccuracy: true, timeout: sampleTimeoutMs, maximumAge: 0 }
+            );
+        });
+    } catch {
+        // Sin segunda muestra fresca: no bloquear, enviar solo metadatos de la primera lectura
+    }
+
+    if (secondPos?.coords && isValidCoordinates(secondPos.coords.latitude, secondPos.coords.longitude)) {
+        const secondTs = Number.isFinite(Number(secondPos.timestamp)) ? Number(secondPos.timestamp) : Date.now();
+        const tsDelta = Math.abs(secondTs - baseMeta.gpsTimestamp);
+        const drift = haversineMeters(
+            Number(firstLocation.latitude),
+            Number(firstLocation.longitude),
+            Number(secondPos.coords.latitude),
+            Number(secondPos.coords.longitude)
+        );
+        const exactZeroDrift = tsDelta >= 500 && drift === 0;
+        baseMeta.sampleCount = 2;
+        baseMeta.driftMeters = Number(drift.toFixed(4));
+        baseMeta.timestampDeltaMs = Math.round(tsDelta);
+        baseMeta.isExactZeroDrift = exactZeroDrift;
+
+        const hasFakeAlt = (baseMeta.altitude === null || baseMeta.altitude === 0) && baseMeta.altitudeAccuracy === null;
+        if (exactZeroDrift && acc < 15 && isIntegerAccuracy(acc) && acc <= 10 && hasFakeAlt) {
+            signals.push("STATIC_ARTIFICIAL_MOCK");
+            return {
+                ...firstLocation,
+                locationMeta: baseMeta,
+                spoofDetected: true,
+                spoofSignals: signals,
+                spoofReason: `Se detectó una posible app de Fake GPS (coordenadas congeladas y precisión artificial de ${Math.round(acc)} m). Desactívala e intenta con tu GPS real.`,
+            };
+        }
+        if (exactZeroDrift && acc < 15) {
+            signals.push("ZERO_DRIFT_SUSPECT");
+        }
+    }
+
+    return {
+        ...firstLocation,
+        locationMeta: baseMeta,
+        spoofDetected: false,
+        spoofSignals: signals,
+        spoofReason: null,
+    };
 };
