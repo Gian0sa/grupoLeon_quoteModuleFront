@@ -617,7 +617,14 @@ export const getLocation = async (options = {}) => {
         const saved = saveAndReturn(coords);
         if (saved) return saved;
     } catch (err1) {
-        if (err1?.code === 1) throw new Error("PERMISSION_DENIED");
+        if (err1?.code === 1) {
+            // En Android 12+ con "ubicación aproximada" permitida, enableHighAccuracy:true
+            // puede fallar con code 1 aunque el permiso esté en "granted"; solo en ese caso probar Nivel 2.
+            const permState = await checkGpsPermissionState();
+            if (permState !== "granted") {
+                throw new Error("PERMISSION_DENIED");
+            }
+        }
         if (err1?.code) lastErrorCode = err1.code;
         console.warn("⚠️ GPS alta precisión falló o demoró, intentando Nivel 2 (Red/Wi-Fi)...", err1?.message || err1);
     }

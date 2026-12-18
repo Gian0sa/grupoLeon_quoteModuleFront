@@ -10,6 +10,7 @@ import {
   VStack,
   IconButton,
   Skeleton,
+  useBreakpointValue,
   useColorModeValue,
   Select,
   Button,
@@ -83,6 +84,7 @@ export function DashboardPage() {
   const navigate = useNavigate();
 
   const { salesEmployeeCode, username, role } = useAuthStore();
+  const isMobileLayout = useBreakpointValue({ base: true, md: false });
   const { theme } = useHeaderTheme();
   const isGreen = !theme?.key || theme.key === "green";
   const carouselRef = useRef(null);
@@ -737,7 +739,9 @@ export function DashboardPage() {
             >
               <SalesSummary data={resumenData} />
               <SalesStats data={resumenData} />
-              <Suspense fallback={null}><SurfaceChartCard data={resumenData} isCurrentMonth={isCurrentMonthView} /></Suspense>
+              {!isMobileLayout && (
+                <Suspense fallback={null}><SurfaceChartCard data={resumenData} isCurrentMonth={isCurrentMonthView} /></Suspense>
+              )}
             </SimpleGrid>
 
             {/* VISTA MÓVIL (Carrusel deslizable asistido con flechas y dots) */}
@@ -763,7 +767,9 @@ export function DashboardPage() {
                   <SalesStats data={resumenData} />
                 </Box>
                 <Box flexShrink={0} w="84vw" maxW="335px" scrollSnapAlign="center">
-                  <Suspense fallback={null}><SurfaceChartCard data={resumenData} isCurrentMonth={isCurrentMonthView} /></Suspense>
+                  {isMobileLayout && (
+                    <Suspense fallback={null}><SurfaceChartCard data={resumenData} isCurrentMonth={isCurrentMonthView} /></Suspense>
+                  )}
                 </Box>
               </Flex>
 
