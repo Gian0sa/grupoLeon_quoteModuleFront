@@ -14,7 +14,7 @@ import {
     VStack,
 } from "@chakra-ui/react";
 import { FiCamera, FiRefreshCw, FiSmartphone, FiX } from "react-icons/fi";
-import { getDeviceQualityProfile } from "../utils/deviceUtils";
+import { getDeviceQualityProfile, createSafeImageFile } from "../utils/deviceUtils";
 import { sendDeviceTelemetry } from "../services/telemetryService";
 
 /**
@@ -33,13 +33,28 @@ export function InAppCameraModal({
     const videoRef = useRef(null);
     const streamRef = useRef(null);
     const mountedRef = useRef(false);
+    const startTokenRef = useRef(0);
+    const resumeTimerRef = useRef(null);
+    const facingModeRef = useRef("environment");
+    const onCloseRef = useRef(onClose);
+    const onCaptureRef = useRef(onCapture);
+    const onFallbackRef = useRef(onFallbackToNative);
+    onCloseRef.current = onClose;
+    onCaptureRef.current = onCapture;
+    onFallbackRef.current = onFallbackToNative;
+
     const [isStarting, setIsStarting] = useState(false);
     const [isCapturing, setIsCapturing] = useState(false);
     const [facingMode, setFacingMode] = useState("environment");
     const [videoReady, setVideoReady] = useState(false);
     const [cameraError, setCameraError] = useState(null);
+    facingModeRef.current = facingMode;
 
     const stopStream = useCallback(() => {
+        if (resumeTimerRef.current) {
+            clearTimeout(resumeTimerRef.current);
+            resumeTimerRef.current = null;
+        }
         const stream = streamRef.current;
         streamRef.current = null;
         if (stream) {
@@ -58,29 +73,30 @@ export function InAppCameraModal({
         setVideoReady(false);
     }, []);
 
-    const triggerFallback = useCallback(
-        (reason, err) => {
-            stopStream();
-            void sendDeviceTelemetry("IN_APP_CAMERA_FALLBACK", {
-                reason,
-                errorName: err?.name || null,
-                errorMessage: err?.message || null,
-                deviceMemory: typeof navigator !== "undefined" ? navigator.deviceMemory ?? null : null,
-            });
-            onClose?.();
-            onFallbackToNative?.();
-        },
-        [stopStream, onClose, onFallbackToNative]
-    );
+    // La cámara nativa SOLO se abre si el usuario toca explícitamente "Usar cámara del celular".
+    const handleManualNativeCamera = useCallback(() => {
+        startTokenRef.current += 1;
+        stopStream();
+        void sendDeviceTelemetry("IN_APP_CAMERA_FALLBACK", {
+            reason: "USER_SELECTED_NATIVE",
+            errorName: null,
+            errorMessage: null,
+            deviceMemory: typeof navigator !== "undefined" ? navigator.deviceMemory ?? null : null,
+        });
+        onCloseRef.current?.();
+        onFallbackRef.current?.();
+    }, [stopStream]);
 
     const startStream = useCallback(
         async (requestedFacing) => {
+            const myToken = ++startTokenRef.current;
             stopStream();
             setIsStarting(true);
             setCameraError(null);
 
             if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-                triggerFallback("UNSUPPORTED_GET_USER_MEDIA");
+                setIsStarting(false);
+                setCameraError("Este navegador no soporta cámara integrada. Puedes usar la cámara del celular abajo.");
                 return;
             }
 
@@ -108,12 +124,12 @@ export function InAppCameraModal({
             let lastErr = null;
             const tryAcquire = async () => {
                 for (const constraints of constraintsList) {
+                    if (!mountedRef.current || startTokenRef.current !== myToken) return null;
                     try {
                         const stream = await navigator.mediaDevices.getUserMedia(constraints);
                         if (stream) return stream;
                     } catch (err) {
                         lastErr = err;
-                        // Si el usuario denegó permiso explícitamente, no insistir con otros constraints
                         if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
                             break;
                         }
@@ -122,23 +138,25 @@ export function InAppCameraModal({
                 return null;
             };
 
-            mediaStream = await tryAcquire();
-
-            // En Android, al volver rápido de otra app el hardware de cámara puede tardar ~400ms
-            // en liberarse (NotReadableError / AbortError). Reintentar 1 vez antes de caer a nativa.
-            if (
-                !mediaStream &&
-                mountedRef.current &&
-                lastErr?.name !== "NotAllowedError" &&
-                lastErr?.name !== "PermissionDeniedError"
-            ) {
-                await new Promise((r) => setTimeout(r, 450));
-                if (mountedRef.current) {
-                    mediaStream = await tryAcquire();
+            // Hasta 3 intentos con pausas crecientes (400ms, 800ms) por si Android tarda
+            // en liberar el sensor tras volver de otra app (NotReadableError / AbortError).
+            const retryDelays = [0, 400, 800];
+            for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
+                if (retryDelays[attempt] > 0) {
+                    await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+                }
+                if (!mountedRef.current || startTokenRef.current !== myToken) {
+                    return;
+                }
+                mediaStream = await tryAcquire();
+                if (mediaStream) break;
+                if (lastErr?.name === "NotAllowedError" || lastErr?.name === "PermissionDeniedError") {
+                    break;
                 }
             }
 
-            if (!mountedRef.current) {
+            // Si el modal se cerró o se inició otro intento mientras esperábamos, liberar tracks al instante
+            if (!mountedRef.current || startTokenRef.current !== myToken) {
                 if (mediaStream) {
                     mediaStream.getTracks().forEach((t) => {
                         try { t.stop(); } catch (_) {}
@@ -149,8 +167,20 @@ export function InAppCameraModal({
 
             if (!mediaStream) {
                 setIsStarting(false);
-                // Caer automáticamente a la cámara nativa del celular sin trabar al vendedor
-                triggerFallback(lastErr?.name || "STREAM_INIT_FAILED", lastErr);
+                const isDenied =
+                    lastErr?.name === "NotAllowedError" || lastErr?.name === "PermissionDeniedError";
+                void sendDeviceTelemetry("IN_APP_CAMERA_FALLBACK", {
+                    reason: lastErr?.name || "STREAM_INIT_FAILED",
+                    errorName: lastErr?.name || null,
+                    errorMessage: lastErr?.message || null,
+                    autoFallbackDisabled: true,
+                    deviceMemory: typeof navigator !== "undefined" ? navigator.deviceMemory ?? null : null,
+                });
+                setCameraError(
+                    isDenied
+                        ? "Permiso de cámara bloqueado. Actívalo en el navegador y toca «Reintentar cámara»."
+                        : "No se pudo iniciar la cámara en este momento. Toca «Reintentar cámara»."
+                );
                 return;
             }
 
@@ -163,41 +193,61 @@ export function InAppCameraModal({
                 try {
                     await videoEl.play();
                 } catch (_) {
-                    // En algunos navegadores autoPlay ya inicia en onLoadedMetadata
+                    // En algunos navegadores autoPlay ya inicia en onLoadedMetadata / onCanPlay
+                }
+                if (
+                    mountedRef.current &&
+                    startTokenRef.current === myToken &&
+                    (videoEl.readyState >= 2 || videoEl.videoWidth > 0)
+                ) {
+                    setVideoReady(true);
                 }
             }
         },
-        [stopStream, triggerFallback]
+        [stopStream]
     );
 
     useEffect(() => {
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
+            startTokenRef.current += 1;
             stopStream();
         };
     }, [stopStream]);
 
     useEffect(() => {
         if (!isOpen) {
+            startTokenRef.current += 1;
             stopStream();
+            setCameraError(null);
             return;
         }
         startStream(facingMode);
 
-        // Si el usuario minimiza la app o cambia de pestaña, liberar cámara para evitar fugas de RAM
+        // Si el usuario sale a otra app: liberar el sensor al ocultarse y reanudar
+        // automáticamente la cámara integrada al volver (SIN cerrar ni saltar a cámara nativa).
         const handleVisibility = () => {
             if (document.visibilityState === "hidden") {
+                startTokenRef.current += 1;
                 stopStream();
-                onClose?.();
+            } else if (document.visibilityState === "visible" && mountedRef.current) {
+                if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+                resumeTimerRef.current = setTimeout(() => {
+                    resumeTimerRef.current = null;
+                    if (mountedRef.current) {
+                        startStream(facingModeRef.current);
+                    }
+                }, 350);
             }
         };
         document.addEventListener("visibilitychange", handleVisibility);
         return () => {
             document.removeEventListener("visibilitychange", handleVisibility);
+            startTokenRef.current += 1;
             stopStream();
         };
-    }, [isOpen, facingMode, startStream, stopStream, onClose]);
+    }, [isOpen, facingMode, startStream, stopStream]);
 
     const handleCapture = async () => {
         const video = videoRef.current;
@@ -245,10 +295,11 @@ export function InAppCameraModal({
             }
 
             const timestamp = Date.now();
-            const capturedFile = new File([blob], `checkin_${timestamp}.jpg`, {
-                type: "image/jpeg",
-                lastModified: timestamp,
-            });
+            const capturedFile = createSafeImageFile(
+                blob,
+                `checkin_${timestamp}.jpg`,
+                "image/jpeg"
+            );
             capturedFile.captureSource = "in_app_camera";
             capturedFile.optimizedInfo = {
                 profile: `${label} (Cámara rápida)`,
@@ -258,14 +309,21 @@ export function InAppCameraModal({
                 captureSource: "in_app_camera",
             };
 
-            onClose?.();
-            onCapture?.(capturedFile);
+            onCloseRef.current?.();
+            onCaptureRef.current?.(capturedFile);
         } catch (err) {
             if (canvas) {
                 canvas.width = 0;
                 canvas.height = 0;
             }
-            triggerFallback("CAPTURE_FRAME_FAILED", err);
+            void sendDeviceTelemetry("IN_APP_CAMERA_FALLBACK", {
+                reason: "CAPTURE_FRAME_FAILED",
+                errorName: err?.name || null,
+                errorMessage: err?.message || null,
+                autoFallbackDisabled: true,
+                deviceMemory: typeof navigator !== "undefined" ? navigator.deviceMemory ?? null : null,
+            });
+            setCameraError("No se pudo capturar la foto. Toca «Reintentar cámara».");
         } finally {
             if (mountedRef.current) setIsCapturing(false);
         }
@@ -341,6 +399,8 @@ export function InAppCameraModal({
                             playsInline
                             muted
                             onLoadedMetadata={() => setVideoReady(true)}
+                            onCanPlay={() => setVideoReady(true)}
+                            onPlaying={() => setVideoReady(true)}
                             style={{
                                 width: "100%",
                                 height: "100%",
@@ -349,7 +409,7 @@ export function InAppCameraModal({
                             }}
                         />
 
-                        {(isStarting || !videoReady) && (
+                        {(isStarting || !videoReady) && !cameraError && (
                             <Flex
                                 position="absolute"
                                 inset={0}
@@ -367,20 +427,41 @@ export function InAppCameraModal({
                         )}
 
                         {cameraError && (
-                            <Box
+                            <Flex
                                 position="absolute"
-                                bottom={4}
-                                left={4}
-                                right={4}
-                                bg="red.600"
-                                color="white"
-                                px={4}
-                                py={2.5}
-                                borderRadius="xl"
-                                textAlign="center"
+                                inset={0}
+                                align="center"
+                                justify="center"
+                                bg="blackAlpha.850"
+                                px={6}
                             >
-                                <Text fontSize="xs" fontWeight="700">{cameraError}</Text>
-                            </Box>
+                                <VStack
+                                    spacing={3.5}
+                                    bg="gray.900"
+                                    border="1px solid"
+                                    borderColor="whiteAlpha.200"
+                                    p={5}
+                                    borderRadius="2xl"
+                                    maxW="320px"
+                                    w="full"
+                                    textAlign="center"
+                                >
+                                    <Text fontSize="sm" fontWeight="700" color="white">
+                                        {cameraError}
+                                    </Text>
+                                    <Button
+                                        size="sm"
+                                        colorScheme="green"
+                                        borderRadius="xl"
+                                        fontWeight="800"
+                                        leftIcon={<Icon as={FiRefreshCw} boxSize={4} />}
+                                        onClick={() => startStream(facingMode)}
+                                        w="full"
+                                    >
+                                        Reintentar cámara
+                                    </Button>
+                                </VStack>
+                            </Flex>
                         )}
                     </Flex>
 
@@ -421,7 +502,7 @@ export function InAppCameraModal({
                             color="whiteAlpha.800"
                             _hover={{ bg: "whiteAlpha.200", color: "white" }}
                             leftIcon={<Icon as={FiSmartphone} boxSize={3.5} />}
-                            onClick={() => triggerFallback("USER_SELECTED_NATIVE")}
+                            onClick={handleManualNativeCamera}
                             isDisabled={isCapturing}
                         >
                             Usar cámara del celular

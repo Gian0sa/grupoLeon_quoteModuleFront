@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from "react";
+import React, { useRef, useEffect, useState, useCallback } from "react";
 import {
     Box,
     Flex,
@@ -67,11 +67,26 @@ export function ImageUploadCard({
         return () => input?.removeEventListener("cancel", handleCancel);
     }, [fileInputKey, onCameraCancel]);
 
-    const handleOpenNativeCamera = () => {
+    const handleOpenNativeCamera = useCallback(() => {
         if (!fileInputRef.current || isProcessingImage) return;
         onBeforeCamera?.();
         fileInputRef.current.click();
-    };
+    }, [isProcessingImage, onBeforeCamera]);
+
+    const handleCloseInAppCamera = useCallback(() => {
+        setIsInAppCameraOpen(false);
+    }, []);
+
+    const handleCaptureInApp = useCallback(
+        (capturedFile) => {
+            onDirectImage?.(capturedFile);
+        },
+        [onDirectImage]
+    );
+
+    const handleFallbackToNative = useCallback(() => {
+        setTimeout(() => handleOpenNativeCamera(), 60);
+    }, [handleOpenNativeCamera]);
 
     const handleTakePhotoClick = () => {
         if (isProcessingImage) return;
@@ -298,17 +313,13 @@ export function ImageUploadCard({
                 )}
             </VStack>
 
-            {/* Cámara integrada de bajo consumo de memoria (con respaldo automático a cámara nativa) */}
+            {/* Cámara integrada de bajo consumo de memoria (cámara nativa solo si el usuario la elige) */}
             {isInAppCameraOpen && (
                 <InAppCameraModal
                     isOpen={isInAppCameraOpen}
-                    onClose={() => setIsInAppCameraOpen(false)}
-                    onCapture={(capturedFile) => {
-                        onDirectImage?.(capturedFile);
-                    }}
-                    onFallbackToNative={() => {
-                        setTimeout(() => handleOpenNativeCamera(), 60);
-                    }}
+                    onClose={handleCloseInAppCamera}
+                    onCapture={handleCaptureInApp}
+                    onFallbackToNative={handleFallbackToNative}
                 />
             )}
 
