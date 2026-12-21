@@ -130,8 +130,14 @@ export const storableToFormData = (obj) => {
   const fd = new FormData();
   for (const [key, value] of Object.entries(obj)) {
     if (value?.__type === "File") {
-      const file = new File([value.blob], value.name, { type: value.mime });
-      fd.append(key, file);
+      try {
+        const file = new File([value.blob], value.name || "foto_checkin.jpg", {
+          type: value.mime || "image/jpeg",
+        });
+        fd.append(key, file);
+      } catch {
+        fd.append(key, value.blob, value.name || "foto_checkin.jpg");
+      }
     } else {
       fd.append(key, value);
     }
@@ -317,6 +323,13 @@ export const getActiveVisitState = async (vendorName, serverActiveVisitData, ven
         longitude: item.longitude,
         createdAt: item.createdAt || item._queuedAt || Date.now(),
         visitGroupId: item.visitGroupId || null,
+        visitPurpose: item.visitPurpose || null,
+        clientSegment: item.clientSegment || null,
+        lastPurchaseDate: item.lastPurchaseDate || null,
+        daysSinceLastPurchase:
+          item.daysSinceLastPurchase !== undefined && item.daysSinceLastPurchase !== null && item.daysSinceLastPurchase !== ""
+            ? Number(item.daysSinceLastPurchase)
+            : null,
         isLocal: true,
         status: item.status || QUEUE_STATUS.PENDING,
         needsReview: item.status === QUEUE_STATUS.NEEDS_REVIEW,
@@ -328,7 +341,11 @@ export const getActiveVisitState = async (vendorName, serverActiveVisitData, ven
     }
   }
 
-  return { active: hasActiveCheckIn, visit: activeVisit };
+  return {
+    active: hasActiveCheckIn,
+    visit: activeVisit,
+    lastAutoClosedVisit: serverActiveVisitData?.lastAutoClosedVisit || null,
+  };
 };
 
 /**

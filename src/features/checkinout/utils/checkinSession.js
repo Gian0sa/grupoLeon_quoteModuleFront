@@ -29,11 +29,17 @@ export const readCheckinDraft = (owner, now = Date.now()) => {
             (draft.initialClientData != null && (typeof draft.initialClientData !== "object" || Array.isArray(draft.initialClientData)))) {
             throw new Error("Invalid draft");
         }
-        return {
+        const restored = {
             ...draft,
             inputValue: typeof draft.inputValue === "string" ? draft.inputValue : "",
             comment: typeof draft.comment === "string" ? draft.comment : "",
         };
+        if (typeof draft.visitPurpose === "string" && draft.visitPurpose) {
+            restored.visitPurpose = draft.visitPurpose;
+        } else {
+            delete restored.visitPurpose;
+        }
+        return restored;
     } catch {
         removeSessionValue(CHECKIN_DRAFT_KEY);
         return null;
@@ -41,7 +47,7 @@ export const readCheckinDraft = (owner, now = Date.now()) => {
 };
 export const saveCheckinDraft = (draft) => {
     if (!draft.owner) return false;
-    if (!draft.selectedClient && !draft.inputValue && !draft.initialClientData && !draft.comment) {
+    if (!draft.selectedClient && !draft.inputValue && !draft.initialClientData && !draft.comment && !draft.visitPurpose) {
         removeSessionValue(CHECKIN_DRAFT_KEY);
         return true;
     }

@@ -1,6 +1,7 @@
 import { Marker, Popup } from "react-leaflet";
 import { Box, Text, Badge, HStack } from "@chakra-ui/react";
-import { formatDateTime } from "../utils/dateUtils";
+import { formatDateTime, calculateDurationSeconds, formatDurationCompact } from "../utils/dateUtils";
+import { MIN_VALID_VISIT_SECONDS, getVisitOutcomeMeta, getVisitPurposeMeta, isAutoClosedVisit } from "../utils/visitMetadata";
 import { createNumberedIcon, createPinIcon } from "../utils/iconsmap";
 
 export default function MapMarkers({ groupedVisits = [], selectedVendor, hoveredStore, onMarkerClick, showRoute, vendorColorMap = {} }) {
@@ -62,9 +63,48 @@ export default function MapMarkers({ groupedVisits = [], selectedVendor, hovered
                                         👤 {group.in?.vendorName || "Vendedor"}
                                     </Text>
 
-                                    <Text fontSize="10px" color="gray.500" mb={2}>
+                                    <Text fontSize="10px" color="gray.500" mb={1.5}>
                                         🕐 {formatDateTime(group.in?.createdAt)}
                                     </Text>
+
+                                    {(() => {
+                                        const purposeMeta = getVisitPurposeMeta(group.visitPurpose || group.out?.visitPurpose || group.in?.visitPurpose);
+                                        const outcomeMeta = getVisitOutcomeMeta(group.visitOutcome || group.out?.visitOutcome);
+                                        const durSec = group.out
+                                            ? (group.durationSeconds ?? group.out?.durationSeconds ?? calculateDurationSeconds(group.in?.createdAt, group.out?.createdAt))
+                                            : null;
+                                        const isAutoClosed = Boolean(group.isAutoClosed || isAutoClosedVisit(group.out));
+                                        const isShort = Boolean(
+                                            group.out &&
+                                            !isAutoClosed &&
+                                            (group.isShortVisit || group.out?.isShortVisit || (durSec !== null && durSec < MIN_VALID_VISIT_SECONDS))
+                                        );
+                                        if (!purposeMeta && !outcomeMeta && durSec === null && !isAutoClosed) return null;
+                                        return (
+                                            <HStack spacing={1} flexWrap="wrap" mb={1.5}>
+                                                {isAutoClosed && (
+                                                    <Badge colorScheme="red" variant="solid" fontSize="9px" borderRadius="full" px={1.5}>
+                                                        ⚠️ No cerró (Auto 7:30 PM)
+                                                    </Badge>
+                                                )}
+                                                {purposeMeta && (
+                                                    <Badge colorScheme={purposeMeta.colorScheme} fontSize="9px" borderRadius="full" px={1.5}>
+                                                        {purposeMeta.shortLabel}
+                                                    </Badge>
+                                                )}
+                                                {!isAutoClosed && outcomeMeta && (
+                                                    <Badge colorScheme={outcomeMeta.colorScheme} variant="outline" fontSize="9px" borderRadius="full" px={1.5}>
+                                                        {outcomeMeta.shortLabel}
+                                                    </Badge>
+                                                )}
+                                                {!isAutoClosed && durSec !== null && (
+                                                    <Badge colorScheme={isShort ? "orange" : "green"} fontSize="9px" borderRadius="full" px={1.5}>
+                                                        {isShort ? `⚠️ ${formatDurationCompact(durSec)}` : `⏱️ ${formatDurationCompact(durSec)}`}
+                                                    </Badge>
+                                                )}
+                                            </HStack>
+                                        );
+                                    })()}
 
                                     {group.in?.imageUrl && (
                                         <Box

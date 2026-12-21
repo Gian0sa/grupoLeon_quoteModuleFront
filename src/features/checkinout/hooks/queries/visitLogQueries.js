@@ -54,7 +54,11 @@ export const useActiveVisitByVendor = (vendorName, vendorCode) => {
                 return await getActiveVisitState(vendorName, serverData, vendorCode);
             } catch (queueErr) {
                 console.error("Error evaluating local active visit state:", queueErr);
-                return { active: serverData?.active || false, visit: serverData?.visit || null };
+                return {
+                    active: serverData?.active || false,
+                    visit: serverData?.visit || null,
+                    lastAutoClosedVisit: serverData?.lastAutoClosedVisit || null,
+                };
             }
         },
         enabled: Boolean(vendorName),

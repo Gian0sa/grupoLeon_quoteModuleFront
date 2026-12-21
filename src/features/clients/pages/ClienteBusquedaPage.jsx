@@ -23,6 +23,8 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { BackButton } from "../../../components/BackButton";
 import { useClientHistoryDates } from "../hooks/queries/clientQueries";
 import { ClientHistoryByDateList } from "../components/ClientHistoryByDateList";
+import { ClientCommercialStatusBanner } from "../components/ClientCommercialStatusBanner";
+import { buildLocalProspectStatus } from "../../checkinout/utils/visitMetadata";
 
 const PAGE_SIZE = 10;
 
@@ -52,6 +54,8 @@ export default function ClienteBusquedaPage() {
     ""
   ).trim();
   const returnToFromUrl = searchParams.get("returnTo") || "/visitLog";
+  const visitPurposeFromUrl = (searchParams.get("visitPurpose") || "").trim();
+  const isProspectFromUrl = searchParams.get("isProspect") === "1";
 
   const initialDisplay = storeNameFromUrl || clientCodeFromUrl;
   const initialQuery = clientCodeFromUrl || storeNameFromUrl;
@@ -110,6 +114,13 @@ export default function ClienteBusquedaPage() {
   const resolvedCardCode =
     client?.cardCode || client?.clientCode || clientCodeFromUrl || "";
   const resolvedCardName = client?.cardName || client?.clientName || "";
+  const isTempOrProspect = Boolean(
+    isProspectFromUrl ||
+    resolvedCardCode.toUpperCase().startsWith("CL-TEMP") ||
+    clientCodeFromUrl.toUpperCase().startsWith("CL-TEMP")
+  );
+  const effectiveCommercialStatus =
+    data?.commercialStatus || (isTempOrProspect ? buildLocalProspectStatus() : null);
 
   const lockedDisplayValue =
     storeNameFromUrl || resolvedCardName || clientCodeFromUrl || search;
@@ -502,6 +513,16 @@ export default function ClienteBusquedaPage() {
               fechas de compra y explorar los productos de cada pedido.
             </Text>
           </Box>
+        )}
+
+        {/* COMMERCIAL STATUS BANNER (6m inactivity / Prospect / Active) */}
+        {clientQuery && !error && (effectiveCommercialStatus || isLoading || isTempOrProspect) && (
+          <ClientCommercialStatusBanner
+            commercialStatus={effectiveCommercialStatus}
+            visitPurpose={visitPurposeFromUrl}
+            isLoading={isLoading && !isOffline && !effectiveCommercialStatus}
+            isNewClient={isTempOrProspect}
+          />
         )}
 
         {/* HISTORY BY DATE LIST */}

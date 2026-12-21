@@ -1,6 +1,27 @@
-import { Box, Flex, Text } from "@chakra-ui/react";
+import { useEffect, useState } from "react";
+import { Badge, Box, Flex, HStack, Icon, Text } from "@chakra-ui/react";
+import { FiAlertTriangle, FiClock, FiTag } from "react-icons/fi";
+import {
+    getElapsedSecondsSince,
+    getVisitPurposeMeta,
+    isApproachingAutoClosePeru,
+} from "../utils/visitMetadata";
+import { formatLiveTimer } from "../utils/dateUtils";
 
 export function ActiveVisitAlert({ activeVisit }) {
+    const [elapsedSeconds, setElapsedSeconds] = useState(() =>
+        getElapsedSecondsSince(activeVisit?.createdAt)
+    );
+
+    useEffect(() => {
+        if (!activeVisit?.createdAt) return undefined;
+        setElapsedSeconds(getElapsedSecondsSince(activeVisit.createdAt));
+        const intervalId = setInterval(() => {
+            setElapsedSeconds(getElapsedSecondsSince(activeVisit.createdAt));
+        }, 1000);
+        return () => clearInterval(intervalId);
+    }, [activeVisit?.createdAt]);
+
     if (!activeVisit) return null;
 
     // Tres situaciones distintas que antes se veían casi igual:
@@ -8,6 +29,8 @@ export function ActiveVisitAlert({ activeVisit }) {
     // que alguien la concilie.
     const needsReview = activeVisit.needsReview || activeVisit.status === "NEEDS_REVIEW";
     const tone = needsReview ? "red" : activeVisit.isLocal ? "yellow" : "orange";
+    const purposeMeta = getVisitPurposeMeta(activeVisit.visitPurpose);
+    const approachingAutoClose = isApproachingAutoClosePeru();
 
     const titulo = needsReview ? (
         <>
@@ -40,14 +63,63 @@ export function ActiveVisitAlert({ activeVisit }) {
                 p={3}
                 borderRadius="md"
             >
-                <Flex justify="space-between" align="center">
+                <Flex justify="space-between" align="center" gap={2}>
                     <Box flex={1} minW={0}>
                         <Text fontSize="sm" color={`${tone}.800`} mb={1}>
                             {titulo}
                         </Text>
-                        <Text fontSize="xs" color={`${tone}.700`}>
+                        <Text fontSize="xs" color={`${tone}.700`} mb={1.5}>
                             Desde {new Date(activeVisit.createdAt).toLocaleTimeString()} • {detalle}
                         </Text>
+                        <HStack spacing={2} flexWrap="wrap">
+                            <Badge
+                                colorScheme="orange"
+                                variant="subtle"
+                                borderRadius="full"
+                                px={2.5}
+                                py={0.5}
+                                fontSize="10px"
+                                fontFamily="mono"
+                                fontWeight="800"
+                            >
+                                <HStack as="span" spacing={1}>
+                                    <Icon as={FiClock} boxSize={3} />
+                                    <span>En curso · {formatLiveTimer(elapsedSeconds)}</span>
+                                </HStack>
+                            </Badge>
+                            {purposeMeta && (
+                                <Badge
+                                    colorScheme={purposeMeta.colorScheme}
+                                    variant="subtle"
+                                    borderRadius="full"
+                                    px={2.5}
+                                    py={0.5}
+                                    fontSize="10px"
+                                    fontWeight="800"
+                                >
+                                    <HStack as="span" spacing={1}>
+                                        <Icon as={FiTag} boxSize={3} />
+                                        <span>{purposeMeta.label}</span>
+                                    </HStack>
+                                </Badge>
+                            )}
+                            {approachingAutoClose && (
+                                <Badge
+                                    colorScheme="red"
+                                    variant="solid"
+                                    borderRadius="full"
+                                    px={2.5}
+                                    py={0.5}
+                                    fontSize="10px"
+                                    fontWeight="800"
+                                >
+                                    <HStack as="span" spacing={1}>
+                                        <Icon as={FiAlertTriangle} boxSize={3} />
+                                        <span>Cierre automático a las 7:30 PM</span>
+                                    </HStack>
+                                </Badge>
+                            )}
+                        </HStack>
                     </Box>
                     {activeVisit.imageUrl && (
                         <Box

@@ -1,7 +1,7 @@
 import { useState, useRef } from "react";
 import { useToast } from "@chakra-ui/react";
 import { useCreateVisitLog } from "../../checkinout/hooks/mutations/visitLogMutations";
-import { getLocation } from "../utils/deviceUtils";
+import { getLocation, generateSafeUuid, isValidCoordinates } from "../utils/deviceUtils";
 import { useNavigate } from "react-router-dom";
 import {
     addToQueue,
@@ -9,6 +9,8 @@ import {
     getOpenVisitGroupId,
 } from "../services/visitLogQueue";
 import { sendDeviceTelemetry } from "../services/telemetryService";
+import { MIN_VALID_VISIT_SECONDS, getElapsedSecondsSince } from "../utils/visitMetadata";
+import { formatDurationCompact } from "../utils/dateUtils";
 
 const LOCATION_ERRORS = {
     GEOLOCATION_NOT_SUPPORTED: {
@@ -58,7 +60,7 @@ export function useVisitSubmit({
     const toast = useToast();
     const navigate = useNavigate();
 
-    const validate = (type) => {
+    const validate = (type, visitMeta = {}) => {
         if (type === "IN" && hasActiveCheckIn) {
             toast({
                 title: "Check-In ya registrado",
@@ -108,6 +110,30 @@ export function useVisitSubmit({
             return false;
         }
 
+        if (type === "IN" && !visitMeta.visitPurpose) {
+            toast({
+                title: "Motivo de visita requerido",
+                description: "Selecciona el motivo de la visita (Ventas o Cobranzas) antes de continuar.",
+                status: "warning",
+                duration: 4000,
+                isClosable: true,
+                position: "top",
+            });
+            return false;
+        }
+
+        if (type === "OUT" && visitMeta.requireOutcome && !visitMeta.visitOutcome) {
+            toast({
+                title: "Resultado requerido",
+                description: "Selecciona cómo concluyó la visita antes de cerrar.",
+                status: "warning",
+                duration: 4000,
+                isClosable: true,
+                position: "top",
+            });
+            return false;
+        }
+
         return true;
     };
 
@@ -117,12 +143,12 @@ export function useVisitSubmit({
         setIsSubmitting(false);
     };
 
-    const submit = async (type, { onSuccess, onError }) => {
+    const submit = async (type, { onSuccess, onError, visitMeta = {} } = {}) => {
         if (inFlightRef.current) {
             console.warn("Envío ignorado: ya hay una marca en curso");
             return;
         }
-        if (!validate(type)) return;
+        if (!validate(type, visitMeta)) return;
 
         inFlightRef.current = true;
         setIsSubmitting(true);
@@ -216,7 +242,7 @@ export function useVisitSubmit({
             // servidor, con independencia de cuándo se sincronicen.
             const visitGroupId =
                 type === "IN"
-                    ? `grp-${crypto.randomUUID()}`
+                    ? `grp-${generateSafeUuid()}`
                     : (await getOpenVisitGroupId(username, userCode, activeVisit)) || null;
 
             const formData = new FormData();
@@ -225,9 +251,29 @@ export function useVisitSubmit({
             formData.append("vendorCode", userCode);
             formData.append("storeName", selectedClient.firstName);
             formData.append("createdAt", new Date().toISOString());
-            formData.append("uuid", crypto.randomUUID());
+            formData.append("uuid", generateSafeUuid());
             if (visitGroupId) formData.append("visitGroupId", visitGroupId);
             if (reviewReason) formData.append("reviewReason", reviewReason);
+            if (visitMeta.visitPurpose) formData.append("visitPurpose", visitMeta.visitPurpose);
+            if (type === "OUT" && visitMeta.visitOutcome) {
+                formData.append("visitOutcome", visitMeta.visitOutcome);
+            }
+            if (type === "OUT" && visitMeta.outcomeNotes) {
+                formData.append("outcomeNotes", visitMeta.outcomeNotes);
+            }
+            if (visitMeta.clientSegment) {
+                formData.append("clientSegment", visitMeta.clientSegment);
+            }
+            if (visitMeta.lastPurchaseDate) {
+                formData.append("lastPurchaseDate", String(visitMeta.lastPurchaseDate).slice(0, 10));
+            }
+            if (
+                visitMeta.daysSinceLastPurchase !== null &&
+                visitMeta.daysSinceLastPurchase !== undefined &&
+                visitMeta.daysSinceLastPurchase !== ""
+            ) {
+                formData.append("daysSinceLastPurchase", String(visitMeta.daysSinceLastPurchase));
+            }
 
             // Caso SAP
             if (selectedClient.type === "SAP") {
@@ -256,9 +302,9 @@ export function useVisitSubmit({
                     })
                 );
             }
-            if (location) {
-                formData.append("latitude", location.latitude);
-                formData.append("longitude", location.longitude);
+            if (location && isValidCoordinates(location.latitude, location.longitude)) {
+                formData.append("latitude", String(location.latitude));
+                formData.append("longitude", String(location.longitude));
             }
 
             if (type === "IN" && image) {
@@ -270,7 +316,64 @@ export function useVisitSubmit({
             const redirectToHistory = () => {
                 const clientCodeParam = selectedClient?.sapCode || selectedClient?.cardCode || selectedClient?.clientCode || "";
                 const storeNameParam = selectedClient?.firstName || selectedClient?.storeName || "";
-                navigate(`/clienteBusqueda?storeName=${encodeURIComponent(storeNameParam)}&clientCode=${encodeURIComponent(clientCodeParam)}&returnTo=/visitLog`);
+                const isProspectClient = Boolean(
+                    selectedClient?.type === "NEW" ||
+                    selectedClient?.type === "NEW_TEMP" ||
+                    selectedClient?.isTemporary ||
+                    visitMeta.clientSegment === "PROSPECTO"
+                );
+                const params = new URLSearchParams({
+                    storeName: storeNameParam,
+                    clientCode: clientCodeParam,
+                    returnTo: "/visitLog",
+                });
+                if (visitMeta.visitPurpose) {
+                    params.set("visitPurpose", visitMeta.visitPurpose);
+                }
+                if (isProspectClient) {
+                    params.set("isProspect", "1");
+                }
+                navigate(`/clienteBusqueda?${params.toString()}`);
+            };
+
+            const notifyCheckOutFeedback = ({ serverVisitLog = null, isLocal = false } = {}) => {
+                const elapsedFallback = getElapsedSecondsSince(activeVisit?.createdAt);
+                const durSeconds =
+                    serverVisitLog?.durationSeconds !== null && serverVisitLog?.durationSeconds !== undefined
+                        ? Number(serverVisitLog.durationSeconds)
+                        : elapsedFallback;
+                const isShort =
+                    serverVisitLog?.isShortVisit !== undefined && serverVisitLog?.isShortVisit !== null
+                        ? Boolean(serverVisitLog.isShortVisit)
+                        : durSeconds < MIN_VALID_VISIT_SECONDS;
+                const durLabel = formatDurationCompact(durSeconds);
+
+                if (isShort) {
+                    toast({
+                        title: isLocal
+                            ? "Check-Out guardado · En evaluación"
+                            : "Check-Out registrado · En evaluación",
+                        description: `Esta visita no será considerada y pasará a evaluación (${durLabel}).${
+                            isLocal ? " Se sincronizará al recuperar conexión." : ""
+                        }`,
+                        status: "warning",
+                        duration: 6000,
+                        isClosable: true,
+                        position: "top",
+                    });
+                    return;
+                }
+
+                toast({
+                    title: isLocal ? "Check-Out guardado localmente" : "Check-out registrado",
+                    description: isLocal
+                        ? `Duración: ${durLabel}. Se sincronizará automáticamente al recuperar internet.`
+                        : `Check-Out registrado correctamente (Duración: ${durLabel}).`,
+                    status: isLocal ? "warning" : "success",
+                    duration: isLocal ? 5000 : 3500,
+                    isClosable: true,
+                    position: "top",
+                });
             };
 
             // REGLA DURA: si el vendedor tiene CUALQUIER marca sin confirmar por el
@@ -285,16 +388,18 @@ export function useVisitSubmit({
             if (unsynced.length > 0) {
                 const localId = await addToQueue(formData);
                 onQueueUpdated?.();
-                toast({
-                    title: `Check-${type === "IN" ? "In" : "Out"} guardado localmente`,
-                    description: type === "IN"
-                        ? "Check-In guardado en tu teléfono. Redirigiendo a Historial del Cliente..."
-                        : "Tienes marcas pendientes de enviar. Esta se sincronizará junto con ellas, en orden.",
-                    status: "warning",
-                    duration: 5000,
-                    isClosable: true,
-                    position: "top",
-                });
+                if (type === "OUT") {
+                    notifyCheckOutFeedback({ isLocal: true });
+                } else {
+                    toast({
+                        title: "Check-In guardado localmente",
+                        description: "Check-In guardado en tu teléfono. Redirigiendo a Historial del Cliente...",
+                        status: "warning",
+                        duration: 5000,
+                        isClosable: true,
+                        position: "top",
+                    });
+                }
                 finishSubmit();
                 onSuccess?.({ isLocal: true, id: localId }, type);
                 if (type === "IN") {
@@ -305,16 +410,18 @@ export function useVisitSubmit({
 
             createVisit(formData, {
                 onSuccess: async (data) => {
-                    toast({
-                        title: type === "IN" ? "Check-in registrado" : "Check-out registrado",
-                        description: type === "IN"
-                            ? "Check-In registrado. Redirigiendo a Historial de Cliente..."
-                            : "Check-Out registrado correctamente.",
-                        status: "success",
-                        duration: 3000,
-                        isClosable: true,
-                        position: "top",
-                    });
+                    if (type === "OUT") {
+                        notifyCheckOutFeedback({ serverVisitLog: data?.visitLog || null, isLocal: false });
+                    } else {
+                        toast({
+                            title: "Check-in registrado",
+                            description: "Check-In registrado. Redirigiendo a Historial de Cliente...",
+                            status: "success",
+                            duration: 3000,
+                            isClosable: true,
+                            position: "top",
+                        });
+                    }
                     finishSubmit();
                     onSuccess?.(data, type);
                     if (type === "IN") {
@@ -344,16 +451,18 @@ export function useVisitSubmit({
                     try {
                         const localId = await addToQueue(formData);
                         onQueueUpdated?.();
-                        toast({
-                            title: `Check-${type === "IN" ? "In" : "Out"} guardado localmente`,
-                            description: type === "IN"
-                                ? "Check-In guardado en tu teléfono (sin conexión). Redirigiendo a Historial de Cliente..."
-                                : "Check-Out guardado en tu teléfono. Se sincronizará automáticamente al recuperar internet.",
-                            status: "warning",
-                            duration: 5000,
-                            isClosable: true,
-                            position: "top",
-                        });
+                        if (type === "OUT") {
+                            notifyCheckOutFeedback({ isLocal: true });
+                        } else {
+                            toast({
+                                title: "Check-In guardado localmente",
+                                description: "Check-In guardado en tu teléfono (sin conexión). Redirigiendo a Historial de Cliente...",
+                                status: "warning",
+                                duration: 5000,
+                                isClosable: true,
+                                position: "top",
+                            });
+                        }
                         finishSubmit();
                         onSuccess?.({ isLocal: true, id: localId }, type);
                         if (type === "IN") {

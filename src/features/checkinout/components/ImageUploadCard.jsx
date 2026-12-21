@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from "react";
+import React, { useRef, useEffect, useState } from "react";
 import {
     Box,
     Flex,
@@ -24,6 +24,13 @@ import {
     FiCheckCircle,
     FiTrash2,
 } from "react-icons/fi";
+import { InAppCameraModal } from "./InAppCameraModal";
+
+const canUseInAppCamera = () =>
+    typeof navigator !== "undefined" &&
+    typeof navigator.mediaDevices?.getUserMedia === "function" &&
+    typeof window !== "undefined" &&
+    window.isSecureContext !== false;
 
 /**
  * ImageUploadCard
@@ -38,6 +45,7 @@ export function ImageUploadCard({
     hasError = false,
     cameraRecoveryFailed = false,
     onImageChange,
+    onDirectImage,
     existingImageData,
     isLoadingExistingImage,
     fileInputKey,
@@ -47,6 +55,7 @@ export function ImageUploadCard({
 }) {
     const hasExistingImage = existingImageData?.hasImage;
     const { isOpen, onOpen, onClose } = useDisclosure();
+    const [isInAppCameraOpen, setIsInAppCameraOpen] = useState(false);
     const cardBg = useColorModeValue("white", "gray.800");
     const borderColor = useColorModeValue("gray.100", "gray.700");
     const fileInputRef = useRef(null);
@@ -62,6 +71,16 @@ export function ImageUploadCard({
         if (!fileInputRef.current || isProcessingImage) return;
         onBeforeCamera?.();
         fileInputRef.current.click();
+    };
+
+    const handleTakePhotoClick = () => {
+        if (isProcessingImage) return;
+        // Preferir cámara integrada en la misma pestaña para evitar cierres por "Memoria insuficiente" (Android LMK)
+        if (typeof onDirectImage === "function" && canUseInAppCamera()) {
+            setIsInAppCameraOpen(true);
+            return;
+        }
+        handleOpenNativeCamera();
     };
 
     return (
@@ -201,7 +220,7 @@ export function ImageUploadCard({
             {/* BOTÓN DE CAPTURA EXCLUSIVA CON CÁMARA EN VIVO */}
             <VStack spacing={2.5} width="100%">
                 <Button
-                    onClick={handleOpenNativeCamera}
+                    onClick={handleTakePhotoClick}
                     bg="gray.50"
                     color="gray.700"
                     border="1.5px dashed"
@@ -279,7 +298,21 @@ export function ImageUploadCard({
                 )}
             </VStack>
 
-            {/* Input nativo de cámara: abre directamente la cámara del celular */}
+            {/* Cámara integrada de bajo consumo de memoria (con respaldo automático a cámara nativa) */}
+            {isInAppCameraOpen && (
+                <InAppCameraModal
+                    isOpen={isInAppCameraOpen}
+                    onClose={() => setIsInAppCameraOpen(false)}
+                    onCapture={(capturedFile) => {
+                        onDirectImage?.(capturedFile);
+                    }}
+                    onFallbackToNative={() => {
+                        setTimeout(() => handleOpenNativeCamera(), 60);
+                    }}
+                />
+            )}
+
+            {/* Input nativo de cámara (respaldo automático si getUserMedia no está disponible) */}
             <input
                 ref={fileInputRef}
                 key={`cam-${fileInputKey}`}
@@ -305,6 +338,7 @@ export function ImageUploadCard({
                             <img
                                 src={existingImageData.imageUrl}
                                 alt="Foto ampliada"
+                                loading="lazy"
                                 decoding="async"
                                 style={{
                                     width: "100%",

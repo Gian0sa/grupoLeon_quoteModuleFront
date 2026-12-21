@@ -460,16 +460,10 @@ export const compressImage = async (file, customOptions = {}) => {
         }
 
         const encodeQuality = usedFallback ? Math.min(quality, 0.55) : quality;
-        const blob = await new Promise((resolve, reject) => {
-            canvas.toBlob(
-                (v) => v ? resolve(v) : reject(new Error("No se pudo comprimir la foto")),
-                "image/jpeg",
-                encodeQuality
-            );
-        });
+        const blob = await canvasToJpegBlob(canvas, encodeQuality);
         checkAborted(signal);
         const fileName = file.name ? file.name.replace(/\.[^/.]+$/, "") + ".jpg" : "foto_checkin.jpg";
-        const result = new File([blob], fileName, { type: "image/jpeg", lastModified: Date.now() });
+        const result = createSafeImageFile(blob, fileName, "image/jpeg");
         result.optimizedInfo = {
             profile: usedFallback ? "FALLBACK" : profile.profile,
             profileLabel: usedFallback ? "Modo compatibilidad" : profile.label,
@@ -488,13 +482,106 @@ export const compressImage = async (file, customOptions = {}) => {
     }
 };
 
+/**
+ * Compatibilidad para teléfonos antiguos (Android 6-9 / WebViews viejos / Safari < 15.4 / HTTP local):
+ * genera un UUID v4 válido sin depender exclusivamente de `crypto.randomUUID`.
+ */
+export const generateSafeUuid = () => {
+    try {
+        if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+            return crypto.randomUUID();
+        }
+        if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+            const bytes = new Uint8Array(16);
+            crypto.getRandomValues(bytes);
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+            return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+        }
+    } catch { /* fallback abajo */ }
+    const s4 = () => Math.floor((1 + Math.random()) * 0x10000).toString(16).slice(1);
+    return `${Date.now().toString(16).padStart(8, "0").slice(-8)}-${s4()}-4${s4().slice(1)}-${((8 + Math.floor(Math.random() * 4)).toString(16))}${s4().slice(1)}-${s4()}${s4()}${s4()}`;
+};
+
+export const createSafeAbortController = () => {
+    if (typeof AbortController !== "undefined") {
+        return new AbortController();
+    }
+    return {
+        signal: { aborted: false },
+        abort() {
+            this.signal.aborted = true;
+        },
+    };
+};
+
+export const createSafeImageFile = (blob, fileName = "foto_checkin.jpg", mimeType = "image/jpeg") => {
+    const safeType = mimeType || blob?.type || "image/jpeg";
+    try {
+        if (typeof File === "function") {
+            return new File([blob], fileName, { type: safeType, lastModified: Date.now() });
+        }
+    } catch { /* WebViews antiguos sin constructor File */ }
+    try {
+        if (blob && typeof blob === "object") {
+            if (!blob.name) blob.name = fileName;
+            if (!blob.lastModified) blob.lastModified = Date.now();
+            return blob;
+        }
+    } catch { /* ignore */ }
+    return blob;
+};
+
+const dataUrlToBlob = (dataUrl, mimeType = "image/jpeg") => {
+    const parts = String(dataUrl || "").split(",");
+    if (parts.length < 2) return null;
+    const binary = atob(parts[1]);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType });
+};
+
+const canvasToJpegBlob = (canvas, quality) => {
+    return new Promise((resolve, reject) => {
+        if (typeof canvas.toBlob === "function") {
+            canvas.toBlob(
+                (v) => {
+                    if (v) return resolve(v);
+                    try {
+                        const fallback = dataUrlToBlob(canvas.toDataURL("image/jpeg", quality), "image/jpeg");
+                        if (fallback && fallback.size > 0) return resolve(fallback);
+                    } catch { /* ignore */ }
+                    reject(new Error("No se pudo comprimir la foto"));
+                },
+                "image/jpeg",
+                quality
+            );
+            return;
+        }
+        try {
+            const fallback = dataUrlToBlob(canvas.toDataURL("image/jpeg", quality), "image/jpeg");
+            if (fallback && fallback.size > 0) return resolve(fallback);
+        } catch { /* ignore */ }
+        reject(new Error("No se pudo comprimir la foto"));
+    });
+};
+
 // Memoria en sesión para coordenadas recientes válidas (evita demoras en campo)
 const LOCATION_CACHE_KEY = "gl_checkin_location";
-const LOCATION_MAX_AGE_MS = 2 * 60 * 1000;
+const LOCATION_MAX_AGE_MS = 3 * 60 * 1000;
+const FRESH_LOCATION_FAST_PATH_MS = 45 * 1000;
+const FRESH_LOCATION_MAX_ACCURACY_M = 150;
 let cachedLocation = null;
 let cachedTimestamp = 0;
 
-const isValidCoordinates = (latitude, longitude) => {
+export const isValidCoordinates = (latitude, longitude) => {
+    if (latitude === null || latitude === undefined || latitude === "" || longitude === null || longitude === undefined || longitude === "") {
+        return false;
+    }
     const lat = Number(latitude);
     const lon = Number(longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
@@ -568,10 +655,24 @@ export const getLocation = async (options = {}) => {
     }
 
     const fast = Boolean(options?.fast);
-    const l1Timeout = fast ? 3500 : 7000;
-    const l2Timeout = fast ? 2500 : 5000;
-    const l3Timeout = 5000;
+    const forceFresh = Boolean(options?.forceFresh);
+    const l1Timeout = fast ? 3000 : 5500;
+    const l2Timeout = fast ? 2500 : 4000;
+    const l3Timeout = 4000;
     let lastErrorCode = null;
+
+    // 0. Vía rápida con ubicación recién capturada (<= 45s y buena precisión) para no
+    //    hacer esperar 13+ segundos al vendedor dentro de un taller/local con techo metálico.
+    if (!forceFresh) {
+        const freshCached = getCachedLocation();
+        const cacheAgeMs = cachedTimestamp ? Date.now() - cachedTimestamp : Infinity;
+        const acc = freshCached?.accuracy;
+        const hasGoodAccuracy = acc === null || acc === undefined || acc <= FRESH_LOCATION_MAX_ACCURACY_M;
+        if (freshCached && cacheAgeMs >= -5000 && cacheAgeMs <= FRESH_LOCATION_FAST_PATH_MS && (hasGoodAccuracy || fast)) {
+            console.log(`📍 Reutilizando ubicación GPS recién obtenida (${Math.round(cacheAgeMs / 1000)}s):`, freshCached);
+            return freshCached;
+        }
+    }
 
     const saveAndReturn = (coords) => {
         if (!coords || !isValidCoordinates(coords.latitude, coords.longitude)) {
@@ -591,22 +692,42 @@ export const getLocation = async (options = {}) => {
 
     const tryPosition = (highAccuracy, timeoutMs, maxAgeMs) => {
         return new Promise((res, rej) => {
-            navigator.geolocation.getCurrentPosition(
-                (pos) => {
-                    if (!pos?.coords || !isValidCoordinates(pos.coords.latitude, pos.coords.longitude)) {
-                        const err = new Error("INVALID_COORDS");
-                        err.code = 2;
-                        return rej(err);
+            let settled = false;
+            const finish = (fn, val) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(hardTimer);
+                fn(val);
+            };
+
+            // Respaldo JS duro: en Android antiguos / WebViews con ahorro de batería,
+            // getCurrentPosition a veces nunca invoca success ni error.
+            const hardTimer = setTimeout(() => {
+                const err = new Error("TIMEOUT");
+                err.code = 3;
+                finish(rej, err);
+            }, timeoutMs + 1500);
+
+            try {
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => {
+                        if (!pos?.coords || !isValidCoordinates(pos.coords.latitude, pos.coords.longitude)) {
+                            const err = new Error("INVALID_COORDS");
+                            err.code = 2;
+                            return finish(rej, err);
+                        }
+                        finish(res, pos.coords);
+                    },
+                    (err) => finish(rej, err),
+                    {
+                        enableHighAccuracy: highAccuracy,
+                        timeout: timeoutMs,
+                        maximumAge: maxAgeMs,
                     }
-                    res(pos.coords);
-                },
-                (err) => rej(err),
-                {
-                    enableHighAccuracy: highAccuracy,
-                    timeout: timeoutMs,
-                    maximumAge: maxAgeMs,
-                }
-            );
+                );
+            } catch (syncErr) {
+                finish(rej, syncErr);
+            }
         });
     };
 
@@ -661,27 +782,31 @@ export const getLocation = async (options = {}) => {
                     finish(rej, timeoutErr);
                 }, l3Timeout);
 
-                watchId = navigator.geolocation.watchPosition(
-                    (pos) => {
-                        if (!pos?.coords || !isValidCoordinates(pos.coords.latitude, pos.coords.longitude)) {
-                            return;
+                try {
+                    watchId = navigator.geolocation.watchPosition(
+                        (pos) => {
+                            if (!pos?.coords || !isValidCoordinates(pos.coords.latitude, pos.coords.longitude)) {
+                                return;
+                            }
+                            finish(res, pos.coords);
+                        },
+                        (err) => {
+                            if (err?.code === 1) {
+                                finish(rej, err);
+                                return;
+                            }
+                            if (err?.code) lastErrorCode = err.code;
+                            console.log("watchPosition esperando señal de GPS...", err?.code);
+                        },
+                        {
+                            enableHighAccuracy: false,
+                            timeout: l3Timeout,
+                            maximumAge: 30000,
                         }
-                        finish(res, pos.coords);
-                    },
-                    (err) => {
-                        if (err?.code === 1) {
-                            finish(rej, err);
-                            return;
-                        }
-                        if (err?.code) lastErrorCode = err.code;
-                        console.log("watchPosition esperando señal de GPS...", err?.code);
-                    },
-                    {
-                        enableHighAccuracy: false,
-                        timeout: l3Timeout,
-                        maximumAge: 30000,
-                    }
-                );
+                    );
+                } catch (syncWatchErr) {
+                    finish(rej, syncWatchErr);
+                }
             });
             const saved = saveAndReturn(watchCoords);
             if (saved) return saved;
