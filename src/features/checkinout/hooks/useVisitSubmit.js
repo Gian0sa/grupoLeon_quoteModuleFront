@@ -144,39 +144,25 @@ export function useVisitSubmit({
                     onGpsUpdate?.("ready", location?.accuracy ?? null);
                 } catch (retryErr) {
                     const retryCode = retryErr?.message || lastGpsErrorRef.current || "POSITION_UNAVAILABLE";
-                    if (retryCode === "PERMISSION_DENIED") {
-                        lastGpsWarningTimeRef.current = 0;
-                        lastGpsErrorRef.current = retryCode;
-                        onGpsUpdate?.("denied", null);
-                        void sendDeviceTelemetry("GPS_FAILURE", {
-                            code: "PERMISSION_DENIED",
-                            type,
-                            phase: "retry",
-                            storeName: selectedClient?.firstName || null,
-                        });
-                        toast({
-                            title: LOCATION_ERRORS.PERMISSION_DENIED.title,
-                            description: LOCATION_ERRORS.PERMISSION_DENIED.description,
-                            status: "error",
-                            duration: 8000,
-                            isClosable: true,
-                            position: "top",
-                        });
-                        finishSubmit();
-                        return;
-                    }
+                    const isDenied = retryCode === "PERMISSION_DENIED";
 
                     lastGpsWarningTimeRef.current = 0;
                     lastGpsErrorRef.current = null;
                     location = null;
-                    reviewReason = "Sin ubicación: Confirmado por vendedor en interior / sin señal GPS";
-                    onGpsUpdate?.("unavailable", null);
+                    reviewReason = isDenied
+                        ? "Sin ubicación: Permiso de ubicación denegado en el navegador / dispositivo"
+                        : "Sin ubicación: Confirmado por vendedor en interior / sin señal GPS";
+                    onGpsUpdate?.(isDenied ? "denied" : "unavailable", null);
                     void sendDeviceTelemetry("GPS_BYPASS_USED", {
                         type,
                         lastError: retryCode,
                         storeName: selectedClient?.firstName || null,
                     });
+                    if (toast.isActive("gps-submit-feedback")) {
+                        toast.close("gps-submit-feedback");
+                    }
                     toast({
+                        id: "gps-submit-feedback",
                         title: "Registrando sin coordenadas",
                         description: "La marca se registrará sin GPS y quedará señalada para revisión.",
                         status: "info",
@@ -192,6 +178,7 @@ export function useVisitSubmit({
                     onGpsUpdate?.("ready", location?.accuracy ?? null);
                 } catch (locErr) {
                     const code = locErr?.message || "POSITION_UNAVAILABLE";
+                    const isDenied = code === "PERMISSION_DENIED";
                     lastGpsErrorRef.current = code;
                     void sendDeviceTelemetry("GPS_FAILURE", {
                         code,
@@ -199,33 +186,22 @@ export function useVisitSubmit({
                         storeName: selectedClient?.firstName || null,
                     });
 
-                    if (code === "PERMISSION_DENIED") {
-                        // Permiso denegado: no disfrazar como falta de señal en interiores
-                        lastGpsWarningTimeRef.current = 0;
-                        onGpsUpdate?.("denied", null);
-                        toast({
-                            title: LOCATION_ERRORS.PERMISSION_DENIED.title,
-                            description: LOCATION_ERRORS.PERMISSION_DENIED.description,
-                            status: "error",
-                            duration: 8000,
-                            isClosable: true,
-                            position: "top",
-                        });
-                        finishSubmit();
-                        return;
-                    }
-
-                    // Primer intento fallido por señal/timeout: avisar al usuario para que active GPS o confirme
+                    // Permitir bypass tras aviso (igual que antes): no bloquear nunca al vendedor
+                    // si el navegador/teléfono deja el permiso trabado o sin señal.
                     lastGpsWarningTimeRef.current = Date.now();
-                    onGpsUpdate?.("unavailable", null);
+                    onGpsUpdate?.(isDenied ? "denied" : "unavailable", null);
                     finishSubmit();
 
                     const info = LOCATION_ERRORS[code];
+                    if (toast.isActive("gps-submit-feedback")) {
+                        toast.close("gps-submit-feedback");
+                    }
                     toast({
-                        title: "📍 Enciende tu GPS / Ubicación",
+                        id: "gps-submit-feedback",
+                        title: isDenied ? "Permiso de ubicación desactivado" : "📍 Enciende tu GPS / Ubicación",
                         description:
                             (info?.description || "No se detectaron coordenadas.") +
-                            " Si estás en un local cerrado sin señal, pulsa nuevamente dentro de 30s para registrar sin GPS.",
+                            " Si no puedes activarlo ahora, pulsa nuevamente dentro de 30s para registrar sin GPS (quedará para revisión).",
                         status: "warning",
                         duration: 7000,
                         isClosable: true,
