@@ -106,16 +106,35 @@ export function InAppCameraModal({
 
             let mediaStream = null;
             let lastErr = null;
-            for (const constraints of constraintsList) {
-                try {
-                    mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-                    if (mediaStream) break;
-                } catch (err) {
-                    lastErr = err;
-                    // Si el usuario denegó permiso explícitamente, no insistir con otros constraints
-                    if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
-                        break;
+            const tryAcquire = async () => {
+                for (const constraints of constraintsList) {
+                    try {
+                        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+                        if (stream) return stream;
+                    } catch (err) {
+                        lastErr = err;
+                        // Si el usuario denegó permiso explícitamente, no insistir con otros constraints
+                        if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
+                            break;
+                        }
                     }
+                }
+                return null;
+            };
+
+            mediaStream = await tryAcquire();
+
+            // En Android, al volver rápido de otra app el hardware de cámara puede tardar ~400ms
+            // en liberarse (NotReadableError / AbortError). Reintentar 1 vez antes de caer a nativa.
+            if (
+                !mediaStream &&
+                mountedRef.current &&
+                lastErr?.name !== "NotAllowedError" &&
+                lastErr?.name !== "PermissionDeniedError"
+            ) {
+                await new Promise((r) => setTimeout(r, 450));
+                if (mountedRef.current) {
+                    mediaStream = await tryAcquire();
                 }
             }
 

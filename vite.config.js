@@ -9,18 +9,32 @@ import fs from 'fs'
  * NO contiene títulos, textos ni releaseNotes de modales.
  */
 function autoVersionPlugin() {
+  let currentBuildTime = Date.now();
   return {
     name: 'auto-version-updater',
     apply: 'build',
     buildStart() {
+      currentBuildTime = Date.now();
       try {
         const versionFilePath = path.resolve(__dirname, 'public/version.json');
         const updated = {
-          buildTime: Date.now()
+          buildTime: currentBuildTime
         };
         fs.writeFileSync(versionFilePath, JSON.stringify(updated, null, 2), 'utf-8');
       } catch (err) {
         console.warn('Error al actualizar version.json en build:', err);
+      }
+    },
+    closeBundle() {
+      try {
+        const distSwPath = path.resolve(__dirname, 'dist/sw.js');
+        if (fs.existsSync(distSwPath)) {
+          const swContent = fs.readFileSync(distSwPath, 'utf-8');
+          const stamped = swContent.replace(/__SW_BUILD_VERSION__/g, String(currentBuildTime));
+          fs.writeFileSync(distSwPath, stamped, 'utf-8');
+        }
+      } catch (err) {
+        console.warn('Error al estampar versión en dist/sw.js:', err);
       }
     }
   };

@@ -96,8 +96,21 @@
       });
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js').then((registration) => {
-            setInterval(() => registration.update(), 60 * 60 * 1000); // Check cada hora
+          navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((registration) => {
+            var lastSwCheck = Date.now();
+            var checkSwUpdate = function () {
+              if (navigator.onLine === false) return;
+              var now = Date.now();
+              if (now - lastSwCheck < 60 * 1000) return;
+              lastSwCheck = now;
+              registration.update().catch(function () {});
+            };
+            setInterval(checkSwUpdate, 15 * 60 * 1000);
+            document.addEventListener('visibilitychange', function () {
+              if (document.visibilityState === 'visible') {
+                checkSwUpdate();
+              }
+            });
           }).catch(() => {});
         });
       }

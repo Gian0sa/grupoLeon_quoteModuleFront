@@ -1,25 +1,35 @@
 import { useEffect, useCallback, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { socket } from '../shared/lib/socket';
-import { CAMERA_PENDING_KEY } from '../features/checkinout/utils/checkinSession';
+import { CAMERA_PENDING_KEY, CHECKIN_DRAFT_KEY } from '../features/checkinout/utils/checkinSession';
 
 const LOCAL_STORAGE_KEY = 'autopartes_installed_build_time';
 const LOCAL_STORAGE_VERSION_KEY = 'autopartes_installed_version';
 const CHECK_INTERVAL_MS = 2.5 * 60 * 1000; // Verificación periódica cada 2.5 minutos
-// Pantallas donde recargar destruye trabajo o flujo activo de campo (foto recién tomada, visita o cotización).
-const PROTECTED_PATHS = ['/visitlog', '/newquotes', '/clientebusqueda'];
+// Pantallas donde recargar destruye cotización o historial activo.
+const ALWAYS_PROTECTED_PATHS = ['/newquotes', '/clientebusqueda'];
 
 /**
  * Al volver de la cámara nativa el navegador dispara visibilitychange con la RAM al mínimo.
  * Recargar en ese instante (o sin internet) pierde la foto / lanza ERR_INTERNET_DISCONNECTED.
+ * En /visitlog solo bloqueamos recarga si hay cámara pendiente o borrador activo; si está
+ * limpia, permitimos actualizar la app al volver de otras apps para no quedar en versión vieja.
  */
 const isReloadUnsafe = (path) => {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  const normalized = String(path || '').toLowerCase();
   try {
     if (sessionStorage.getItem(CAMERA_PENDING_KEY)) return true;
-  } catch (_) { /* Storage bloqueado: decidir solo por la ruta. */ }
-  const normalized = String(path || '').toLowerCase();
-  return PROTECTED_PATHS.some((p) => normalized === p || normalized.startsWith(p + '/'));
+    if (
+      (normalized === '/visitlog' || normalized.startsWith('/visitlog/')) &&
+      sessionStorage.getItem(CHECKIN_DRAFT_KEY)
+    ) {
+      return true;
+    }
+  } catch (_) {
+    if (normalized === '/visitlog' || normalized.startsWith('/visitlog/')) return true;
+  }
+  return ALWAYS_PROTECTED_PATHS.some((p) => normalized === p || normalized.startsWith(p + '/'));
 };
 
 /**
@@ -70,19 +80,24 @@ export function useAppUpdater() {
         localStorage.setItem(LOCAL_STORAGE_VERSION_KEY, String(remoteData.version));
       }
 
-      // 2. Activar el Service Worker nuevo. No se purgan las cachés: los chunks llevan hash
-      // y el HTML es network-first, así que borrarlas solo forzaba a re-descargar todo en cada deploy.
+      // 2. Activar el Service Worker nuevo y purgar cachés anteriores para que nunca
+      //    sirva un index.html o chunk obsoleto al volver a la PWA desde otras apps.
       if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
         const registrations = await navigator.serviceWorker.getRegistrations();
         for (const reg of registrations) {
+          await reg.update().catch(() => {});
           if (reg.waiting) {
             reg.waiting.postMessage({ type: 'SKIP_WAITING' });
           }
           if (reg.active) {
+            reg.active.postMessage({ type: 'PURGE_ALL_CACHE' });
             reg.active.postMessage({ type: 'SKIP_WAITING' });
           }
-          await reg.update().catch(() => {});
         }
+      }
+      if (typeof caches !== 'undefined' && caches.keys) {
+        const keys = await caches.keys().catch(() => []);
+        await Promise.all(keys.map((k) => caches.delete(k).catch(() => {})));
       }
 
       // 3. Desconectar socket limpiamente para evitar polling huérfano con error 400
