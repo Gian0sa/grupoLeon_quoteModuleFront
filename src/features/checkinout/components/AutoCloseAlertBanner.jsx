@@ -112,7 +112,7 @@ export function AutoCloseAlertBanner({ lastAutoClosedVisit }) {
               borderRadius="lg"
               fontWeight="700"
               leftIcon={<Icon as={FiList} />}
-              onClick={() => navigate("/my-visits")}
+              onClick={() => navigate("/myVisits")}
             >
               Ver Mis Visitas
             </Button>

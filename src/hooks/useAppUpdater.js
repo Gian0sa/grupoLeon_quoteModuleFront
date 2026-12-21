@@ -5,7 +5,16 @@ import { CAMERA_PENDING_KEY, CHECKIN_DRAFT_KEY } from '../features/checkinout/ut
 
 const LOCAL_STORAGE_KEY = 'autopartes_installed_build_time';
 const LOCAL_STORAGE_VERSION_KEY = 'autopartes_installed_version';
+const LAST_RELOAD_BUILD_KEY = 'autopartes_last_forced_build';
+const LAST_RELOAD_TS_KEY = 'autopartes_last_forced_ts';
+const RELOAD_COOLDOWN_MS = 60 * 1000;
 const CHECK_INTERVAL_MS = 2.5 * 60 * 1000; // Verificación periódica cada 2.5 minutos
+// Build time real incrustado en este bundle JS durante `vite build`
+/* global __APP_BUILD_TIME__ */
+const RUNNING_BUNDLE_BUILD_TIME =
+  typeof __APP_BUILD_TIME__ !== 'undefined' && __APP_BUILD_TIME__
+    ? String(__APP_BUILD_TIME__)
+    : '';
 // Pantallas donde recargar destruye cotización o historial activo.
 const ALWAYS_PROTECTED_PATHS = ['/newquotes', '/clientebusqueda'];
 
@@ -109,8 +118,17 @@ export function useAppUpdater() {
       console.warn('⚠️ [AutoUpdater] Error durante la purga preliminar:', err);
     }
 
-    // 4. Recarga limpia del navegador sin modal ni botones
+    // 4. Recarga limpia con cache-busting (_v=) para saltarse caché HTTP heurística de Nginx
     if (typeof window !== 'undefined') {
+      try {
+        const targetBuild = String(remoteData?.buildTime || Date.now());
+        sessionStorage.setItem(LAST_RELOAD_BUILD_KEY, targetBuild);
+        sessionStorage.setItem(LAST_RELOAD_TS_KEY, String(Date.now()));
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('_v', targetBuild);
+        window.location.replace(nextUrl.toString());
+        return;
+      } catch (_) {}
       window.location.reload();
     }
   }, []);
@@ -135,31 +153,52 @@ export function useAppUpdater() {
       if (!response.ok) return;
 
       const remoteData = await response.json();
+      const remoteBuildStr = remoteData?.buildTime ? String(remoteData.buildTime) : '';
       const installedBuildTime = localStorage.getItem(LOCAL_STORAGE_KEY);
       const installedVersion = localStorage.getItem(LOCAL_STORAGE_VERSION_KEY);
 
-      // Si es la primera vez que abre la app en este celular/navegador, registramos su versión actual
-      if (!installedBuildTime) {
-        localStorage.setItem(LOCAL_STORAGE_KEY, String(remoteData.buildTime || Date.now()));
-        localStorage.setItem(LOCAL_STORAGE_VERSION_KEY, remoteData.version || '2.4.0');
-        return;
+      // Si tenemos el buildTime real incrustado en este bundle JS, comparamos contra la
+      // verdad en memoria (nunca confiamos solo en localStorage, que pudo quedar desfasado
+      // si Nginx devolvió index.html cacheado).
+      let isNewerBuild = false;
+      if (RUNNING_BUNDLE_BUILD_TIME && remoteBuildStr) {
+        isNewerBuild = remoteBuildStr !== RUNNING_BUNDLE_BUILD_TIME;
+        if (!isNewerBuild) {
+          localStorage.setItem(LOCAL_STORAGE_KEY, RUNNING_BUNDLE_BUILD_TIME);
+        }
+      } else {
+        if (!installedBuildTime) {
+          localStorage.setItem(LOCAL_STORAGE_KEY, remoteBuildStr || String(Date.now()));
+          localStorage.setItem(LOCAL_STORAGE_VERSION_KEY, remoteData.version || '2.4.0');
+          return;
+        }
+        isNewerBuild = Boolean(remoteBuildStr && Number(remoteBuildStr) > Number(installedBuildTime));
       }
 
-      const isNewerBuild = remoteData.buildTime && Number(remoteData.buildTime) > Number(installedBuildTime);
       const isNewerVersion = remoteData.version && installedVersion && remoteData.version !== installedVersion;
 
       if (isNewerBuild || isNewerVersion) {
+        // Guardia anti-bucle: si ya intentamos recargar a este build hace < 60s, esperar
+        try {
+          const lastForcedBuild = sessionStorage.getItem(LAST_RELOAD_BUILD_KEY);
+          const lastForcedTs = Number(sessionStorage.getItem(LAST_RELOAD_TS_KEY) || 0);
+          if (lastForcedBuild && lastForcedBuild === remoteBuildStr && Date.now() - lastForcedTs < RELOAD_COOLDOWN_MS) {
+            return;
+          }
+        } catch (_) {}
+
         if (pendingUpdateRef.current && pendingUpdateRef.current.buildTime === remoteData.buildTime) {
           return;
         }
-        console.log('🚀 [AutoUpdater] Nueva versión detectada en servidor:', remoteData.version || '2.4.0');
+        console.log('🚀 [AutoUpdater] Nueva versión detectada en servidor:', remoteBuildStr || remoteData.version || 'latest');
 
         const currentPath = locationRef.current;
         const isLoginPage = currentPath === '/' || currentPath === '/login';
 
-        // 🟢 Criterio 1: Si está en el Login, recarga inmediata y transparente
-        if (isLoginPage) {
-          console.log('🟢 [AutoUpdater] En pantalla de Login. Aplicando refresh transparente de inmediato...');
+        // 🟢 Criterio 1: Si está en el Login o en pantalla segura (incluido /visitLog limpio sin borrador/cámara),
+        // aplicar refresh inmediato para no ejecutar nunca el bundle antiguo tras un deploy.
+        if (isLoginPage || !isReloadUnsafe(currentPath)) {
+          console.log('🟢 [AutoUpdater] Pantalla segura con bundle obsoleto. Aplicando refresh limpio...');
           performCleanReload(remoteData);
           return;
         }
