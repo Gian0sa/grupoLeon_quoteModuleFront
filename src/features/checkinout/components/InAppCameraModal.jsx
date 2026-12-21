@@ -34,7 +34,9 @@ export function InAppCameraModal({
     const streamRef = useRef(null);
     const mountedRef = useRef(false);
     const startTokenRef = useRef(0);
+    const startingSinceRef = useRef(0);
     const resumeTimerRef = useRef(null);
+    const readyWatchRef = useRef(null);
     const facingModeRef = useRef("environment");
     const onCloseRef = useRef(onClose);
     const onCaptureRef = useRef(onCapture);
@@ -54,6 +56,10 @@ export function InAppCameraModal({
         if (resumeTimerRef.current) {
             clearTimeout(resumeTimerRef.current);
             resumeTimerRef.current = null;
+        }
+        if (readyWatchRef.current) {
+            clearInterval(readyWatchRef.current);
+            readyWatchRef.current = null;
         }
         const stream = streamRef.current;
         streamRef.current = null;
@@ -90,35 +96,61 @@ export function InAppCameraModal({
     const startStream = useCallback(
         async (requestedFacing) => {
             const myToken = ++startTokenRef.current;
+            startingSinceRef.current = Date.now();
             stopStream();
             setIsStarting(true);
             setCameraError(null);
 
             if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
                 setIsStarting(false);
-                setCameraError("Este navegador no soporta cámara integrada. Puedes usar la cámara del celular abajo.");
+                const msg =
+                    typeof window !== "undefined" && window.isSecureContext === false
+                        ? "La cámara integrada requiere abrir el sistema por HTTPS seguro."
+                        : "Este navegador no expone acceso directo de cámara. Toca «Reintentar cámara» o «Usar cámara del celular».";
+                setCameraError(msg);
                 return;
             }
 
-            const constraintsList = [
-                {
-                    audio: false,
-                    video: {
-                        facingMode: { ideal: requestedFacing },
-                        width: { ideal: 1280, max: 1600 },
-                        height: { ideal: 960, max: 1200 },
+            // En dispositivos gama baja / 2-4 GB RAM (ej. Redmi 9C), pedir primero 800x600
+            // acelera la apertura del sensor MIUI y evita consumo excesivo de RAM YUV.
+            const { maxDimension } = getDeviceQualityProfile();
+            const isLowRamProfile = maxDimension <= 640;
+
+            const constraintsList = isLowRamProfile
+                ? [
+                    {
+                        audio: false,
+                        video: {
+                            facingMode: { ideal: requestedFacing },
+                            width: { ideal: 800, max: 1280 },
+                            height: { ideal: 600, max: 960 },
+                        },
                     },
-                },
-                {
-                    audio: false,
-                    video: {
-                        facingMode: requestedFacing,
-                        width: { ideal: 800 },
-                        height: { ideal: 600 },
+                    {
+                        audio: false,
+                        video: { facingMode: requestedFacing },
                     },
-                },
-                { audio: false, video: true },
-            ];
+                    { audio: false, video: true },
+                ]
+                : [
+                    {
+                        audio: false,
+                        video: {
+                            facingMode: { ideal: requestedFacing },
+                            width: { ideal: 1280, max: 1600 },
+                            height: { ideal: 960, max: 1200 },
+                        },
+                    },
+                    {
+                        audio: false,
+                        video: {
+                            facingMode: requestedFacing,
+                            width: { ideal: 800 },
+                            height: { ideal: 600 },
+                        },
+                    },
+                    { audio: false, video: true },
+                ];
 
             let mediaStream = null;
             let lastErr = null;
@@ -201,6 +233,25 @@ export function InAppCameraModal({
                     (videoEl.readyState >= 2 || videoEl.videoWidth > 0)
                 ) {
                     setVideoReady(true);
+                } else {
+                    // Respaldo MIUI/Chrome: verificar dimensiones hasta 2.5s por si omite eventos
+                    let polls = 0;
+                    readyWatchRef.current = setInterval(() => {
+                        polls += 1;
+                        if (!mountedRef.current || startTokenRef.current !== myToken) {
+                            clearInterval(readyWatchRef.current);
+                            readyWatchRef.current = null;
+                            return;
+                        }
+                        if (videoEl.videoWidth > 0 && videoEl.readyState >= 2) {
+                            setVideoReady(true);
+                            clearInterval(readyWatchRef.current);
+                            readyWatchRef.current = null;
+                        } else if (polls >= 18) {
+                            clearInterval(readyWatchRef.current);
+                            readyWatchRef.current = null;
+                        }
+                    }, 150);
                 }
             }
         },
@@ -229,9 +280,17 @@ export function InAppCameraModal({
         // automáticamente la cámara integrada al volver (SIN cerrar ni saltar a cámara nativa).
         const handleVisibility = () => {
             if (document.visibilityState === "hidden") {
+                // Evitar cortar si MIUI está mostrando brevemente el diálogo nativo de permiso
+                const msSinceStart = Date.now() - startingSinceRef.current;
+                if (!streamRef.current && msSinceStart < 2500) {
+                    return;
+                }
                 startTokenRef.current += 1;
                 stopStream();
             } else if (document.visibilityState === "visible" && mountedRef.current) {
+                if (streamRef.current && videoRef.current?.srcObject) {
+                    return;
+                }
                 if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
                 resumeTimerRef.current = setTimeout(() => {
                     resumeTimerRef.current = null;

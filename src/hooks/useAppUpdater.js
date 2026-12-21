@@ -134,11 +134,26 @@ export function useAppUpdater() {
   }, []);
 
   /**
-   * Consulta el archivo /version.json sin usar caché de red
+   * Consulta el archivo /version.json sin usar caché de red.
+   * `allowReloadWithDraft`: usado al seleccionar un cliente en /visitLog (antes de tomar foto)
+   * para asegurar la versión más reciente sin perder al cliente elegido.
    */
-  const checkForUpdates = useCallback(async () => {
+  const checkForUpdates = useCallback(async ({ allowReloadWithDraft = false, onBeforeReload = null } = {}) => {
     if (checkingRef.current) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    // Si ya había una actualización pendiente y el caller autoriza recarga segura conservando borrador
+    if (allowReloadWithDraft && pendingUpdateRef.current) {
+      let hasCameraPending = false;
+      try { hasCameraPending = Boolean(sessionStorage.getItem(CAMERA_PENDING_KEY)); } catch (_) {}
+      if (!hasCameraPending) {
+        const updateToApply = pendingUpdateRef.current;
+        pendingUpdateRef.current = null;
+        try { onBeforeReload?.(); } catch (_) {}
+        performCleanReload(updateToApply);
+        return;
+      }
+    }
 
     checkingRef.current = true;
     try {
@@ -199,8 +214,22 @@ export function useAppUpdater() {
         // aplicar refresh inmediato para no ejecutar nunca el bundle antiguo tras un deploy.
         if (isLoginPage || !isReloadUnsafe(currentPath)) {
           console.log('🟢 [AutoUpdater] Pantalla segura con bundle obsoleto. Aplicando refresh limpio...');
+          try { onBeforeReload?.(); } catch (_) {}
           performCleanReload(remoteData);
           return;
+        }
+
+        // 🟢 Criterio 1.5: Al seleccionar cliente en /visitLog (sin foto ni cámara pendiente),
+        // guardar borrador del cliente y aplicar refresh ahora antes de abrir cámara.
+        if (allowReloadWithDraft && (currentPath.toLowerCase().startsWith('/visitlog'))) {
+          let hasCameraPending = false;
+          try { hasCameraPending = Boolean(sessionStorage.getItem(CAMERA_PENDING_KEY)); } catch (_) {}
+          if (!hasCameraPending) {
+            console.log('🟢 [AutoUpdater] Cliente seleccionado con versión nueva disponible. Refrescando preservando cliente...');
+            try { onBeforeReload?.(); } catch (_) {}
+            performCleanReload(remoteData);
+            return;
+          }
         }
 
         // 🟢 Criterio 2: Si el usuario acaba de desbloquear el teléfono o volver a la app
@@ -287,10 +316,14 @@ export function useAppUpdater() {
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    // 4. Señal remota por WebSocket
-    const handleRemoteSignal = () => {
-      console.log('⚡ [AutoUpdater] Señal de actualización remota recibida.');
-      checkForUpdates();
+    // 4. Señal remota por WebSocket o verificación explícita al seleccionar cliente
+    const handleRemoteSignal = (event) => {
+      const detail = event?.detail || {};
+      console.log('⚡ [AutoUpdater] Verificación de versión solicitada.');
+      checkForUpdates({
+        allowReloadWithDraft: Boolean(detail.allowReloadWithDraft),
+        onBeforeReload: typeof detail.onBeforeReload === 'function' ? detail.onBeforeReload : null,
+      });
     };
     window.addEventListener('app:check_updates_now', handleRemoteSignal);
 

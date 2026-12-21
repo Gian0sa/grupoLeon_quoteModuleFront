@@ -358,6 +358,36 @@ export default function VisitLogPage() {
         persistDraft();
     }, [selectedClient, initialClientData, inputValue, visitPurpose, persistDraft]);
 
+    // Al seleccionar un cliente (y antes de tomar fotografía), asegurar caché limpia y última
+    // versión de la app conservando el borrador del cliente, evitando saltos a flujos viejos.
+    const lastCheckedClientKeyRef = useRef("");
+    useEffect(() => {
+        if (hasActiveCheckIn || !selectedClient || image) {
+            if (!selectedClient) lastCheckedClientKeyRef.current = "";
+            return;
+        }
+        const clientKey = String(
+            selectedClient.sapCode || selectedClient.cardCode || selectedClient.id || selectedClient.firstName || ""
+        );
+        if (!clientKey || lastCheckedClientKeyRef.current === clientKey) return;
+        lastCheckedClientKeyRef.current = clientKey;
+
+        try {
+            queryClient.removeQueries({ type: "inactive" });
+        } catch (_) {}
+
+        if (typeof window !== "undefined") {
+            window.dispatchEvent(
+                new CustomEvent("app:check_updates_now", {
+                    detail: {
+                        allowReloadWithDraft: true,
+                        onBeforeReload: persistDraft,
+                    },
+                })
+            );
+        }
+    }, [hasActiveCheckIn, selectedClient, image, queryClient, persistDraft]);
+
     useEffect(() => {
         const saveWhenHidden = () => {
             if (document.visibilityState === "hidden") persistDraft();

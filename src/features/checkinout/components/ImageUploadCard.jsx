@@ -26,16 +26,11 @@ import {
 } from "react-icons/fi";
 import { InAppCameraModal } from "./InAppCameraModal";
 
-const canUseInAppCamera = () =>
-    typeof navigator !== "undefined" &&
-    typeof navigator.mediaDevices?.getUserMedia === "function" &&
-    typeof window !== "undefined" &&
-    window.isSecureContext !== false;
-
 /**
  * ImageUploadCard
- * Componente exclusivo de Cámara en vivo (Check-In) con optimización universal de memoria.
- * Requiere toma de fotografía en tiempo real para validar la presencia del vendedor en el cliente.
+ * Componente exclusivo de Cámara integrada en vivo (Check-In) con optimización de RAM.
+ * Nunca redirige automáticamente a la cámara nativa del celular: la cámara nativa solo se
+ * abre si el usuario pulsa manualmente "Usar cámara del celular" dentro del modal.
  */
 export function ImageUploadCard({
     image,
@@ -90,8 +85,8 @@ export function ImageUploadCard({
 
     const handleTakePhotoClick = () => {
         if (isProcessingImage) return;
-        // Preferir cámara integrada en la misma pestaña para evitar cierres por "Memoria insuficiente" (Android LMK)
-        if (typeof onDirectImage === "function" && canUseInAppCamera()) {
+        // Siempre usar cámara integrada para evitar saltos inesperados a la cámara principal del celular.
+        if (typeof onDirectImage === "function") {
             setIsInAppCameraOpen(true);
             return;
         }
