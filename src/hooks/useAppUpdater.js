@@ -75,6 +75,11 @@ export function useAppUpdater() {
       return;
     }
     isReloadingRef.current = true;
+    const targetBuild = String(remoteData?.buildTime || Date.now());
+    try {
+      sessionStorage.setItem(LAST_RELOAD_BUILD_KEY, targetBuild);
+      sessionStorage.setItem(LAST_RELOAD_TS_KEY, String(Date.now()));
+    } catch (_) {}
 
     console.log('🔄 [AutoUpdater] Ejecutando refresh limpio y automático hacia versión:', remoteData?.version);
 
@@ -91,7 +96,7 @@ export function useAppUpdater() {
 
       // 2. Activar el Service Worker nuevo y purgar cachés anteriores para que nunca
       //    sirva un index.html o chunk obsoleto al volver a la PWA desde otras apps.
-      if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+      if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
         const registrations = await navigator.serviceWorker.getRegistrations();
         for (const reg of registrations) {
           await reg.update().catch(() => {});
@@ -121,9 +126,6 @@ export function useAppUpdater() {
     // 4. Recarga limpia con cache-busting (_v=) para saltarse caché HTTP heurística de Nginx
     if (typeof window !== 'undefined') {
       try {
-        const targetBuild = String(remoteData?.buildTime || Date.now());
-        sessionStorage.setItem(LAST_RELOAD_BUILD_KEY, targetBuild);
-        sessionStorage.setItem(LAST_RELOAD_TS_KEY, String(Date.now()));
         const nextUrl = new URL(window.location.href);
         nextUrl.searchParams.set('_v', targetBuild);
         window.location.replace(nextUrl.toString());
@@ -207,9 +209,13 @@ export function useAppUpdater() {
         }
         console.log('🚀 [AutoUpdater] Nueva versión detectada en servidor:', remoteBuildStr || remoteData.version || 'latest');
 
+        let hasCameraPending = false;
+        try {
+          hasCameraPending = Boolean(sessionStorage.getItem(CAMERA_PENDING_KEY));
+        } catch (_) {}
         const currentPath = locationRef.current;
-      const isProtected = isReloadUnsafe(currentPath);
-      const isPendingOnly = isProtected && !allowReloadWithDraft;
+        const isProtected = isReloadUnsafe(currentPath);
+        const isPendingOnly = hasCameraPending || (isProtected && !allowReloadWithDraft);
 
       // En Login o pantalla segura (o al seleccionar cliente en /visitLog), actualizar al instante.
       if (!isPendingOnly) {
@@ -262,10 +268,51 @@ export function useAppUpdater() {
    * Monitoreo de eventos: visibilidad, periodicidad y WebSocket
    */
   useEffect(() => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const healLegacyServiceWorker = async () => {
+      if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const expectedToken = RUNNING_BUNDLE_BUILD_TIME
+        ? `v=${encodeURIComponent(String(RUNNING_BUNDLE_BUILD_TIME))}`
+        : '';
+      if (!expectedToken) return;
 
-    // 1. Verificación inicial al cargar
-    checkForUpdates();
+      try {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        for (const reg of regs) {
+          const activeUrl = reg?.active?.scriptURL || '';
+          const waitingUrl = reg?.waiting?.scriptURL || '';
+          const hasMatchingActive = Boolean(activeUrl && activeUrl.includes(expectedToken));
+          const hasMatchingWaiting = Boolean(waitingUrl && waitingUrl.includes(expectedToken));
+
+          if (!hasMatchingActive) {
+            const expectedCacheName = `autopartes-pwa-v20-${String(RUNNING_BUNDLE_BUILD_TIME)}`;
+            if (typeof caches !== 'undefined' && caches.keys) {
+              const keys = await caches.keys();
+              await Promise.all(
+                keys.filter((k) => k !== expectedCacheName).map((k) => caches.delete(k).catch(() => {}))
+              );
+            }
+            reg.active?.postMessage({ type: 'PURGE_ALL_CACHE', keepCache: expectedCacheName });
+            if (reg.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+            if (!hasMatchingWaiting) {
+              await reg.update().catch(() => {});
+            }
+          } else if (reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+        }
+      } catch {
+        // Silencioso si el navegador restringe acceso a Service Worker / Storage
+      }
+    };
+
+    // 1. Verificación inicial al cargar (solo si hay red, SIN cancelar el registro de listeners)
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      checkForUpdates();
+      healLegacyServiceWorker();
+    }
 
     // 2. Verificación periódica en segundo plano
     const interval = setInterval(() => {
@@ -303,6 +350,13 @@ export function useAppUpdater() {
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
+    // 3b. Al recuperar señal móvil o despertar la radio tras arranque en frío
+    const handleOnline = () => {
+      checkForUpdates();
+      healLegacyServiceWorker();
+    };
+    window.addEventListener('online', handleOnline);
+
     // 4. Señal remota por WebSocket o verificación explícita al seleccionar cliente
     const handleRemoteSignal = (event) => {
       const detail = event?.detail || {};
@@ -328,6 +382,7 @@ export function useAppUpdater() {
     return () => {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
       window.removeEventListener('app:check_updates_now', handleRemoteSignal);
       if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
       delete window.__triggerAppUpdateMock;

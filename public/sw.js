@@ -1,4 +1,4 @@
-const CACHE_NAME = 'autopartes-pwa-v19-__SW_BUILD_VERSION__';
+const CACHE_NAME = 'autopartes-pwa-v20-__SW_BUILD_VERSION__';
 const MAX_STATIC_CACHE_ENTRIES = 80;
 const APP_SHELL_KEY = '/index.html';
 
@@ -118,9 +118,14 @@ self.addEventListener('message', (event) => {
     self.skipWaiting();
   }
   if (event.data && event.data.type === 'PURGE_ALL_CACHE') {
+    const keepCache = event.data.keepCache ? String(event.data.keepCache) : '';
     event.waitUntil(
       caches.keys().then((keys) =>
-        Promise.all(keys.map((key) => caches.delete(key)))
+        Promise.all(
+          keys
+            .filter((key) => !keepCache || key !== keepCache)
+            .map((key) => caches.delete(key))
+        )
       ).then(() => {
         if (event.ports && event.ports[0]) {
           event.ports[0].postMessage({ success: true });
@@ -196,10 +201,12 @@ self.addEventListener('fetch', (event) => {
 
             if (networkResponse && networkResponse.status === 200) {
               const responseToCache = networkResponse.clone();
-              caches.open(CACHE_NAME).then(async (cache) => {
-                await cache.put(request, responseToCache);
-                trimCache(CACHE_NAME, MAX_STATIC_CACHE_ENTRIES);
-              });
+              caches.open(CACHE_NAME)
+                .then(async (cache) => {
+                  await cache.put(request, responseToCache);
+                  trimCache(CACHE_NAME, MAX_STATIC_CACHE_ENTRIES);
+                })
+                .catch(() => {});
             }
             return networkResponse;
           });
@@ -216,28 +223,40 @@ self.addEventListener('fetch', (event) => {
   }
 
   // 4. Navegación principal (HTML): Network-First sin HTTP cache para evitar index.html obsoleto.
-  //    Reintenta 1 vez (400ms) por si la radio móvil despertaba al volver de otra app, y cachea
-  //    SOLO una copia canónica (APP_SHELL_KEY) para que jamás queden rutas con HTML viejo.
+  //    Reintenta hasta 2 veces (350ms y 800ms) por si la radio móvil despertaba al volver de otra app,
+  //    salta de inmediato a APP_SHELL_KEY si el equipo está offline, y cachea SOLO una copia canónica.
   if (request.mode === 'navigate') {
-    const fetchFreshHtml = () =>
-      fetch(request, { cache: 'no-store' }).then((res) => {
-        const ct = (res?.headers?.get('content-type') || '').toLowerCase();
-        if (!res || res.status !== 200 || !ct.includes('text/html')) {
-          throw new Error('INVALID_HTML_RESPONSE');
-        }
-        return res;
-      });
+    const isOfflineNow = () =>
+      typeof self !== 'undefined' && self.navigator && self.navigator.onLine === false;
+
+    const fetchFreshHtml = (attempt = 0) => {
+      if (isOfflineNow()) {
+        return Promise.reject(new Error('OFFLINE_FAST_PATH'));
+      }
+      return fetch(request, { cache: 'no-store' })
+        .then((res) => {
+          const ct = (res?.headers?.get('content-type') || '').toLowerCase();
+          if (!res || res.status !== 200 || !ct.includes('text/html')) {
+            throw new Error('INVALID_HTML_RESPONSE');
+          }
+          return res;
+        })
+        .catch((err) => {
+          if (isOfflineNow() || attempt >= 2) throw err;
+          const delayMs = attempt === 0 ? 350 : 800;
+          return new Promise((resolve) => setTimeout(resolve, delayMs)).then(() =>
+            fetchFreshHtml(attempt + 1)
+          );
+        });
+    };
 
     event.respondWith(
-      fetchFreshHtml()
-        .catch(() =>
-          new Promise((resolve) => setTimeout(resolve, 400)).then(() => fetchFreshHtml())
-        )
+      fetchFreshHtml(0)
         .then((networkResponse) => {
           const responseForShell = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(APP_SHELL_KEY, responseForShell);
-          });
+          caches.open(CACHE_NAME)
+            .then((cache) => cache.put(APP_SHELL_KEY, responseForShell))
+            .catch(() => {});
           return networkResponse;
         })
         .catch(async () => {
