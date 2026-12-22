@@ -457,3 +457,48 @@ test("vendor ownership remains stable when numeric login codes reload as strings
     assert.equal(api.getCheckinDraftOwner("seller-1", 26), api.getCheckinDraftOwner("seller-1", "26"));
     assert.notEqual(api.getCheckinDraftOwner("seller-1", 26), api.getCheckinDraftOwner("seller-2", 26));
 });
+test("pre-optimized in_app_camera capture bypasses compressImage and revokes preview cleanly", async () => {
+    let compressCalls = 0;
+    const harness = uploadHarness(async () => {
+        compressCalls++;
+        return new File(["recompressed"], "recompressed.jpg", { type: "image/jpeg" });
+    });
+    harness.render();
+    const inAppPhoto1 = new File(["jpeg-bytes-1"], "checkin_1.jpg", { type: "image/jpeg" });
+    inAppPhoto1.captureSource = "in_app_camera";
+    inAppPhoto1.optimizedInfo = { profile: "HD Optimizado (800px) (Cámara rápida)", width: 800, height: 600, sizeKB: 42, captureSource: "in_app_camera" };
+    await harness.api.setDirectImage(inAppPhoto1);
+    harness.render();
+    assert.equal(compressCalls, 0);
+    assert.equal(harness.api.image, inAppPhoto1);
+    assert.deepEqual(harness.api.imageInfo, inAppPhoto1.optimizedInfo);
+    assert.equal(harness.api.imagePreview, "blob:0");
+
+    const inAppPhoto2 = new File(["jpeg-bytes-2"], "checkin_2.jpg", { type: "image/jpeg" });
+    inAppPhoto2.captureSource = "in_app_camera";
+    inAppPhoto2.optimizedInfo = { profile: "HD Optimizado (800px) (Cámara rápida)", width: 600, height: 800, sizeKB: 38, captureSource: "in_app_camera" };
+    await harness.api.setDirectImage(inAppPhoto2);
+    harness.render();
+    assert.equal(compressCalls, 0);
+    assert.deepEqual(harness.revoked, ["blob:0"]);
+
+    harness.api.resetImage();
+    harness.render();
+    harness.unmount();
+    assert.deepEqual(harness.revoked, ["blob:0", "blob:1"]);
+});
+test("isQuoteLocksRouteActive disables active-locks sync on field routes and enables on quote routes", () => {
+    const loaded = load("src/features/quotes/services/quoteLockService.js", {}, [
+        ['import { socket } from "../../../shared/lib/socket";', "const socket = { off() {}, on() {} };"],
+        ['import { checkIsAdmin, canForceUnlockQuote } from "../../../shared/utils/permissions";', "const checkIsAdmin = () => false; const canForceUnlockQuote = () => false;"],
+        ['import { useAuthStore } from "../../../features/auth/stores/useAuthStore";', "const useAuthStore = { getState: () => ({}) };"],
+        ['import { axiosInstance } from "../../../shared/lib/axiosInstance";', "const axiosInstance = { get: async () => ({ data: {} }) };"],
+    ]);
+    const check = loaded.api.isQuoteLocksRouteActive;
+    for (const fieldRoute of ["/visitLog", "/myVisits", "/entrada", "/clienteBusqueda", "/productsPriceList"]) {
+        assert.equal(check(fieldRoute), false, `Expected false for ${fieldRoute}`);
+    }
+    for (const quoteRoute of ["/quotes", "/approvals", "/new-quote"]) {
+        assert.equal(check(quoteRoute), true, `Expected true for ${quoteRoute}`);
+    }
+});

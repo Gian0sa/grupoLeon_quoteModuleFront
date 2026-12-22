@@ -1,4 +1,4 @@
-const CACHE_NAME = 'autopartes-pwa-v17';
+const CACHE_NAME = 'autopartes-pwa-v18-__SW_BUILD_VERSION__';
 const MAX_STATIC_CACHE_ENTRIES = 80;
 const APP_SHELL_KEY = '/index.html';
 
@@ -215,25 +215,33 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 4. Navegación principal (HTML): Network-First sin HTTP cache para evitar index.html obsoleto
+  // 4. Navegación principal (HTML): Network-First sin HTTP cache para evitar index.html obsoleto.
+  //    Reintenta 1 vez (400ms) por si la radio móvil despertaba al volver de otra app, y cachea
+  //    SOLO una copia canónica (APP_SHELL_KEY) para que jamás queden rutas con HTML viejo.
   if (request.mode === 'navigate') {
+    const fetchFreshHtml = () =>
+      fetch(request, { cache: 'no-store' }).then((res) => {
+        const ct = (res?.headers?.get('content-type') || '').toLowerCase();
+        if (!res || res.status !== 200 || !ct.includes('text/html')) {
+          throw new Error('INVALID_HTML_RESPONSE');
+        }
+        return res;
+      });
+
     event.respondWith(
-      fetch(request, { cache: 'no-store' })
+      fetchFreshHtml()
+        .catch(() =>
+          new Promise((resolve) => setTimeout(resolve, 400)).then(() => fetchFreshHtml())
+        )
         .then((networkResponse) => {
-          const contentType = (networkResponse?.headers?.get('content-type') || '').toLowerCase();
-          if (networkResponse && networkResponse.status === 200 && contentType.includes('text/html')) {
-            const responseForRoute = networkResponse.clone();
-            const responseForShell = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(request, responseForRoute);
-              cache.put(APP_SHELL_KEY, responseForShell);
-            });
-          }
+          const responseForShell = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(APP_SHELL_KEY, responseForShell);
+          });
           return networkResponse;
         })
         .catch(async () => {
           const cachedHtml =
-            (await caches.match(request)) ||
             (await caches.match(APP_SHELL_KEY)) ||
             (await caches.match('/'));
           if (cachedHtml) return cachedHtml;

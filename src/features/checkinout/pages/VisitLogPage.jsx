@@ -7,9 +7,12 @@ import { useActiveVisitByVendor } from "../../checkinout/hooks/queries/visitLogQ
 
 import { VisitLogHeader } from "../components/VisitLogHeader";
 import { ActiveVisitAlert } from "../components/ActiveVisitAlert";
+import { AutoCloseAlertBanner } from "../components/AutoCloseAlertBanner";
 import { VendorCard } from "../components/VendorCard";
 import { ClientSearchCard } from "../components/ClientSearchCard";
 import { ImageUploadCard } from "../components/ImageUploadCard";
+import { VisitPurposeModal } from "../components/VisitPurposeModal";
+import { CheckOutOutcomeModal } from "../components/CheckOutOutcomeModal";
 import { VisitActionButtons } from "../components/VisitActionButtons";
 import SyncQueueStatus from "../components/SyncQueueStatus";
 
@@ -23,12 +26,14 @@ import { useDisclosure, useToast } from "@chakra-ui/react";
 import { NewClientModal } from "../components/NewClientModal";
 import EditBusinessPartnerModal from "../../clients/components/EditBusinessPartnerModal";
 import { fetchClientSapProfile } from "../../clients/services/clientService";
+import { useClientCommercialStatus } from "../../clients/hooks/queries/clientQueries";
 import { detectSellerContactInClient } from "../../clients/utils/sellerContactDetector";
 import { mergeUpdatedSapProfileIntoClient } from "../../clients/utils/clientUpdateDiff";
 import { adaptClientFromApi } from "../../clients/adapters/clientAdapter";
 import { getLocation, checkGpsPermissionState } from "../utils/deviceUtils";
 import { getCheckinDraftOwner, readCheckinDraft, saveCheckinDraft, clearCheckinDraft, consumeCameraRecovery } from "../utils/checkinSession";
 import { sendDeviceTelemetry } from "../services/telemetryService";
+import { buildCommercialStatusFromVisit, buildLocalProspectStatus } from "../utils/visitMetadata";
 
 export default function VisitLogPage() {
     const { username, salesEmployeeCode } = useAuthStore();
@@ -40,6 +45,19 @@ export default function VisitLogPage() {
     const draftSnapshotRef = useRef(null);
     const draftCompletedRef = useRef(false);
     const { isOpen, onOpen, onClose } = useDisclosure();
+    const {
+        isOpen: isPurposeModalOpen,
+        onOpen: onOpenPurposeModal,
+        onClose: onClosePurposeModal,
+    } = useDisclosure();
+    const {
+        isOpen: isCheckOutModalOpen,
+        onOpen: onOpenCheckOutModal,
+        onClose: onCloseCheckOutModal,
+    } = useDisclosure();
+    const [visitPurpose, setVisitPurpose] = useState(
+        () => restoredDraft?.visitPurpose || "VENTAS"
+    );
     const [isEditClientModalOpen, setIsEditClientModalOpen] = useState(false);
     const lastAlertedSapCodeRef = useRef("");
     const queryClient = useQueryClient();
@@ -65,6 +83,7 @@ export default function VisitLogPage() {
 
     const activeVisit = activeVisitData?.visit || null;
     const hasActiveCheckIn = activeVisitData?.active || false;
+    const lastAutoClosedVisit = activeVisitData?.lastAutoClosedVisit || null;
 
     const {
         inputValue,
@@ -119,6 +138,39 @@ export default function VisitLogPage() {
             ? selectedClient.sapCode
             : null;
 
+    const selectedSapCodeForStatus = (() => {
+        const code = hasActiveCheckIn
+            ? activeVisit?.sapCode || selectedClient?.sapCode || selectedClient?.cardCode || ""
+            : selectedClient?.type === "SAP"
+                ? selectedClient?.sapCode || ""
+                : "";
+        const clean = String(code || "").trim();
+        return clean && !clean.toUpperCase().startsWith("CL-TEMP") ? clean : null;
+    })();
+
+    const isSelectedClientProspect = Boolean(
+        selectedClient &&
+        (selectedClient.type === "NEW" ||
+            selectedClient.type === "NEW_TEMP" ||
+            selectedClient.isTemporary ||
+            String(selectedClient.sapCode || "").toUpperCase().startsWith("CL-TEMP") ||
+            Boolean(selectedClient.newClientId))
+    );
+
+    const {
+        commercialStatus: sapCommercialStatus,
+        isLoading: isLoadingCommercialStatus,
+    } = useClientCommercialStatus(selectedSapCodeForStatus, {
+        enabled: Boolean(selectedSapCodeForStatus),
+    });
+
+    const effectiveCommercialStatus = useMemo(() => {
+        if (sapCommercialStatus) return sapCommercialStatus;
+        if (isSelectedClientProspect) return buildLocalProspectStatus();
+        if (hasActiveCheckIn && activeVisit) return buildCommercialStatusFromVisit(activeVisit);
+        return null;
+    }, [sapCommercialStatus, isSelectedClientProspect, hasActiveCheckIn, activeVisit]);
+
     const { data: sapProfileResponse } = useQuery({
         queryKey: ["clientSapProfile", selectedSapCodeForCheckIn],
         queryFn: () => fetchClientSapProfile(selectedSapCodeForCheckIn),
@@ -167,10 +219,14 @@ export default function VisitLogPage() {
 
     useEffect(() => {
         isMountedRef.current = true;
+        // Liberar inmediatamente queries inactivas pesadas (ej. promotions 280 KB / priceList) al entrar a Registro de Visita
+        try {
+            queryClient.removeQueries({ type: "inactive" });
+        } catch (_) {}
         return () => {
             isMountedRef.current = false;
         };
-    }, []);
+    }, [queryClient]);
 
     const handleGpsUpdate = useCallback((status, accuracy = null) => {
         if (!isMountedRef.current) return;
@@ -192,7 +248,7 @@ export default function VisitLogPage() {
                     return;
                 }
             }
-            const loc = await getLocation();
+            const loc = await getLocation({ forceFresh: manual });
             if (!isMountedRef.current) return;
             setGpsStatus("ready");
             setGpsAccuracy(loc?.accuracy ?? null);
@@ -289,6 +345,7 @@ export default function VisitLogPage() {
     draftSnapshotRef.current = {
         owner: draftOwner, selectedClient, initialClientData, inputValue,
         visitType: hasActiveCheckIn ? "OUT" : "IN",
+        visitPurpose: selectedClient || visitPurpose !== "VENTAS" ? visitPurpose : "",
         // La vista actual no tiene un campo de comentario editable.
         comment: restoredDraft?.comment || "",
     };
@@ -299,7 +356,37 @@ export default function VisitLogPage() {
     useEffect(() => {
         draftCompletedRef.current = false;
         persistDraft();
-    }, [selectedClient, initialClientData, inputValue, persistDraft]);
+    }, [selectedClient, initialClientData, inputValue, visitPurpose, persistDraft]);
+
+    // Al seleccionar un cliente (y antes de tomar fotografía), asegurar caché limpia y última
+    // versión de la app conservando el borrador del cliente, evitando saltos a flujos viejos.
+    const lastCheckedClientKeyRef = useRef("");
+    useEffect(() => {
+        if (hasActiveCheckIn || !selectedClient || image) {
+            if (!selectedClient) lastCheckedClientKeyRef.current = "";
+            return;
+        }
+        const clientKey = String(
+            selectedClient.sapCode || selectedClient.cardCode || selectedClient.id || selectedClient.firstName || ""
+        );
+        if (!clientKey || lastCheckedClientKeyRef.current === clientKey) return;
+        lastCheckedClientKeyRef.current = clientKey;
+
+        try {
+            queryClient.removeQueries({ type: "inactive" });
+        } catch (_) {}
+
+        if (typeof window !== "undefined") {
+            window.dispatchEvent(
+                new CustomEvent("app:check_updates_now", {
+                    detail: {
+                        allowReloadWithDraft: true,
+                        onBeforeReload: persistDraft,
+                    },
+                })
+            );
+        }
+    }, [hasActiveCheckIn, selectedClient, image, queryClient, persistDraft]);
 
     useEffect(() => {
         const saveWhenHidden = () => {
@@ -357,25 +444,117 @@ export default function VisitLogPage() {
         }
     }, [hasActiveCheckIn, activeVisit, selectedClient]);
 
-    const handleSubmit = (type) => {
-        submit(type, {
-            onSuccess: async (_, type) => {
+    const buildVisitStatusMeta = () => ({
+        clientSegment: effectiveCommercialStatus?.segment || null,
+        lastPurchaseDate: effectiveCommercialStatus?.lastPurchaseDate || null,
+        daysSinceLastPurchase:
+            effectiveCommercialStatus?.daysSinceLastPurchase !== undefined
+                ? effectiveCommercialStatus.daysSinceLastPurchase
+                : null,
+    });
+
+    const handleOpenCheckInPurposeModal = () => {
+        if (hasActiveCheckIn && activeVisit) {
+            toast({
+                title: "Check-In ya registrado",
+                description: `Tienes un Check-In activo en "${activeVisit.storeName}" desde ${new Date(
+                    activeVisit.createdAt
+                ).toLocaleTimeString()}. Debes hacer Check-Out primero.`,
+                status: "warning",
+                duration: 5000,
+                isClosable: true,
+            });
+            return;
+        }
+
+        if (!selectedClient) {
+            toast({
+                title: "Cliente requerido",
+                description: "Debes buscar y seleccionar un cliente",
+                status: "warning",
+                duration: 3000,
+                isClosable: true,
+            });
+            return;
+        }
+
+        const hasValidExistingImage =
+            clientImageData?.hasImage && clientImageData?.isValid;
+        if (!image && !hasValidExistingImage) {
+            toast({
+                title: "Imagen requerida",
+                description: "Debes subir una imagen para el Check-In",
+                status: "warning",
+                duration: 3000,
+                isClosable: true,
+            });
+            return;
+        }
+
+        if (!visitPurpose) {
+            setVisitPurpose("VENTAS");
+        }
+        onOpenPurposeModal();
+    };
+
+    const handleCheckInSubmit = (selectedPurpose) => {
+        const chosenPurpose = selectedPurpose || visitPurpose || "VENTAS";
+        submit("IN", {
+            visitMeta: {
+                visitPurpose: chosenPurpose,
+                ...buildVisitStatusMeta(),
+            },
+            onSuccess: async () => {
                 draftCompletedRef.current = true;
                 clearCheckinDraft();
                 resetImage();
+                onClosePurposeModal();
+                setVisitPurpose("VENTAS");
                 await refetchActiveVisit();
-                if (type === "OUT") {
-                    resetSearch();
-                    setInitialClientData(null);
-                }
             },
         });
+    };
+
+    const handleCheckOutConfirm = ({ visitOutcome, outcomeNotes, onReset }) => {
+        submit("OUT", {
+            visitMeta: {
+                visitPurpose: activeVisit?.visitPurpose || visitPurpose || null,
+                visitOutcome,
+                outcomeNotes,
+                requireOutcome: true,
+                ...buildVisitStatusMeta(),
+            },
+            onSuccess: async () => {
+                draftCompletedRef.current = true;
+                clearCheckinDraft();
+                resetImage();
+                onReset?.();
+                onCloseCheckOutModal();
+                setVisitPurpose("VENTAS");
+                await refetchActiveVisit();
+                resetSearch();
+                setInitialClientData(null);
+            },
+        });
+    };
+
+    const handleClearClientWithPurpose = () => {
+        setVisitPurpose("VENTAS");
+        handleClearClient();
     };
 
     const handleNavigateHistory = () => {
         const storeName = selectedClient?.firstName || activeVisit?.storeName || "";
         const clientCode = selectedClient?.sapCode || selectedClient?.cardCode || activeVisit?.sapCode || activeVisit?.cardCode || "";
-        navigate(`/clienteBusqueda?storeName=${encodeURIComponent(storeName)}&clientCode=${encodeURIComponent(clientCode)}&returnTo=/visitLog`);
+        const params = new URLSearchParams({
+            storeName,
+            clientCode,
+            returnTo: "/visitLog",
+        });
+        const purposeToPass = activeVisit?.visitPurpose || visitPurpose;
+        if (purposeToPass) params.set("visitPurpose", purposeToPass);
+        if (isSelectedClientProspect) params.set("isProspect", "1");
+        navigate(`/clienteBusqueda?${params.toString()}`);
     };
 
     return (
@@ -383,6 +562,10 @@ export default function VisitLogPage() {
             <VisitLogHeader />
 
             <Box maxW="1100px" mx="auto" px={{ base: 4, md: 6 }}>
+                {lastAutoClosedVisit && (
+                    <AutoCloseAlertBanner lastAutoClosedVisit={lastAutoClosedVisit} />
+                )}
+
                 {hasActiveCheckIn && activeVisit && <ActiveVisitAlert activeVisit={activeVisit} />}
 
                 <SyncQueueStatus
@@ -434,7 +617,7 @@ export default function VisitLogPage() {
                                 setInitialClientData(prefilled);
                                 onOpen();
                             }}
-                            onClearClient={handleClearClient}
+                            onClearClient={handleClearClientWithPurpose}
                         />
                     </VStack>
 
@@ -466,8 +649,8 @@ export default function VisitLogPage() {
                             isPending={isPending}
                             selectedClient={selectedClient}
                             activeVisit={activeVisit}
-                            onCheckIn={() => handleSubmit("IN")}
-                            onCheckOut={() => handleSubmit("OUT")}
+                            onCheckIn={handleOpenCheckInPurposeModal}
+                            onCheckOut={onOpenCheckOutModal}
                             onNavigateHistory={handleNavigateHistory}
                             gpsStatus={gpsStatus}
                             gpsAccuracy={gpsAccuracy}
@@ -475,6 +658,34 @@ export default function VisitLogPage() {
                         />
                     </VStack>
                 </Flex>
+
+                <VisitPurposeModal
+                    isOpen={isPurposeModalOpen}
+                    onClose={onClosePurposeModal}
+                    value={visitPurpose}
+                    onChange={setVisitPurpose}
+                    selectedClient={selectedClient}
+                    commercialStatus={effectiveCommercialStatus}
+                    isLoadingCommercialStatus={Boolean(
+                        selectedSapCodeForStatus && isLoadingCommercialStatus && !effectiveCommercialStatus
+                    )}
+                    isNewClient={isSelectedClientProspect}
+                    isSubmitting={isSubmitting || isCreatingVisit}
+                    onConfirm={handleCheckInSubmit}
+                />
+
+                <CheckOutOutcomeModal
+                    isOpen={isCheckOutModalOpen}
+                    onClose={onCloseCheckOutModal}
+                    activeVisit={activeVisit}
+                    selectedClient={selectedClient}
+                    commercialStatus={effectiveCommercialStatus}
+                    isLoadingCommercialStatus={Boolean(
+                        selectedSapCodeForStatus && isLoadingCommercialStatus && !effectiveCommercialStatus
+                    )}
+                    isSubmitting={isSubmitting || isCreatingVisit}
+                    onConfirm={handleCheckOutConfirm}
+                />
 
                 <NewClientModal
                     isOpen={isOpen}

@@ -1,25 +1,44 @@
 import { useEffect, useCallback, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { socket } from '../shared/lib/socket';
-import { CAMERA_PENDING_KEY } from '../features/checkinout/utils/checkinSession';
+import { CAMERA_PENDING_KEY, CHECKIN_DRAFT_KEY } from '../features/checkinout/utils/checkinSession';
 
 const LOCAL_STORAGE_KEY = 'autopartes_installed_build_time';
 const LOCAL_STORAGE_VERSION_KEY = 'autopartes_installed_version';
+const LAST_RELOAD_BUILD_KEY = 'autopartes_last_forced_build';
+const LAST_RELOAD_TS_KEY = 'autopartes_last_forced_ts';
+const RELOAD_COOLDOWN_MS = 60 * 1000;
 const CHECK_INTERVAL_MS = 2.5 * 60 * 1000; // Verificación periódica cada 2.5 minutos
-// Pantallas donde recargar destruye trabajo o flujo activo de campo (foto recién tomada, visita o cotización).
-const PROTECTED_PATHS = ['/visitlog', '/newquotes', '/clientebusqueda'];
+// Build time real incrustado en este bundle JS durante `vite build`
+/* global __APP_BUILD_TIME__ */
+const RUNNING_BUNDLE_BUILD_TIME =
+  typeof __APP_BUILD_TIME__ !== 'undefined' && __APP_BUILD_TIME__
+    ? String(__APP_BUILD_TIME__)
+    : '';
+// Pantallas donde recargar destruye cotización o historial activo.
+const ALWAYS_PROTECTED_PATHS = ['/newquotes', '/clientebusqueda'];
 
 /**
  * Al volver de la cámara nativa el navegador dispara visibilitychange con la RAM al mínimo.
  * Recargar en ese instante (o sin internet) pierde la foto / lanza ERR_INTERNET_DISCONNECTED.
+ * En /visitlog solo bloqueamos recarga si hay cámara pendiente o borrador activo; si está
+ * limpia, permitimos actualizar la app al volver de otras apps para no quedar en versión vieja.
  */
 const isReloadUnsafe = (path) => {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  const normalized = String(path || '').toLowerCase();
   try {
     if (sessionStorage.getItem(CAMERA_PENDING_KEY)) return true;
-  } catch (_) { /* Storage bloqueado: decidir solo por la ruta. */ }
-  const normalized = String(path || '').toLowerCase();
-  return PROTECTED_PATHS.some((p) => normalized === p || normalized.startsWith(p + '/'));
+    if (
+      (normalized === '/visitlog' || normalized.startsWith('/visitlog/')) &&
+      sessionStorage.getItem(CHECKIN_DRAFT_KEY)
+    ) {
+      return true;
+    }
+  } catch (_) {
+    if (normalized === '/visitlog' || normalized.startsWith('/visitlog/')) return true;
+  }
+  return ALWAYS_PROTECTED_PATHS.some((p) => normalized === p || normalized.startsWith(p + '/'));
 };
 
 /**
@@ -70,19 +89,24 @@ export function useAppUpdater() {
         localStorage.setItem(LOCAL_STORAGE_VERSION_KEY, String(remoteData.version));
       }
 
-      // 2. Activar el Service Worker nuevo. No se purgan las cachés: los chunks llevan hash
-      // y el HTML es network-first, así que borrarlas solo forzaba a re-descargar todo en cada deploy.
+      // 2. Activar el Service Worker nuevo y purgar cachés anteriores para que nunca
+      //    sirva un index.html o chunk obsoleto al volver a la PWA desde otras apps.
       if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
         const registrations = await navigator.serviceWorker.getRegistrations();
         for (const reg of registrations) {
+          await reg.update().catch(() => {});
           if (reg.waiting) {
             reg.waiting.postMessage({ type: 'SKIP_WAITING' });
           }
           if (reg.active) {
+            reg.active.postMessage({ type: 'PURGE_ALL_CACHE' });
             reg.active.postMessage({ type: 'SKIP_WAITING' });
           }
-          await reg.update().catch(() => {});
         }
+      }
+      if (typeof caches !== 'undefined' && caches.keys) {
+        const keys = await caches.keys().catch(() => []);
+        await Promise.all(keys.map((k) => caches.delete(k).catch(() => {})));
       }
 
       // 3. Desconectar socket limpiamente para evitar polling huérfano con error 400
@@ -94,18 +118,42 @@ export function useAppUpdater() {
       console.warn('⚠️ [AutoUpdater] Error durante la purga preliminar:', err);
     }
 
-    // 4. Recarga limpia del navegador sin modal ni botones
+    // 4. Recarga limpia con cache-busting (_v=) para saltarse caché HTTP heurística de Nginx
     if (typeof window !== 'undefined') {
+      try {
+        const targetBuild = String(remoteData?.buildTime || Date.now());
+        sessionStorage.setItem(LAST_RELOAD_BUILD_KEY, targetBuild);
+        sessionStorage.setItem(LAST_RELOAD_TS_KEY, String(Date.now()));
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('_v', targetBuild);
+        window.location.replace(nextUrl.toString());
+        return;
+      } catch (_) {}
       window.location.reload();
     }
   }, []);
 
   /**
-   * Consulta el archivo /version.json sin usar caché de red
+   * Consulta el archivo /version.json sin usar caché de red.
+   * `allowReloadWithDraft`: usado al seleccionar un cliente en /visitLog (antes de tomar foto)
+   * para asegurar la versión más reciente sin perder al cliente elegido.
    */
-  const checkForUpdates = useCallback(async () => {
+  const checkForUpdates = useCallback(async ({ allowReloadWithDraft = false, onBeforeReload = null } = {}) => {
     if (checkingRef.current) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    // Si ya había una actualización pendiente y el caller autoriza recarga segura conservando borrador
+    if (allowReloadWithDraft && pendingUpdateRef.current) {
+      let hasCameraPending = false;
+      try { hasCameraPending = Boolean(sessionStorage.getItem(CAMERA_PENDING_KEY)); } catch (_) {}
+      if (!hasCameraPending) {
+        const updateToApply = pendingUpdateRef.current;
+        pendingUpdateRef.current = null;
+        try { onBeforeReload?.(); } catch (_) {}
+        performCleanReload(updateToApply);
+        return;
+      }
+    }
 
     checkingRef.current = true;
     try {
@@ -120,34 +168,56 @@ export function useAppUpdater() {
       if (!response.ok) return;
 
       const remoteData = await response.json();
+      const remoteBuildStr = remoteData?.buildTime ? String(remoteData.buildTime) : '';
       const installedBuildTime = localStorage.getItem(LOCAL_STORAGE_KEY);
       const installedVersion = localStorage.getItem(LOCAL_STORAGE_VERSION_KEY);
 
-      // Si es la primera vez que abre la app en este celular/navegador, registramos su versión actual
-      if (!installedBuildTime) {
-        localStorage.setItem(LOCAL_STORAGE_KEY, String(remoteData.buildTime || Date.now()));
-        localStorage.setItem(LOCAL_STORAGE_VERSION_KEY, remoteData.version || '2.4.0');
-        return;
+      // Si tenemos el buildTime real incrustado en este bundle JS, comparamos contra la
+      // verdad en memoria (nunca confiamos solo en localStorage, que pudo quedar desfasado
+      // si Nginx devolvió index.html cacheado).
+      let isNewerBuild = false;
+      if (RUNNING_BUNDLE_BUILD_TIME && remoteBuildStr) {
+        isNewerBuild = remoteBuildStr !== RUNNING_BUNDLE_BUILD_TIME;
+        if (!isNewerBuild) {
+          localStorage.setItem(LOCAL_STORAGE_KEY, RUNNING_BUNDLE_BUILD_TIME);
+        }
+      } else {
+        if (!installedBuildTime) {
+          localStorage.setItem(LOCAL_STORAGE_KEY, remoteBuildStr || String(Date.now()));
+          localStorage.setItem(LOCAL_STORAGE_VERSION_KEY, remoteData.version || '2.4.0');
+          return;
+        }
+        isNewerBuild = Boolean(remoteBuildStr && Number(remoteBuildStr) > Number(installedBuildTime));
       }
 
-      const isNewerBuild = remoteData.buildTime && Number(remoteData.buildTime) > Number(installedBuildTime);
       const isNewerVersion = remoteData.version && installedVersion && remoteData.version !== installedVersion;
 
       if (isNewerBuild || isNewerVersion) {
+        // Guardia anti-bucle: si ya intentamos recargar a este build hace < 60s, esperar
+        try {
+          const lastForcedBuild = sessionStorage.getItem(LAST_RELOAD_BUILD_KEY);
+          const lastForcedTs = Number(sessionStorage.getItem(LAST_RELOAD_TS_KEY) || 0);
+          if (lastForcedBuild && lastForcedBuild === remoteBuildStr && Date.now() - lastForcedTs < RELOAD_COOLDOWN_MS) {
+            return;
+          }
+        } catch (_) {}
+
         if (pendingUpdateRef.current && pendingUpdateRef.current.buildTime === remoteData.buildTime) {
           return;
         }
-        console.log('🚀 [AutoUpdater] Nueva versión detectada en servidor:', remoteData.version || '2.4.0');
+        console.log('🚀 [AutoUpdater] Nueva versión detectada en servidor:', remoteBuildStr || remoteData.version || 'latest');
 
         const currentPath = locationRef.current;
-        const isLoginPage = currentPath === '/' || currentPath === '/login';
+      const isProtected = isReloadUnsafe(currentPath);
+      const isPendingOnly = isProtected && !allowReloadWithDraft;
 
-        // 🟢 Criterio 1: Si está en el Login, recarga inmediata y transparente
-        if (isLoginPage) {
-          console.log('🟢 [AutoUpdater] En pantalla de Login. Aplicando refresh transparente de inmediato...');
-          performCleanReload(remoteData);
-          return;
-        }
+      // En Login o pantalla segura (o al seleccionar cliente en /visitLog), actualizar al instante.
+      if (!isPendingOnly) {
+        console.log('🟢 [AutoUpdater] Aplicando refresh limpio hacia versión:', remoteBuildStr);
+        try { onBeforeReload?.(); } catch (_) {}
+        performCleanReload(remoteData);
+        return;
+      }
 
         // 🟢 Criterio 2: Si el usuario acaba de desbloquear el teléfono o volver a la app
         // (salvo que vuelva de la cámara o esté en el check-in: ahí se pospone)
@@ -233,10 +303,14 @@ export function useAppUpdater() {
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    // 4. Señal remota por WebSocket
-    const handleRemoteSignal = () => {
-      console.log('⚡ [AutoUpdater] Señal de actualización remota recibida.');
-      checkForUpdates();
+    // 4. Señal remota por WebSocket o verificación explícita al seleccionar cliente
+    const handleRemoteSignal = (event) => {
+      const detail = event?.detail || {};
+      console.log('⚡ [AutoUpdater] Verificación de versión solicitada.');
+      checkForUpdates({
+        allowReloadWithDraft: Boolean(detail.allowReloadWithDraft),
+        onBeforeReload: typeof detail.onBeforeReload === 'function' ? detail.onBeforeReload : null,
+      });
     };
     window.addEventListener('app:check_updates_now', handleRemoteSignal);
 

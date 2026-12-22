@@ -28,6 +28,17 @@ import {
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { TopHeaderBanner } from "../../../components/TopHeaderBanner";
 import Estadisticas from "../components/Estadisticas";
+import {
+  MIN_VALID_VISIT_SECONDS,
+  getClientSegmentMeta,
+  getVisitOutcomeMeta,
+  getVisitPurposeMeta,
+  isAutoClosedVisit,
+} from "../utils/visitMetadata";
+import {
+  calculateDurationSeconds,
+  formatDurationCompact,
+} from "../utils/dateUtils";
 import { 
   Building2, 
   LogIn, 
@@ -154,6 +165,15 @@ export default function MyVisitsPage() {
         errorMessage: item.errorMessage,
         uuid: item.uuid,
         visitGroupId: item.visitGroupId || null,
+        visitPurpose: item.visitPurpose || null,
+        visitOutcome: item.visitOutcome || null,
+        outcomeNotes: item.outcomeNotes || null,
+        clientSegment: item.clientSegment || null,
+        lastPurchaseDate: item.lastPurchaseDate || null,
+        daysSinceLastPurchase:
+          item.daysSinceLastPurchase !== undefined && item.daysSinceLastPurchase !== null && item.daysSinceLastPurchase !== ""
+            ? Number(item.daysSinceLastPurchase)
+            : null,
       }));
   }, [queueItems, username, salesEmployeeCode]);
 
@@ -239,19 +259,32 @@ export default function MyVisitsPage() {
       if (processed.has(visit.id)) return;
 
       if (visit.type === "IN") {
-        const matchingOut = sorted.find(
-          (v) =>
-            !processed.has(v.id) &&
-            v.type === "OUT" &&
-            v.storeName === visit.storeName &&
-            new Date(v.createdAt) > new Date(visit.createdAt)
-        );
+        const matchingOut =
+          (visit.visitGroupId
+            ? sorted.find(
+                (v) =>
+                  !processed.has(v.id) &&
+                  v.type === "OUT" &&
+                  v.visitGroupId === visit.visitGroupId
+              )
+            : null) ||
+          sorted.find(
+            (v) =>
+              !processed.has(v.id) &&
+              v.type === "OUT" &&
+              v.storeName === visit.storeName &&
+              new Date(v.createdAt) >= new Date(visit.createdAt)
+          );
 
         groups.push({
           id: visit.id,
           storeName: visit.storeName,
           in: visit,
           out: matchingOut || null,
+          visitPurpose: matchingOut?.visitPurpose || visit.visitPurpose || null,
+          visitOutcome: matchingOut?.visitOutcome || null,
+          outcomeNotes: matchingOut?.outcomeNotes || null,
+          clientSegment: matchingOut?.clientSegment || visit.clientSegment || null,
         });
 
         processed.add(visit.id);
@@ -282,6 +315,7 @@ export default function MyVisitsPage() {
     const total = grouped.length;
     const completed = grouped.filter((g) => g.in && g.out).length;
     const pending = grouped.filter((g) => g.in && !g.out).length;
+    const autoClosed = grouped.filter((g) => isAutoClosedVisit(g.out)).length;
     const errors = grouped.filter(
       (g) =>
         isErrorStatus(g.in?.status) ||
@@ -290,7 +324,7 @@ export default function MyVisitsPage() {
         g.out?.isLocal
     ).length;
 
-    return { total, completed, pending, errors };
+    return { total, completed, pending, errors, autoClosed };
   }, [grouped]);
 
   const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
@@ -316,7 +350,7 @@ export default function MyVisitsPage() {
       <Box maxW="1200px" mx="auto" px={{ base: 3, md: 6 }}>
         <VStack spacing={5} align="stretch">
         <AnimatePresence>
-          {(stats.pending > 0 || stats.errors > 0) && (
+          {(stats.pending > 0 || stats.errors > 0 || stats.autoClosed > 0) && (
             <MotionBox
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
@@ -339,6 +373,7 @@ export default function MyVisitsPage() {
                     </Text>
                     <Text fontSize="xs" color="#92400e" fontWeight="600">
                       {stats.pending > 0 && `Tienes ${stats.pending} visita(s) sin registrar Check-Out. `}
+                      {stats.autoClosed > 0 && `${stats.autoClosed} visita(s) fueron cerradas automáticamente a las 7:30 PM por falta de cierre. `}
                       {stats.errors > 0 && `${stats.errors} marca(s) no se han subido al servidor.`}
                     </Text>
                   </VStack>
@@ -515,6 +550,10 @@ export default function MyVisitsPage() {
           ) : (
             finalDisplayedGroups.map((group) => {
               const isPendingCheckout = group.in && !group.out;
+              const isAutoClosed = isAutoClosedVisit(group.out);
+              const missingGps =
+                (group.in && (group.in.latitude === null || group.in.latitude === undefined || group.in.longitude === null || group.in.longitude === undefined)) ||
+                (group.out && !isAutoClosed && (group.out.latitude === null || group.out.latitude === undefined || group.out.longitude === null || group.out.longitude === undefined));
               const hasError = isErrorStatus(group.in?.status) || isErrorStatus(group.out?.status);
               const isLocalGroup = group.in?.isLocal || group.out?.isLocal;
               const inIdStr = group.in?.id != null ? String(group.in.id) : "";
@@ -530,7 +569,7 @@ export default function MyVisitsPage() {
               let cardBorderColor = borderColor;
               let cardBgColor = cardBg;
 
-              if (hasError || isLocalGroup) {
+              if (hasError || isLocalGroup || isAutoClosed) {
                 cardBorderColor = "red.300";
                 cardBgColor = "red.50";
               } else if (isPendingCheckout) {
@@ -604,13 +643,37 @@ export default function MyVisitsPage() {
                             </Badge>
                           )}
 
-                          {!isPendingCheckout && !hasError && !isLocalGroup && (
+                          {isAutoClosed && !hasError && !isLocalGroup && (
+                            <Badge colorScheme="red" variant="solid" borderRadius="full" px={3} py={1} fontSize="xs" fontWeight="800" display="flex" align="center" gap={1}>
+                              <Icon as={AlertTriangle} boxSize={3.5} /> NO CERRÓ · AUTO 7:30 PM
+                            </Badge>
+                          )}
+
+                          {missingGps && (
+                            <Badge colorScheme="orange" variant="outline" borderRadius="full" px={2.5} py={1} fontSize="10px" fontWeight="800">
+                              SIN GPS
+                            </Badge>
+                          )}
+
+                          {!isPendingCheckout && !isAutoClosed && !hasError && !isLocalGroup && (
                             <Badge colorScheme="emerald" variant="subtle" borderRadius="full" px={3} py={1} fontSize="xs" fontWeight="700" display="flex" align="center" gap={1}>
                               <Icon as={CheckCircle2} boxSize={3.5} /> COMPLETADA
                             </Badge>
                           )}
                         </HStack>
                       </Flex>
+
+                      {/* BANNER SI FUE CERRADA AUTOMÁTICAMENTE A LAS 7:30 PM */}
+                      {isAutoClosed && (
+                        <Box bg="red.100" border="1px solid" borderColor="red.300" p={2.5} borderRadius="xl">
+                          <HStack spacing={2} align="flex-start">
+                            <Icon as={AlertTriangle} boxSize={4} color="red.800" mt={0.5} flexShrink={0} />
+                            <Text fontSize="xs" color="red.900" fontWeight="700">
+                              ⚠️ No registraste el Check-Out de esta visita. El sistema la cerró automáticamente a las 7:30 PM y quedó marcada para revisión.
+                            </Text>
+                          </HStack>
+                        </Box>
+                      )}
 
                       {/* BANNER INTERACTIVO SI FALTA CHECK OUT */}
                       {isPendingCheckout && (
@@ -681,17 +744,125 @@ export default function MyVisitsPage() {
 
                       </Flex>
 
-                      {/* Duración */}
-                      {group.out && (
-                        <Flex justify="flex-end" align="center" pt={1}>
-                          <HStack spacing={1.5} bg="gray.100" px={3} py={1} borderRadius="full">
-                            <Icon as={Clock} boxSize={3.5} color="gray.600" />
-                            <Text fontSize="xs" fontWeight="700" color="gray.700">
-                              Duración: {calculateDuration(group.in?.createdAt, group.out.createdAt)}
-                            </Text>
-                          </HStack>
-                        </Flex>
+                      {/* Etiquetas comerciales (Motivo / Resultado / Segmento) */}
+                      {(group.visitPurpose || group.visitOutcome || group.clientSegment) && (
+                        <HStack spacing={1.5} flexWrap="wrap">
+                          {(() => {
+                            const purposeMeta = getVisitPurposeMeta(group.visitPurpose);
+                            return purposeMeta ? (
+                              <Badge
+                                colorScheme={purposeMeta.colorScheme}
+                                variant="subtle"
+                                borderRadius="full"
+                                px={2.5}
+                                py={0.5}
+                                fontSize="10px"
+                                fontWeight="800"
+                              >
+                                {purposeMeta.shortLabel}
+                              </Badge>
+                            ) : null;
+                          })()}
+                          {(() => {
+                            const outcomeMeta = getVisitOutcomeMeta(group.visitOutcome);
+                            return outcomeMeta ? (
+                              <Badge
+                                colorScheme={outcomeMeta.colorScheme}
+                                variant="outline"
+                                borderRadius="full"
+                                px={2.5}
+                                py={0.5}
+                                fontSize="10px"
+                                fontWeight="800"
+                              >
+                                {outcomeMeta.label}
+                              </Badge>
+                            ) : null;
+                          })()}
+                          {(() => {
+                            const segMeta = getClientSegmentMeta(group.clientSegment);
+                            return segMeta && segMeta.code !== "ACTIVO" ? (
+                              <Badge
+                                colorScheme={segMeta.colorScheme}
+                                variant="subtle"
+                                borderRadius="full"
+                                px={2.5}
+                                py={0.5}
+                                fontSize="10px"
+                                fontWeight="700"
+                              >
+                                {segMeta.shortLabel}
+                              </Badge>
+                            ) : null;
+                          })()}
+                        </HStack>
                       )}
+
+                      {/* Duración y Nota de Cierre */}
+                      {group.out && (() => {
+                        const durSeconds =
+                          group.out.durationSeconds !== null && group.out.durationSeconds !== undefined
+                            ? Number(group.out.durationSeconds)
+                            : calculateDurationSeconds(group.in?.createdAt, group.out.createdAt);
+                        const isSystemAutoClose = isAutoClosedVisit(group.out);
+                        const isShort =
+                          !isSystemAutoClose &&
+                          Boolean(
+                            group.out.isShortVisit ||
+                              (durSeconds !== null && durSeconds < MIN_VALID_VISIT_SECONDS)
+                          );
+                        const durLabel =
+                          durSeconds !== null
+                            ? formatDurationCompact(durSeconds)
+                            : calculateDuration(group.in?.createdAt, group.out.createdAt);
+
+                        return (
+                          <VStack align="stretch" spacing={2} pt={1}>
+                            {group.outcomeNotes && (
+                              <Box
+                                bg="gray.50"
+                                border="1px solid"
+                                borderColor="gray.200"
+                                px={3}
+                                py={1.5}
+                                borderRadius="xl"
+                              >
+                                <Text fontSize="xs" color="gray.700" fontWeight="600">
+                                  Nota de cierre: {group.outcomeNotes}
+                                </Text>
+                              </Box>
+                            )}
+                            <Flex justify="flex-end" align="center">
+                              <HStack
+                                spacing={1.5}
+                                bg={isSystemAutoClose ? "red.100" : isShort ? "orange.100" : "emerald.50"}
+                                border="1px solid"
+                                borderColor={isSystemAutoClose ? "red.300" : isShort ? "orange.300" : "emerald.200"}
+                                px={3}
+                                py={1}
+                                borderRadius="full"
+                              >
+                                <Icon
+                                  as={isSystemAutoClose || isShort ? AlertTriangle : Clock}
+                                  boxSize={3.5}
+                                  color={isSystemAutoClose ? "red.700" : isShort ? "orange.700" : "emerald.700"}
+                                />
+                                <Text
+                                  fontSize="xs"
+                                  fontWeight="800"
+                                  color={isSystemAutoClose ? "red.900" : isShort ? "orange.900" : "emerald.800"}
+                                >
+                                  {isSystemAutoClose
+                                    ? "Cerrada automáticamente (7:30 PM)"
+                                    : isShort
+                                      ? `${durLabel} · No considerada (En evaluación)`
+                                      : `Duración: ${durLabel}`}
+                                </Text>
+                              </HStack>
+                            </Flex>
+                          </VStack>
+                        );
+                      })()}
 
                       {/* Mensajes de Error Detallados */}
                       {group.in?.errorMessage && (

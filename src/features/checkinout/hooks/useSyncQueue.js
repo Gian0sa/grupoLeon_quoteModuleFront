@@ -223,12 +223,14 @@ export const useSyncQueue = ({ enabled = true } = {}) => {
               if (!data.image.blob) {
                 throw new Error("Blob de imagen ausente o inaccesible");
               }
-              const file = new File(
-                [data.image.blob],
-                data.image.name || "foto_checkin.jpg",
-                { type: data.image.mime || "image/jpeg" }
-              );
-              batchFormData.append(`image_${data.uuid}`, file);
+              const safeName = data.image.name || "foto_checkin.jpg";
+              const safeMime = data.image.mime || "image/jpeg";
+              try {
+                const file = new File([data.image.blob], safeName, { type: safeMime });
+                batchFormData.append(`image_${data.uuid}`, file);
+              } catch {
+                batchFormData.append(`image_${data.uuid}`, data.image.blob, safeName);
+              }
               delete data.image;
             } catch (fileErr) {
               console.error(`❌ Error leyendo foto local del item ${item.id}:`, fileErr);

@@ -284,4 +284,31 @@ export function useClientHistoryDateProducts({
   };
 }
 
+export function useClientCommercialStatus(sapCode, { enabled = true } = {}) {
+  const cleanCode = String(sapCode || "").trim();
+  const isTemp = cleanCode.toUpperCase().startsWith("CL-TEMP");
+
+  const { data, isLoading, isFetching, error } = useQuery({
+    queryKey: ["clientCommercialStatus", cleanCode],
+    queryFn: () =>
+      fetchClientHistoryDates({
+        clientQuery: cleanCode,
+        page: 1,
+        pageSize: 1,
+      }),
+    enabled: Boolean(enabled && cleanCode && !isTemp),
+    staleTime: 2 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    retry: 1,
+    select: (res) => res?.commercialStatus || null,
+  });
+
+  return {
+    commercialStatus: data || null,
+    isLoading,
+    isFetching,
+    error,
+  };
+}
+
 

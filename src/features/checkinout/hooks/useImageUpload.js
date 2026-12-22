@@ -9,6 +9,26 @@ import {
 } from "../utils/deviceUtils";
 import { sendDeviceTelemetry } from "../services/telemetryService";
 
+const createSafeAbortController = () =>
+    typeof AbortController !== "undefined"
+        ? new AbortController()
+        : { signal: { aborted: false }, abort() { this.signal.aborted = true; } };
+
+const toSafeImageFile = (fileOrBlob) => {
+    if (typeof File === "function" && fileOrBlob instanceof File) return fileOrBlob;
+    const name = fileOrBlob?.name || "foto_checkin.jpg";
+    const type = fileOrBlob?.type || "image/jpeg";
+    try {
+        if (typeof File === "function") return new File([fileOrBlob], name, { type });
+    } catch { /* WebViews antiguos sin constructor File */ }
+    try {
+        if (fileOrBlob && typeof fileOrBlob === "object" && !fileOrBlob.name) {
+            fileOrBlob.name = name;
+        }
+    } catch { /* ignore */ }
+    return fileOrBlob;
+};
+
 export function useImageUpload() {
     const [image, setImage] = useState(null);
     const [imagePreview, setImagePreview] = useState(null);
@@ -45,14 +65,19 @@ export function useImageUpload() {
     const processImage = useCallback(async (fileOrBlob) => {
         // El candado permanece hasta que el decodificador termina, también tras reset.
         if (!fileOrBlob || operationRef.current || !mountedRef.current) return;
-        const operation = new AbortController();
+        const operation = createSafeAbortController();
         operationRef.current = operation;
         setIsProcessingImage(true);
         setHasError(false);
         try {
-            const file = fileOrBlob instanceof File ? fileOrBlob
-                : new File([fileOrBlob], "foto_checkin.jpg", { type: fileOrBlob.type || "image/jpeg" });
-            const compressed = await compressImage(file, { signal: operation.signal });
+            const file = toSafeImageFile(fileOrBlob);
+            const isPreOptimizedInApp =
+                fileOrBlob?.captureSource === "in_app_camera" &&
+                Boolean(fileOrBlob?.optimizedInfo) &&
+                file.size > 0;
+            const compressed = isPreOptimizedInApp
+                ? file
+                : await compressImage(file, { signal: operation.signal });
             if (!mountedRef.current || operation.signal.aborted) return;
             replacePreview(compressed);
             imageRef.current = compressed;
@@ -63,6 +88,7 @@ export function useImageUpload() {
                 optimizedSizeKB: compressed.optimizedInfo?.sizeKB,
                 dimensions: compressed.optimizedInfo?.width + "x" + compressed.optimizedInfo?.height,
                 profile: compressed.optimizedInfo?.profile,
+                captureSource: isPreOptimizedInApp ? "in_app_camera" : "native_input",
             });
         } catch (error) {
             if (!mountedRef.current || operation.signal.aborted) return;

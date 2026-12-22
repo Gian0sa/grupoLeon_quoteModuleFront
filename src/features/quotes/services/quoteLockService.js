@@ -315,6 +315,30 @@ export async function syncActiveLocksFromRest() {
   }
 }
 
+const NON_QUOTE_LOCK_ROUTE_PREFIXES = [
+  "/visitlog",
+  "/myvisits",
+  "/entrada",
+  "/clientebusqueda",
+  "/productspricelist",
+];
+
+/**
+ * Determina si la ruta actual requiere sincronizar candados de cotización.
+ * Evita tráfico REST innecesario en rutas de campo/visitas.
+ */
+export function isQuoteLocksRouteActive(pathname) {
+  const raw =
+    pathname !== undefined
+      ? pathname
+      : typeof window !== "undefined"
+        ? window.location?.pathname || ""
+        : "";
+  const normalized = String(raw || "").trim().toLowerCase();
+  if (!normalized) return false;
+  return !NON_QUOTE_LOCK_ROUTE_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
 /**
  * Inicializa listeners de WebSockets para mantener los candados sincronizados en tiempo real
  */
@@ -358,16 +382,18 @@ export function initQuoteLockSocketListeners() {
     socket.on("quote:unlock", handleSocketUnlock);
     socket.on("quote:locks:sync", handleSocketSync);
 
-    // Cuando el socket se conecta o reconecta, sincronizar candados del servidor
+    // Cuando el socket se conecta o reconecta, sincronizar candados solo en rutas de cotización
     socket.on("connect", () => {
-      syncActiveLocksFromRest();
+      if (isQuoteLocksRouteActive()) {
+        syncActiveLocksFromRest();
+      }
     });
   } catch (e) {}
 }
 
-// Inicializar listeners y sincronizar candados al cargar el script
+// Inicializar listeners y sincronizar candados al cargar el script solo fuera de rutas de campo
 initQuoteLockSocketListeners();
-if (typeof window !== "undefined") {
+if (typeof window !== "undefined" && isQuoteLocksRouteActive()) {
   syncActiveLocksFromRest();
 }
 

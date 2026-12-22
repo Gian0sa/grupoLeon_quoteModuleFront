@@ -133,16 +133,17 @@ export const useNotificationById = (id) => {
   });
 };
 
-// ✅ Obtener tipo de cambio en tiempo real desde SAP (sin caché prolongada ante cambios del día)
-export const useExchangeRate = ({ currency, date }) => {
+// ✅ Obtener tipo de cambio en tiempo real desde SAP (respetando options.enabled para no consultar en rutas que no lo muestran)
+export const useExchangeRate = ({ currency, date } = {}, options = {}) => {
+    const isExplicitlyEnabled = options?.enabled !== undefined ? Boolean(options.enabled) : true;
     return useQuery({
         queryKey: ['exchangeRate', currency, date],
         queryFn: () => getExchangeRate({ currency, date }),
-        enabled: !!currency && !!date,
-        staleTime: 0,
-        refetchOnMount: "always",
-        refetchOnWindowFocus: true,
-        refetchOnReconnect: true,
+        enabled: Boolean(currency && date) && isExplicitlyEnabled,
+        staleTime: 60 * 1000,
+        refetchOnMount: isExplicitlyEnabled ? "always" : false,
+        refetchOnWindowFocus: isExplicitlyEnabled,
+        refetchOnReconnect: isExplicitlyEnabled,
     });
 };
 

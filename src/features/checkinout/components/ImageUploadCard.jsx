@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from "react";
+import React, { useRef, useEffect, useState, useCallback } from "react";
 import {
     Box,
     Flex,
@@ -24,11 +24,13 @@ import {
     FiCheckCircle,
     FiTrash2,
 } from "react-icons/fi";
+import { InAppCameraModal } from "./InAppCameraModal";
 
 /**
  * ImageUploadCard
- * Componente exclusivo de Cámara en vivo (Check-In) con optimización universal de memoria.
- * Requiere toma de fotografía en tiempo real para validar la presencia del vendedor en el cliente.
+ * Componente exclusivo de Cámara integrada en vivo (Check-In) con optimización de RAM.
+ * Nunca redirige automáticamente a la cámara nativa del celular: la cámara nativa solo se
+ * abre si el usuario pulsa manualmente "Usar cámara del celular" dentro del modal.
  */
 export function ImageUploadCard({
     image,
@@ -38,6 +40,7 @@ export function ImageUploadCard({
     hasError = false,
     cameraRecoveryFailed = false,
     onImageChange,
+    onDirectImage,
     existingImageData,
     isLoadingExistingImage,
     fileInputKey,
@@ -47,6 +50,7 @@ export function ImageUploadCard({
 }) {
     const hasExistingImage = existingImageData?.hasImage;
     const { isOpen, onOpen, onClose } = useDisclosure();
+    const [isInAppCameraOpen, setIsInAppCameraOpen] = useState(false);
     const cardBg = useColorModeValue("white", "gray.800");
     const borderColor = useColorModeValue("gray.100", "gray.700");
     const fileInputRef = useRef(null);
@@ -58,10 +62,35 @@ export function ImageUploadCard({
         return () => input?.removeEventListener("cancel", handleCancel);
     }, [fileInputKey, onCameraCancel]);
 
-    const handleOpenNativeCamera = () => {
+    const handleOpenNativeCamera = useCallback(() => {
         if (!fileInputRef.current || isProcessingImage) return;
         onBeforeCamera?.();
         fileInputRef.current.click();
+    }, [isProcessingImage, onBeforeCamera]);
+
+    const handleCloseInAppCamera = useCallback(() => {
+        setIsInAppCameraOpen(false);
+    }, []);
+
+    const handleCaptureInApp = useCallback(
+        (capturedFile) => {
+            onDirectImage?.(capturedFile);
+        },
+        [onDirectImage]
+    );
+
+    const handleFallbackToNative = useCallback(() => {
+        setTimeout(() => handleOpenNativeCamera(), 60);
+    }, [handleOpenNativeCamera]);
+
+    const handleTakePhotoClick = () => {
+        if (isProcessingImage) return;
+        // Siempre usar cámara integrada para evitar saltos inesperados a la cámara principal del celular.
+        if (typeof onDirectImage === "function") {
+            setIsInAppCameraOpen(true);
+            return;
+        }
+        handleOpenNativeCamera();
     };
 
     return (
@@ -201,7 +230,7 @@ export function ImageUploadCard({
             {/* BOTÓN DE CAPTURA EXCLUSIVA CON CÁMARA EN VIVO */}
             <VStack spacing={2.5} width="100%">
                 <Button
-                    onClick={handleOpenNativeCamera}
+                    onClick={handleTakePhotoClick}
                     bg="gray.50"
                     color="gray.700"
                     border="1.5px dashed"
@@ -279,7 +308,17 @@ export function ImageUploadCard({
                 )}
             </VStack>
 
-            {/* Input nativo de cámara: abre directamente la cámara del celular */}
+            {/* Cámara integrada de bajo consumo de memoria (cámara nativa solo si el usuario la elige) */}
+            {isInAppCameraOpen && (
+                <InAppCameraModal
+                    isOpen={isInAppCameraOpen}
+                    onClose={handleCloseInAppCamera}
+                    onCapture={handleCaptureInApp}
+                    onFallbackToNative={handleFallbackToNative}
+                />
+            )}
+
+            {/* Input nativo de cámara (respaldo automático si getUserMedia no está disponible) */}
             <input
                 ref={fileInputRef}
                 key={`cam-${fileInputKey}`}
@@ -305,6 +344,7 @@ export function ImageUploadCard({
                             <img
                                 src={existingImageData.imageUrl}
                                 alt="Foto ampliada"
+                                loading="lazy"
                                 decoding="async"
                                 style={{
                                     width: "100%",

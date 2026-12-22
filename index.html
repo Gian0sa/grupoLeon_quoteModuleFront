@@ -27,11 +27,151 @@
     />
     <link rel="manifest" href="/manifest.json" />
     <meta name="theme-color" content="#ffffff" />
+    <meta name="app-build-time" content="__HTML_BUILD_TIME__" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <title>Autopartes App</title>
+    <style>
+      #autopartes-boot-loader {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        background: #ffffff;
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      #autopartes-boot-loader .gl-spin {
+        width: 40px;
+        height: 40px;
+        border: 3.5px solid #e2e8f0;
+        border-top-color: #166534;
+        border-radius: 50%;
+        animation: glBootSpin 0.75s linear infinite;
+      }
+      #autopartes-boot-loader p {
+        margin: 0;
+        color: #166534;
+        font-size: 14px;
+        font-weight: 700;
+      }
+      @keyframes glBootSpin {
+        to { transform: rotate(360deg); }
+      }
+    </style>
   </head>
   <body class="notranslate" translate="no">
+    <div id="autopartes-boot-loader" aria-live="polite">
+      <div class="gl-spin"></div>
+      <p id="autopartes-boot-text">Cargando sistema...</p>
+    </div>
     <div id="root" class="notranslate" translate="no"></div>
+    <script>
+      (function () {
+        var loader = document.getElementById('autopartes-boot-loader');
+        var loaderText = document.getElementById('autopartes-boot-text');
+        var meta = document.querySelector('meta[name="app-build-time"]');
+        var htmlBuild = meta ? String(meta.getAttribute('content') || '') : '';
+        var isProdBuild = Boolean(htmlBuild && htmlBuild !== '__HTML_BUILD_TIME__');
+
+        function hideLoader() {
+          if (loader && loader.parentNode) {
+            loader.parentNode.removeChild(loader);
+          }
+        }
+
+        // Saltar en desarrollo, sin internet o si vuelve de cámara nativa pendiente
+        var hasPendingCam = false;
+        try { hasPendingCam = Boolean(sessionStorage.getItem('gl_camera_pending')); } catch (_) {}
+
+        if (
+          !isProdBuild ||
+          hasPendingCam ||
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          typeof fetch !== 'function'
+        ) {
+          hideLoader();
+          return;
+        }
+
+        try {
+          var lastForcedBuild = sessionStorage.getItem('autopartes_last_forced_build');
+          var lastForcedTs = Number(sessionStorage.getItem('autopartes_last_forced_ts') || 0);
+          if (lastForcedBuild && Date.now() - lastForcedTs < 15000) {
+            hideLoader();
+            return;
+          }
+        } catch (_) {}
+
+        if (loader) loader.style.display = 'flex';
+        var resolved = false;
+        var safetyTimer = setTimeout(function () {
+          if (resolved) return;
+          resolved = true;
+          hideLoader();
+        }, 1200);
+
+        fetch('/version.json?t=' + Date.now(), {
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
+        })
+          .then(function (r) { return r && r.ok ? r.json() : null; })
+          .then(function (data) {
+            if (resolved) return;
+            var remoteBuild = data && data.buildTime ? String(data.buildTime) : '';
+            if (remoteBuild && remoteBuild !== htmlBuild) {
+              resolved = true;
+              clearTimeout(safetyTimer);
+              if (loaderText) loaderText.textContent = 'Actualizando a la última versión...';
+              try {
+                sessionStorage.setItem('autopartes_last_forced_build', remoteBuild);
+                sessionStorage.setItem('autopartes_last_forced_ts', String(Date.now()));
+                localStorage.setItem('autopartes_installed_build_time', remoteBuild);
+              } catch (_) {}
+
+              var purgeAll = Promise.resolve();
+              if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+                purgeAll = navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (reg) {
+                    if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                    if (reg.active) reg.active.postMessage({ type: 'PURGE_ALL_CACHE' });
+                    return reg.update().catch(function () {});
+                  }));
+                }).catch(function () {});
+              }
+              if (typeof caches !== 'undefined' && caches.keys) {
+                purgeAll = purgeAll.then(function () {
+                  return caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return caches.delete(k).catch(function () {}); }));
+                  });
+                }).catch(function () {});
+              }
+
+              purgeAll.finally(function () {
+                try {
+                  var nextUrl = new URL(window.location.href);
+                  nextUrl.searchParams.set('_v', remoteBuild);
+                  window.location.replace(nextUrl.toString());
+                } catch (_) {
+                  window.location.reload();
+                }
+              });
+              return;
+            }
+            resolved = true;
+            clearTimeout(safetyTimer);
+            hideLoader();
+          })
+          .catch(function () {
+            if (resolved) return;
+            resolved = true;
+            clearTimeout(safetyTimer);
+            hideLoader();
+          });
+      })();
+    </script>
     <script>
       (function () {
         var RELOAD_KEY = 'autopartes_asset_reload_ts';
@@ -94,10 +234,58 @@
         window.deferredPwaPrompt = e;
         window.dispatchEvent(new Event('pwaPromptReady'));
       });
+      // Limpiar el parámetro temporal _v usado para evitar caché HTTP tras un deploy
+      try {
+        var currentUrl = new URL(window.location.href);
+        if (currentUrl.searchParams.has('_v')) {
+          currentUrl.searchParams.delete('_v');
+          window.history.replaceState({}, '', currentUrl.pathname + currentUrl.search + currentUrl.hash);
+        }
+      } catch (_) {}
+
+      window.addEventListener('pageshow', function (event) {
+        if (event && event.persisted) {
+          window.dispatchEvent(new CustomEvent('app:check_updates_now', { detail: { allowReloadWithDraft: true } }));
+        }
+      });
+
       if ('serviceWorker' in navigator) {
+        var swRefreshing = false;
+        var hadSwController = Boolean(navigator.serviceWorker.controller);
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (!hadSwController || swRefreshing) return;
+          if (navigator.onLine === false) return;
+          try {
+            if (sessionStorage.getItem('gl_camera_pending') || sessionStorage.getItem('gl_checkin_draft')) {
+              return;
+            }
+          } catch (_) {}
+          swRefreshing = true;
+          try {
+            var busted = new URL(window.location.href);
+            busted.searchParams.set('_v', String(Date.now()));
+            window.location.replace(busted.toString());
+          } catch (_) {
+            window.location.reload();
+          }
+        });
+
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js').then((registration) => {
-            setInterval(() => registration.update(), 60 * 60 * 1000); // Check cada hora
+          navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((registration) => {
+            var lastSwCheck = Date.now();
+            var checkSwUpdate = function () {
+              if (navigator.onLine === false) return;
+              var now = Date.now();
+              if (now - lastSwCheck < 60 * 1000) return;
+              lastSwCheck = now;
+              registration.update().catch(function () {});
+            };
+            setInterval(checkSwUpdate, 15 * 60 * 1000);
+            document.addEventListener('visibilitychange', function () {
+              if (document.visibilityState === 'visible') {
+                checkSwUpdate();
+              }
+            });
           }).catch(() => {});
         });
       }

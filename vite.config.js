@@ -3,12 +3,14 @@ import react from '@vitejs/plugin-react-swc'
 import path from 'path'
 import fs from 'fs'
 
+const BUILD_TIMESTAMP = Date.now();
+
 /**
- * Plugin silencioso: registra únicamente la marca de tiempo (timestamp) en cada build
- * para que el Auto-Refresh Inteligente sepa cuándo hay una nueva versión.
- * NO contiene títulos, textos ni releaseNotes de modales.
+ * Plugin silencioso: registra exactamente la misma marca de tiempo (BUILD_TIMESTAMP)
+ * en el bundle JS (__APP_BUILD_TIME__), en public/version.json y en dist/sw.js
+ * para que la PWA detecte siempre con 100% de precisión si está corriendo un bundle viejo.
  */
-function autoVersionPlugin() {
+function autoVersionPlugin(buildTime) {
   return {
     name: 'auto-version-updater',
     apply: 'build',
@@ -16,18 +18,36 @@ function autoVersionPlugin() {
       try {
         const versionFilePath = path.resolve(__dirname, 'public/version.json');
         const updated = {
-          buildTime: Date.now()
+          buildTime
         };
         fs.writeFileSync(versionFilePath, JSON.stringify(updated, null, 2), 'utf-8');
       } catch (err) {
         console.warn('Error al actualizar version.json en build:', err);
       }
+    },
+    transformIndexHtml(html) {
+      return html.replace(/__HTML_BUILD_TIME__/g, String(buildTime));
+    },
+    closeBundle() {
+      try {
+        const distSwPath = path.resolve(__dirname, 'dist/sw.js');
+        if (fs.existsSync(distSwPath)) {
+          const swContent = fs.readFileSync(distSwPath, 'utf-8');
+          const stamped = swContent.replace(/__SW_BUILD_VERSION__/g, String(buildTime));
+          fs.writeFileSync(distSwPath, stamped, 'utf-8');
+        }
+      } catch (err) {
+        console.warn('Error al estampar versión en dist/sw.js:', err);
+      }
     }
   };
 }
 
-export default defineConfig({
-  plugins: [react(), autoVersionPlugin()],
+export default defineConfig(({ command }) => ({
+  plugins: [react(), autoVersionPlugin(BUILD_TIMESTAMP)],
+  define: {
+    __APP_BUILD_TIME__: JSON.stringify(command === 'build' ? String(BUILD_TIMESTAMP) : ''),
+  },
   resolve: {
     extensions: ['.js', '.jsx', '.ts', '.tsx'],
     alias: {
@@ -64,4 +84,4 @@ export default defineConfig({
       }
     }
   }
-})
+}))

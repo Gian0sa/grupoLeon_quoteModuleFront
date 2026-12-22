@@ -24,7 +24,8 @@ import { useVisitLogs, useVisitingVendors } from "../hooks/queries/visitLogQueri
 import { TopHeaderBanner } from "../../../components/TopHeaderBanner";
 import Select from "react-select";
 import { getToday, getYesterday, getLastWeek, getFirstDayOfMonth, getLastDayOfMonth, formatDateForInput } from "../utils/datePresets";
-import { formatDateTime, formatDate, formatTime, calculateDuration } from "../utils/dateUtils";
+import { formatDateTime, formatDate, formatTime, calculateDuration, calculateDurationSeconds, formatDurationCompact } from "../utils/dateUtils";
+import { MIN_VALID_VISIT_SECONDS, getClientSegmentMeta, getVisitOutcomeMeta, getVisitPurposeMeta, isAutoClosedVisit } from "../utils/visitMetadata";
 import MapMarkers from "../components/MapMarkers";
 import "../map/leafletConfig";
 import { VENDOR_COLOR_PALETTE } from "../constants/colors";
@@ -152,11 +153,14 @@ export default function VisitLogsMapView() {
     const [dateTo, setDateTo] = useState(todayStr);
 
     const [statusFilter, setStatusFilter] = useState("all");
+    const [purposeFilter, setPurposeFilter] = useState("all");
+    const [shortOnly, setShortOnly] = useState(false);
+    const [autoClosedOnly, setAutoClosedOnly] = useState(false);
     const [visibleDaysCount, setVisibleDaysCount] = useState(5);
 
     useEffect(() => {
         setVisibleDaysCount(5);
-    }, [selectedVendor, statusFilter, dateFrom, dateTo, datePreset]);
+    }, [selectedVendor, statusFilter, purposeFilter, shortOnly, autoClosedOnly, dateFrom, dateTo, datePreset]);
 
     const pageBg = useColorModeValue("gray.50", "gray.900");
     const cardBg = useColorModeValue("white", "gray.800");
@@ -325,8 +329,29 @@ export default function VisitLogsMapView() {
             result = result.filter(g => (!g.in && g.out) || g.in?.status === "FAILED" || g.out?.status === "FAILED");
         }
 
+        // 3. Filtrado por motivo (Ventas / Cobranzas / Ambas)
+        if (purposeFilter !== "all") {
+            result = result.filter(g => (g.visitPurpose || g.out?.visitPurpose || g.in?.visitPurpose) === purposeFilter);
+        }
+
+        // 4. Filtrado por visitas cortas (< 5 min) en evaluación
+        if (shortOnly) {
+            result = result.filter(g => {
+                if (!(g.in && g.out)) return false;
+                const dur = g.durationSeconds ?? g.out?.durationSeconds ?? calculateDurationSeconds(g.in.createdAt, g.out.createdAt);
+                const isAuto = Boolean(g.isAutoClosed || isAutoClosedVisit(g.out));
+                if (isAuto) return false;
+                return Boolean(g.isShortVisit || g.out?.isShortVisit || (dur !== null && dur < MIN_VALID_VISIT_SECONDS));
+            });
+        }
+
+        // 5. Filtrado por cierres automáticos (7:30 PM - vendedor no cerró su visita)
+        if (autoClosedOnly) {
+            result = result.filter(g => Boolean(g.isAutoClosed || isAutoClosedVisit(g.out)));
+        }
+
         return result;
-    }, [vendorFilteredGroups, statusFilter]);
+    }, [vendorFilteredGroups, statusFilter, purposeFilter, shortOnly, autoClosedOnly]);
 
     const vendorRouteData = useMemo(() => {
         if (selectedVendor === "all" || !showVendorRoute) return null;
@@ -435,18 +460,41 @@ export default function VisitLogsMapView() {
         const orphanCheckOut = vendorFilteredGroups.filter(g => !g.in && g.out).length;
         const totalVisits = completedVisits + pendingCheckOut;
 
-        let totalDuration = 0;
+        let totalDurationSec = 0;
         let visitCount = 0;
+        let shortVisitsCount = 0;
+        let validVisitsCount = 0;
+        let autoClosedCount = 0;
+        let ventasCount = 0;
+        let cobranzasCount = 0;
+        let concretadoCount = 0;
+
         vendorFilteredGroups.forEach(g => {
+            const purpose = g.visitPurpose || g.out?.visitPurpose || g.in?.visitPurpose;
+            if (purpose === "VENTAS" || purpose === "VENTAS_Y_COBRANZAS") ventasCount++;
+            if (purpose === "COBRANZAS" || purpose === "VENTAS_Y_COBRANZAS") cobranzasCount++;
+            if ((g.visitOutcome || g.out?.visitOutcome) === "CONCRETADO_VENTA") concretadoCount++;
+
             if (g.in && g.out) {
-                const diff = new Date(g.out.createdAt) - new Date(g.in.createdAt);
-                totalDuration += diff;
-                visitCount++;
+                const isAuto = Boolean(g.isAutoClosed || isAutoClosedVisit(g.out));
+                if (isAuto) {
+                    autoClosedCount++;
+                    return;
+                }
+                const durSec =
+                    g.durationSeconds ??
+                    g.out?.durationSeconds ??
+                    calculateDurationSeconds(g.in.createdAt, g.out.createdAt);
+                if (durSec !== null) {
+                    totalDurationSec += durSec;
+                    visitCount++;
+                    const isShort = Boolean(g.isShortVisit || g.out?.isShortVisit || durSec < MIN_VALID_VISIT_SECONDS);
+                    if (isShort) shortVisitsCount++;
+                    else validVisitsCount++;
+                }
             }
         });
-        const avgDuration = visitCount > 0 ? totalDuration / visitCount : 0;
-        const avgHours = Math.floor(avgDuration / (1000 * 60 * 60));
-        const avgMinutes = Math.floor((avgDuration % (1000 * 60 * 60)) / (1000 * 60));
+        const avgDurationSec = visitCount > 0 ? Math.round(totalDurationSec / visitCount) : null;
 
         return {
             total: totalVisits,
@@ -457,7 +505,13 @@ export default function VisitLogsMapView() {
             completedVisits,
             pendingCheckOut,
             orphanCheckOut,
-            avgDuration: visitCount > 0 ? `${avgHours}h ${avgMinutes}m` : "N/A",
+            shortVisitsCount,
+            validVisitsCount,
+            autoClosedCount,
+            ventasCount,
+            cobranzasCount,
+            concretadoCount,
+            avgDuration: avgDurationSec !== null ? formatDurationCompact(avgDurationSec) : "N/A",
         };
     }, [vendorFilteredGroups]);
 
@@ -506,6 +560,9 @@ export default function VisitLogsMapView() {
         setDateFrom(todayStr);
         setDateTo(todayStr);
         setStatusFilter("all");
+        setPurposeFilter("all");
+        setShortOnly(false);
+        setAutoClosedOnly(false);
         setShowVendorRoute(false);
     };
 
@@ -661,6 +718,67 @@ export default function VisitLogsMapView() {
                                         </SimpleGrid>
 
                                         <Divider borderColor="gray.100" />
+
+                                        {/* FILTROS RÁPIDOS DE MOTIVO Y REGLA 5 MIN */}
+                                        <Flex justify="space-between" align="center" flexWrap="wrap" gap={2}>
+                                            <HStack spacing={1.5} flexWrap="wrap">
+                                                {[
+                                                    { value: "all", label: "Todos motivos" },
+                                                    { value: "VENTAS", label: "Ventas" },
+                                                    { value: "COBRANZAS", label: "Cobranzas" },
+                                                ].map((item) => (
+                                                    <Button
+                                                        key={item.value}
+                                                        size="xs"
+                                                        h="26px"
+                                                        px={2.5}
+                                                        borderRadius="full"
+                                                        fontSize="10px"
+                                                        fontWeight="700"
+                                                        colorScheme={purposeFilter === item.value ? "green" : "gray"}
+                                                        variant={purposeFilter === item.value ? "solid" : "outline"}
+                                                        onClick={() => setPurposeFilter(item.value)}
+                                                    >
+                                                        {item.label}
+                                                    </Button>
+                                                ))}
+                                            </HStack>
+
+                                            <HStack spacing={1.5} flexWrap="wrap">
+                                                <Button
+                                                    size="xs"
+                                                    h="26px"
+                                                    px={2.5}
+                                                    borderRadius="full"
+                                                    fontSize="10px"
+                                                    fontWeight="800"
+                                                    colorScheme={shortOnly ? "orange" : "gray"}
+                                                    variant={shortOnly ? "solid" : "outline"}
+                                                    onClick={() => {
+                                                        setShortOnly((prev) => !prev);
+                                                        setAutoClosedOnly(false);
+                                                    }}
+                                                >
+                                                    {shortOnly ? "✓ Solo < 5 min" : "Solo < 5 min"} ({stats.shortVisitsCount})
+                                                </Button>
+                                                <Button
+                                                    size="xs"
+                                                    h="26px"
+                                                    px={2.5}
+                                                    borderRadius="full"
+                                                    fontSize="10px"
+                                                    fontWeight="800"
+                                                    colorScheme={autoClosedOnly ? "red" : "gray"}
+                                                    variant={autoClosedOnly ? "solid" : "outline"}
+                                                    onClick={() => {
+                                                        setAutoClosedOnly((prev) => !prev);
+                                                        setShortOnly(false);
+                                                    }}
+                                                >
+                                                    {autoClosedOnly ? "✓ No cerró (7:30 PM)" : "No cerró (7:30 PM)"} ({stats.autoClosedCount})
+                                                </Button>
+                                            </HStack>
+                                        </Flex>
 
                                         {/* FILTRADO DE FECHA CON PASTILLAS VISUALES REORGANIZADAS PARA MÓVIL Y DESKTOP */}
                                         <Box>
@@ -827,6 +945,64 @@ export default function VisitLogsMapView() {
                         statBg={statBg}
                         borderColor={borderColor}
                     />
+
+                    {/* RESUMEN DE PERMANENCIA Y RESULTADO COMERCIAL */}
+                    <SimpleGrid columns={{ base: 2, md: 5 }} spacing={{ base: 2, md: 3 }} w="full">
+                        <Box bg={cardBg} border="1px solid" borderColor={borderColor} borderRadius="xl" px={3} py={2.5}>
+                            <Text fontSize="10px" fontWeight="700" color="gray.500">Promedio permanencia</Text>
+                            <Text fontSize="md" fontWeight="900" color="gray.800">{stats.avgDuration}</Text>
+                        </Box>
+                        <Box bg="green.50" border="1px solid" borderColor="green.200" borderRadius="xl" px={3} py={2.5}>
+                            <Text fontSize="10px" fontWeight="700" color="green.700">Válidas (≥ 5 min)</Text>
+                            <Text fontSize="md" fontWeight="900" color="green.900">{stats.validVisitsCount}</Text>
+                        </Box>
+                        <Box
+                            as="button"
+                            type="button"
+                            textAlign="left"
+                            bg={shortOnly ? "orange.100" : "orange.50"}
+                            border={shortOnly ? "2px solid" : "1px solid"}
+                            borderColor={shortOnly ? "orange.500" : "orange.200"}
+                            borderRadius="xl"
+                            px={3}
+                            py={2.5}
+                            onClick={() => {
+                                setShortOnly((prev) => !prev);
+                                setAutoClosedOnly(false);
+                            }}
+                            transition="all 0.15s"
+                        >
+                            <Text fontSize="10px" fontWeight="700" color="orange.800">En evaluación (&lt; 5 min)</Text>
+                            <Text fontSize="md" fontWeight="900" color="orange.900">{stats.shortVisitsCount}</Text>
+                        </Box>
+                        <Box
+                            as="button"
+                            type="button"
+                            textAlign="left"
+                            bg={autoClosedOnly ? "red.100" : stats.autoClosedCount > 0 ? "red.50" : cardBg}
+                            border={autoClosedOnly ? "2px solid" : "1px solid"}
+                            borderColor={autoClosedOnly ? "red.500" : stats.autoClosedCount > 0 ? "red.200" : borderColor}
+                            borderRadius="xl"
+                            px={3}
+                            py={2.5}
+                            onClick={() => {
+                                setAutoClosedOnly((prev) => !prev);
+                                setShortOnly(false);
+                            }}
+                            transition="all 0.15s"
+                        >
+                            <Text fontSize="10px" fontWeight="700" color={stats.autoClosedCount > 0 ? "red.800" : "gray.500"}>
+                                Sin cierre (Auto 7:30 PM)
+                            </Text>
+                            <Text fontSize="md" fontWeight="900" color={stats.autoClosedCount > 0 ? "red.900" : "gray.700"}>
+                                {stats.autoClosedCount}
+                            </Text>
+                        </Box>
+                        <Box bg="emerald.50" border="1px solid" borderColor="emerald.200" borderRadius="xl" px={3} py={2.5}>
+                            <Text fontSize="10px" fontWeight="700" color="emerald.700">Concretadas con venta</Text>
+                            <Text fontSize="md" fontWeight="900" color="emerald.900">{stats.concretadoCount}</Text>
+                        </Box>
+                    </SimpleGrid>
 
                     {/* VISOR DE MAPA LEAFLET SATELITAL CON PINS SVG TEARDROP */}
                     <Card bg={cardBg} borderColor={borderColor} borderRadius="xl" boxShadow="0 4px 15px rgba(0,0,0,0.03)" overflow="hidden">
@@ -1026,15 +1202,32 @@ export default function VisitLogsMapView() {
                                                                         📍 {group.storeName}
                                                                     </Heading>
                                                                 </HStack>
-                                                                {group.in && group.out && (
-                                                                    <Badge colorScheme="green" variant="solid" borderRadius="full" px={1.5} fontSize="9px">Completo</Badge>
-                                                                )}
-                                                                {group.in && !group.out && (
-                                                                    <Badge colorScheme="orange" variant="solid" borderRadius="full" px={1.5} fontSize="9px">En Curso / Pendiente</Badge>
-                                                                )}
-                                                                {!group.in && group.out && (
-                                                                    <Badge colorScheme="red" variant="solid" borderRadius="full" px={1.5} fontSize="9px">Sin Check-In</Badge>
-                                                                )}
+                                                                <HStack spacing={1} flexWrap="wrap">
+                                                                    {(() => {
+                                                                        const missingGps =
+                                                                            (group.in && (group.in.latitude == null || group.in.longitude == null)) ||
+                                                                            (group.out && !isAutoClosedVisit(group.out) && (group.out.latitude == null || group.out.longitude == null));
+                                                                        return missingGps ? (
+                                                                            <Badge colorScheme="orange" variant="outline" borderRadius="full" px={1.5} fontSize="9px">
+                                                                                Sin GPS
+                                                                            </Badge>
+                                                                        ) : null;
+                                                                    })()}
+                                                                    {group.in && group.out && Boolean(group.isAutoClosed || isAutoClosedVisit(group.out)) && (
+                                                                        <Badge colorScheme="red" variant="solid" borderRadius="full" px={2} fontSize="9px">
+                                                                            ⚠️ No cerró (Auto 7:30 PM)
+                                                                        </Badge>
+                                                                    )}
+                                                                    {group.in && group.out && !Boolean(group.isAutoClosed || isAutoClosedVisit(group.out)) && (
+                                                                        <Badge colorScheme="green" variant="solid" borderRadius="full" px={1.5} fontSize="9px">Completo</Badge>
+                                                                    )}
+                                                                    {group.in && !group.out && (
+                                                                        <Badge colorScheme="orange" variant="solid" borderRadius="full" px={1.5} fontSize="9px">En Curso / Pendiente</Badge>
+                                                                    )}
+                                                                    {!group.in && group.out && (
+                                                                        <Badge colorScheme="red" variant="solid" borderRadius="full" px={1.5} fontSize="9px">Sin Check-In</Badge>
+                                                                    )}
+                                                                </HStack>
                                                             </HStack>
 
                                                             <SimpleGrid columns={{ base: 1, sm: group.in && group.out ? 2 : 1 }} spacing={2}>
@@ -1098,16 +1291,98 @@ export default function VisitLogsMapView() {
                                                                 )}
                                                             </SimpleGrid>
 
-                                                            {group.in && group.out && (
-                                                                <HStack justify="space-between" pt={0.5}>
-                                                                    <Text fontSize="10px" fontWeight="700" color="gray.600">
-                                                                        ⏱️ Tiempo de permanencia:
-                                                                    </Text>
-                                                                    <Badge colorScheme="blue" fontSize="10px" px={1.5} py={0.2} borderRadius="md">
-                                                                        {calculateDuration(group.in.createdAt, group.out.createdAt)}
-                                                                    </Badge>
-                                                                </HStack>
-                                                            )}
+                                                            {group.in && group.out && (() => {
+                                                                const durSeconds =
+                                                                    group.durationSeconds ??
+                                                                    group.out?.durationSeconds ??
+                                                                    calculateDurationSeconds(group.in.createdAt, group.out.createdAt);
+                                                                const isAuto = Boolean(group.isAutoClosed || isAutoClosedVisit(group.out));
+                                                                const isShort = !isAuto && Boolean(
+                                                                    group.isShortVisit ||
+                                                                    group.out?.isShortVisit ||
+                                                                    (durSeconds !== null && durSeconds < MIN_VALID_VISIT_SECONDS)
+                                                                );
+                                                                const durLabel = durSeconds !== null
+                                                                    ? formatDurationCompact(durSeconds)
+                                                                    : calculateDuration(group.in.createdAt, group.out.createdAt);
+                                                                const purposeMeta = getVisitPurposeMeta(group.visitPurpose || group.out?.visitPurpose || group.in?.visitPurpose);
+                                                                const outcomeMeta = getVisitOutcomeMeta(group.visitOutcome || group.out?.visitOutcome);
+                                                                const segMeta = getClientSegmentMeta(group.clientSegment || group.out?.clientSegment || group.in?.clientSegment);
+                                                                const notes = group.outcomeNotes || group.out?.outcomeNotes;
+
+                                                                return (
+                                                                    <VStack align="stretch" spacing={1.5} pt={0.5}>
+                                                                        {isAuto && (
+                                                                            <Box bg="red.50" border="1px solid" borderColor="red.200" borderRadius="md" px={2} py={1}>
+                                                                                <Text fontSize="10px" fontWeight="700" color="red.800">
+                                                                                    ⚠️ El vendedor no registró Check-Out — cerrado automáticamente a las 7:30 PM.
+                                                                                </Text>
+                                                                            </Box>
+                                                                        )}
+                                                                        {(purposeMeta || (!isAuto && outcomeMeta) || (segMeta && segMeta.code !== "ACTIVO")) && (
+                                                                            <HStack spacing={1} flexWrap="wrap">
+                                                                                {purposeMeta && (
+                                                                                    <Badge colorScheme={purposeMeta.colorScheme} variant="subtle" fontSize="9px" borderRadius="full" px={2}>
+                                                                                        {purposeMeta.shortLabel}
+                                                                                    </Badge>
+                                                                                )}
+                                                                                {!isAuto && outcomeMeta && (
+                                                                                    <Badge colorScheme={outcomeMeta.colorScheme} variant="outline" fontSize="9px" borderRadius="full" px={2}>
+                                                                                        {outcomeMeta.label}
+                                                                                    </Badge>
+                                                                                )}
+                                                                                {segMeta && segMeta.code !== "ACTIVO" && (
+                                                                                    <Badge colorScheme={segMeta.colorScheme} variant="subtle" fontSize="9px" borderRadius="full" px={2}>
+                                                                                        {segMeta.shortLabel}
+                                                                                    </Badge>
+                                                                                )}
+                                                                            </HStack>
+                                                                        )}
+                                                                        {notes && (
+                                                                            <Text fontSize="10px" color="gray.600" fontStyle="italic" noOfLines={2}>
+                                                                                Nota: {notes}
+                                                                            </Text>
+                                                                        )}
+                                                                        <HStack justify="space-between" pt={0.5}>
+                                                                            <Text fontSize="10px" fontWeight="700" color="gray.600">
+                                                                                {isAuto ? "⏰ Estado de cierre:" : "⏱️ Tiempo de permanencia:"}
+                                                                            </Text>
+                                                                            <Badge
+                                                                                colorScheme={isAuto ? "red" : isShort ? "orange" : "green"}
+                                                                                fontSize="10px"
+                                                                                px={2}
+                                                                                py={0.5}
+                                                                                borderRadius="md"
+                                                                            >
+                                                                                {isAuto
+                                                                                    ? "No cerró · Auto 7:30 PM"
+                                                                                    : isShort
+                                                                                        ? `⚠️ ${durLabel} · En evaluación`
+                                                                                        : durLabel}
+                                                                            </Badge>
+                                                                        </HStack>
+                                                                    </VStack>
+                                                                );
+                                                            })()}
+                                                            {group.in && !group.out && (() => {
+                                                                const purposeMeta = getVisitPurposeMeta(group.visitPurpose || group.in?.visitPurpose);
+                                                                const segMeta = getClientSegmentMeta(group.clientSegment || group.in?.clientSegment);
+                                                                if (!purposeMeta && (!segMeta || segMeta.code === "ACTIVO")) return null;
+                                                                return (
+                                                                    <HStack spacing={1} flexWrap="wrap">
+                                                                        {purposeMeta && (
+                                                                            <Badge colorScheme={purposeMeta.colorScheme} variant="subtle" fontSize="9px" borderRadius="full" px={2}>
+                                                                                {purposeMeta.shortLabel}
+                                                                            </Badge>
+                                                                        )}
+                                                                        {segMeta && segMeta.code !== "ACTIVO" && (
+                                                                            <Badge colorScheme={segMeta.colorScheme} variant="subtle" fontSize="9px" borderRadius="full" px={2}>
+                                                                                {segMeta.shortLabel}
+                                                                            </Badge>
+                                                                        )}
+                                                                    </HStack>
+                                                                );
+                                                            })()}
                                                         </VStack>
                                                     </CardBody>
                                                 </Card>
