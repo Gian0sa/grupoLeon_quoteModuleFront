@@ -74,7 +74,6 @@ const computeGridDisplayFlags = ({
     showPromoBanner,
     regularPriceConIGV,
     displayMarginGainConIGV,
-    isDirectNeto,
   };
 };
 

@@ -397,7 +397,7 @@ export function buildCanonicalSapPayload(quote = {}) {
     const hasCustomNeto = (isSolDoc && Number(p.customPriceNetoSOL) > 0) || Number(p.customPriceNeto) > 0;
     const priceNeto = hasCustomNeto
       ? (isSolDoc
-          ? Number((Number(p.customPriceNetoSOL) > 0 ? Number(p.customPriceNetoSOL) : Number(p.customPriceNeto) * rateScale).toFixed(2))
+          ? Number((Number(p.customPriceNetoSOL) > 0 ? Number(p.customPriceNetoSOL) : Number(p.customPriceNeto) * resolvedTc).toFixed(2))
           : Number(Number(p.customPriceNeto).toFixed(2)))
       : null;
     const explicitSolGross =
