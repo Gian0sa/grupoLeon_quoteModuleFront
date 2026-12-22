@@ -235,21 +235,21 @@ export default function VisitLogPage() {
     }, []);
 
     const acquireGps = useCallback(async ({ checkPermissionFirst = true, manual = false } = {}) => {
-        if (!isMountedRef.current || acquiringGpsRef.current) return;
+        if (!isMountedRef.current || acquiringGpsRef.current) return null;
         acquiringGpsRef.current = true;
         setGpsStatus("acquiring");
         try {
             if (checkPermissionFirst) {
                 const permState = await checkGpsPermissionState();
-                if (!isMountedRef.current) return;
+                if (!isMountedRef.current) return null;
                 if (permState === "denied") {
                     setGpsStatus("denied");
                     setGpsAccuracy(null);
-                    return;
+                    return "denied";
                 }
             }
             const loc = await getLocation({ forceFresh: manual });
-            if (!isMountedRef.current) return;
+            if (!isMountedRef.current) return null;
             setGpsStatus("ready");
             setGpsAccuracy(loc?.accuracy ?? null);
             if (manual && !toastRef.current.isActive("gps-retry-feedback")) {
@@ -263,10 +263,12 @@ export default function VisitLogPage() {
                     position: "top",
                 });
             }
+            return "ready";
         } catch (err) {
-            if (!isMountedRef.current) return;
+            if (!isMountedRef.current) return null;
             const isDenied = err?.message === "PERMISSION_DENIED";
-            setGpsStatus(isDenied ? "denied" : "unavailable");
+            const status = isDenied ? "denied" : "unavailable";
+            setGpsStatus(status);
             setGpsAccuracy(null);
             if (manual && !toastRef.current.isActive("gps-retry-feedback")) {
                 toastRef.current({
@@ -281,6 +283,7 @@ export default function VisitLogPage() {
                     position: "top",
                 });
             }
+            return status;
         } finally {
             acquiringGpsRef.current = false;
         }
@@ -422,8 +425,24 @@ export default function VisitLogPage() {
     }, [persistDraft, prepareForCamera]);
 
     useEffect(() => {
-        // Pre-calentar el GPS y verificar estado real de permisos al entrar a la pantalla
-        acquireGps({ checkPermissionFirst: true });
+        // Pre-calentar el GPS y verificar estado real de permisos al entrar a la pantalla.
+        // En Xiaomi MIUI/Android al abrir Chrome desde cero, el chip GPS/FusedLocation
+        // a veces tarda ~2s en despertar: si falla en frío, reintentar 1 vez silenciosamente.
+        let retryTimer = null;
+        let cancelled = false;
+        acquireGps({ checkPermissionFirst: true }).then((status) => {
+            if (!cancelled && status === "unavailable") {
+                retryTimer = setTimeout(() => {
+                    if (!cancelled && gpsStatusRef.current === "unavailable") {
+                        acquireGps({ checkPermissionFirst: true });
+                    }
+                }, 2500);
+            }
+        });
+        return () => {
+            cancelled = true;
+            if (retryTimer) clearTimeout(retryTimer);
+        };
     }, [acquireGps]);
 
     useEffect(() => {

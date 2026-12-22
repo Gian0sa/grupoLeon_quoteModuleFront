@@ -1,4 +1,4 @@
-const CACHE_NAME = 'autopartes-pwa-v18-__SW_BUILD_VERSION__';
+const CACHE_NAME = 'autopartes-pwa-v19-__SW_BUILD_VERSION__';
 const MAX_STATIC_CACHE_ENTRIES = 80;
 const APP_SHELL_KEY = '/index.html';
 
@@ -87,10 +87,11 @@ async function trimCache(cacheName, maxItems) {
 }
 
 self.addEventListener('install', (event) => {
+  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then((cache) =>
-        fetch('/', { cache: 'no-store' })
+        fetch('/?sw_install=' + Date.now(), { cache: 'no-store' })
           .then((res) => {
             const ct = (res?.headers?.get('content-type') || '').toLowerCase();
             if (res && res.status === 200 && ct.includes('text/html')) {
@@ -99,7 +100,6 @@ self.addEventListener('install', (event) => {
           })
           .catch(() => {})
       )
-      .finally(() => self.skipWaiting())
   );
 });
 

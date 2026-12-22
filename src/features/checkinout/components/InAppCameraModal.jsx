@@ -404,8 +404,8 @@ export function InAppCameraModal({
             closeOnOverlayClick={false}
         >
             <ModalOverlay bg="black" />
-            <ModalContent bg="black" m={0} borderRadius={0} overflow="hidden">
-                <Flex direction="column" h="100dvh" w="100%" bg="black" position="relative">
+            <ModalContent bg="black" m={0} borderRadius={0} overflow="hidden" userSelect="none">
+                <Flex direction="column" h="100dvh" w="100%" bg="black" position="relative" userSelect="none">
                     {/* Barra superior */}
                     <Flex
                         px={4}

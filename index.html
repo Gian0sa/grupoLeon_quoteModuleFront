@@ -252,6 +252,25 @@
       if ('serviceWorker' in navigator) {
         var swRefreshing = false;
         var hadSwController = Boolean(navigator.serviceWorker.controller);
+        var metaTag = document.querySelector('meta[name="app-build-time"]');
+        var currentHtmlBuild = metaTag ? String(metaTag.getAttribute('content') || '') : '';
+        var isProdHtml = Boolean(currentHtmlBuild && currentHtmlBuild !== '__HTML_BUILD_TIME__');
+        var expectedCacheName = isProdHtml ? ('autopartes-pwa-v19-' + currentHtmlBuild) : '';
+        var swRegisterUrl = isProdHtml ? ('/sw.js?v=' + encodeURIComponent(currentHtmlBuild)) : '/sw.js';
+
+        // Purgar cualquier caché antigua (ej. v16/v17/v18 de deploys anteriores) en CADA carga,
+        // incluso si el usuario hizo Pull-to-Refresh, para que al cerrar y reabrir Chrome jamás
+        // sobreviva una versión vieja de index.html.
+        if (isProdHtml && typeof caches !== 'undefined' && caches.keys) {
+          caches.keys().then(function (keys) {
+            return Promise.all(
+              keys
+                .filter(function (k) { return k !== expectedCacheName; })
+                .map(function (k) { return caches.delete(k).catch(function () {}); })
+            );
+          }).catch(function () {});
+        }
+
         navigator.serviceWorker.addEventListener('controllerchange', function () {
           if (!hadSwController || swRefreshing) return;
           if (navigator.onLine === false) return;
@@ -271,7 +290,19 @@
         });
 
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((registration) => {
+          navigator.serviceWorker.register(swRegisterUrl, { updateViaCache: 'none' }).then((registration) => {
+            if (registration.waiting) {
+              registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+            registration.addEventListener('updatefound', function () {
+              var newWorker = registration.installing;
+              if (!newWorker) return;
+              newWorker.addEventListener('statechange', function () {
+                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                  newWorker.postMessage({ type: 'SKIP_WAITING' });
+                }
+              });
+            });
             var lastSwCheck = Date.now();
             var checkSwUpdate = function () {
               if (navigator.onLine === false) return;
