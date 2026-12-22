@@ -25,6 +25,11 @@ import {
   resolveOfficialDocumentTotals,
   parseCalendarDateParts,
 } from "../../../shared/utils/quoteCalculator";
+import {
+  resolveQuoteCurrency,
+  resolveQuoteExchangeRate,
+  computeSolLineFromUsdLine,
+} from "../../../shared/utils/quoteCurrency";
 import { reconcileLineTotalsWithSap } from "../utils/sapLineReconciliation";
 import {
   formatDeliveryForm,
@@ -94,6 +99,9 @@ const normalizeItem = (item, isSol = false, tc = 1) => {
   if (isOutOfStock) {
     finalUnitPrice = 0;
     lineTotalNum = 0;
+  } else if (!isSol && item.customPriceNeto && Number(item.customPriceNeto) > 0) {
+    finalUnitPrice = Number(Number(item.customPriceNeto).toFixed(2));
+    lineTotalNum = Number((qty * finalUnitPrice).toFixed(2));
   } else if (item.discountedUnitPrice && Number(item.discountedUnitPrice) > 0) {
     finalUnitPrice = Number(Number(item.discountedUnitPrice).toFixed(2));
     lineTotalNum = item.lineTotal && Number(item.lineTotal) > 0
@@ -107,15 +115,9 @@ const normalizeItem = (item, isSol = false, tc = 1) => {
     finalUnitPrice = Number((lineTotalNum / qty).toFixed(2));
   } else {
     const listPrice = Number(item.price ?? item.unitPrice ?? item.Price ?? item.UnitPrice ?? item.importe ?? 0);
-    const totalDisc = Math.min(100.0, Math.max(0, Number(item.discountPercent ?? (sapDisc + promoDisc + addDisc))));
+    const totalDisc = Math.min(100.0, Math.max(-500.0, Number(item.discountPercent ?? (sapDisc + promoDisc + addDisc))));
     finalUnitPrice = Number((listPrice * (1 - totalDisc / 100)).toFixed(2));
     lineTotalNum = Number((qty * finalUnitPrice).toFixed(2));
-  }
-
-  // 💱 Si el documento oficial es en Soles (PEN), convertir los montos unitarios y de línea con la tasa de cambio (TC)
-  if (isSol && tc > 0 && !isOutOfStock) {
-    finalUnitPrice = Number((finalUnitPrice * tc).toFixed(2));
-    lineTotalNum = Number((lineTotalNum * tc).toFixed(2));
   }
 
   const isTaxOnly = !isOutOfStock && Boolean(
@@ -126,7 +128,45 @@ const normalizeItem = (item, isSol = false, tc = 1) => {
     item.taxOnly === "Y" ||
     item.TaxOnly === "Y"
   );
-  if (isTaxOnly) {
+
+  // 💱 Si el documento oficial es en Soles (SOL), usar paridad exacta línea-por-línea a 2 decimales de SAP B1
+  if (isSol && tc > 0 && !isOutOfStock) {
+    if (
+      item.displayNetUnitSOL !== undefined &&
+      item.lineNetSOL !== undefined &&
+      !(Number(item.customPriceNetoSOL) > 0 || Number(item.customPriceNeto) > 0)
+    ) {
+      finalUnitPrice = Number(item.displayNetUnitSOL);
+      lineTotalNum = isTaxOnly ? 0 : Number(item.lineNetSOL);
+    } else {
+      const unitConIGVUSD =
+        item.unitPriceConIGV && Number(item.unitPriceConIGV) > 0
+          ? Number(item.unitPriceConIGV)
+          : Number((finalUnitPrice * 1.18).toFixed(2));
+      const solLine = computeSolLineFromUsdLine(
+        {
+          unitPriceConIGV: unitConIGVUSD,
+          quantity: qty,
+          isTaxOnly,
+          isOutOfStock,
+          priceCurrency: item.priceCurrency,
+          customPriceConIGVSOL: item.customPriceConIGVSOL,
+          customPriceNeto: item.customPriceNeto,
+          customPriceNetoSOL: item.customPriceNetoSOL,
+          unitPriceConIGVSOL: item.unitPriceConIGVSOL,
+          netUnitPriceSOL: item.netUnitPriceSOL,
+          displayNetUnitSOL: item.displayNetUnitSOL,
+          lineNetSOL: item.lineNetSOL,
+          lineTaxSOL: item.lineTaxSOL,
+          lineTotalConIGVSOL: item.lineTotalConIGVSOL,
+          referentialNetSOL: item.referentialNetSOL,
+        },
+        tc
+      );
+      finalUnitPrice = solLine.displayNetUnitSOL;
+      lineTotalNum = isTaxOnly ? 0 : solLine.lineNetSOL;
+    }
+  } else if (isTaxOnly) {
     lineTotalNum = 0;
   }
 
@@ -324,20 +364,11 @@ export function SapQuoteDocumentModal({ isOpen, onClose, quote, onLoadToForm }) 
 
   const client = quote.client || {};
   const products = extractProducts(quote);
-  const tc = Number(quote.totals?.tc || 3.76);
-  const calcTotals = calculateQuoteTotals(products, tc);
-
-  // Moneda del Documento (Soles o Dólares)
-  const rawDocCur = String(
-    quote.DocCurrency ||
-    quote.currency ||
-    quote.totals?.currency ||
-    quote.docCurrency ||
-    ""
-  ).toUpperCase();
-
-  const isSol = rawDocCur === "SOL" || rawDocCur === "PEN" || rawDocCur === "SOLES" || rawDocCur === "S/.";
+  const docCurrency = resolveQuoteCurrency(quote);
+  const isSol = docCurrency === "SOL";
   const currencySymbol = isSol ? "S/ " : "$";
+  const tc = resolveQuoteExchangeRate(quote, 3.45);
+  const calcTotals = calculateQuoteTotals(products, tc, { currency: docCurrency });
 
   // Datos Comerciales Normalizados
   const docType = String(quote.documentType || quote.tipoComprobante || quote.docTypeVenta || "FACTURA").toUpperCase();

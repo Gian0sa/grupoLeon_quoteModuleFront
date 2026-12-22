@@ -36,7 +36,8 @@ import { useQuoteStore, normalizeQuoteClient, getDefaultDeliveryDate } from "../
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { useExchangeRate } from "../../dashboard/hooks/queries/dashboardQueries";
 import { useGetTransports, useGetPaymentType, useGetDeliveryForms, useGetPromotions, useClientSpecialPrices } from "../hooks/queries/quotesQueries";
-import { calculateQuoteTotals, formatThousands, isItemTaxOnly } from "../../../shared/utils/quoteCalculator";
+import { calculateQuoteTotals, computeQuoteLinePricing, formatThousands, isItemTaxOnly } from "../../../shared/utils/quoteCalculator";
+import { normalizeCurrency, getCurrencySymbol, formatMoneyByCurrency } from "../../../shared/utils/quoteCurrency";
 import { isQuoteMarkedDeleted } from "../pages/QuoteApprovalPage";
 import { getTodayPeruDateString, addDaysPeruDateString, toPeruDateString } from "../utils/dailyOperationalFilter";
 import { useNavigate } from "react-router-dom";
@@ -60,15 +61,7 @@ import { isSpecialAgreementItem, resolveSpecialDiscountPct, computeSapTqcBreakdo
 import { sanitizeQuotePayloadForApi, formatApiErrorMessage } from "../utils/quotePayloadSanitizer";
 import { dedupeViewHistoryLogs } from "../utils/quoteHistoryUtils";
 
-const money = (val, currency = "USD") => {
-  const num = Number(val || 0);
-  return num.toLocaleString("en-US", {
-    style: "currency",
-    currency: currency === "PEN" ? "PEN" : "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-};
+const money = (val, currency = "USD") => formatMoneyByCurrency(val, currency);
 
 const extractPaymentLabel = (pt) => {
   if (!pt) return "";
@@ -2032,7 +2025,10 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     }
 
     const clientName = client?.CardName || client?.name || "Cliente General";
-    const totalUsdStr = finalTotals?.grandTotalUSD ? `$${formatThousands(finalTotals.grandTotalUSD)}` : "$0.00";
+    const isSolDoc = normalizeCurrency(currency) === "SOL";
+    const totalDocStr = isSolDoc
+      ? `S/ ${formatThousands(finalTotals?.grandTotalSOL || 0)}`
+      : `$${formatThousands(finalTotals?.grandTotalUSD || 0)}`;
     const ADMIN_FACTURACION_USERNAME = "admin";
     const senderUsername = username || localSeller || "vendedor";
     const maxAdic = (products || []).reduce((max, it) => Math.max(max, Number(it.lineDiscount || it.LineDiscount || 0)), 0);
@@ -2205,7 +2201,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
                 debtSummary: clientDebtInfo?.debtSummary || null
               },
               title: notifTitle,
-              description: `Enviada por ${activeSeller} • Cliente: ${clientName} (${totalUsdStr})${discountNotice}${debtNotice} ${opNum ? `• Váucher / Op: N° ${opNum}` : ''}. Requiere aprobación comercial.`,
+              description: `Enviada por ${activeSeller} • Cliente: ${clientName} (${totalDocStr})${discountNotice}${debtNotice} ${opNum ? `• Váucher / Op: N° ${opNum}` : ''}. Requiere aprobación comercial.`,
               status: "ENVIADO",
               hasDiscount: maxAdic > 0,
               maxDiscount: maxAdic,
@@ -2233,7 +2229,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
                 debtSummary: clientDebtInfo?.debtSummary || null
               },
               title: `📤 Cotización Enviada a Validación - ${assignedNumber}`,
-              description: `Tu cotización para ${clientName} (${totalUsdStr})${discountNotice}${debtNotice} fue enviada con éxito a validación de Facturación.`,
+              description: `Tu cotización para ${clientName} (${totalDocStr})${discountNotice}${debtNotice} fue enviada con éxito a validación de Facturación.`,
               status: "ENVIADO",
               hasDiscount: maxAdic > 0,
               maxDiscount: maxAdic,
@@ -2596,7 +2592,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     if (Number(grandTotalUSD) <= 0) {
       toast({
         title: "⚠️ Monto total inválido",
-        description: "El total de la cotización debe ser mayor a $0.00 para aprobar y generar el pedido.",
+        description: `El total de la cotización debe ser mayor a ${getCurrencySymbol(currency)}0.00 para aprobar y generar el pedido.`,
         status: "warning",
         duration: 4500,
         isClosable: true,
@@ -2788,18 +2784,44 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     const inStockProductsForSap = [];
     const backOrderProductsList = [];
 
+    const isSolDoc = normalizeCurrency(currency) === "SOL";
+    const docCurrencyNorm = isSolDoc ? "SOL" : "USD";
+    const rateMultiplier = isSolDoc ? (Number(exchangeRate) > 1 ? Number(exchangeRate) : 3.45) : 1;
+
+    const canonicalInStockProducts = [];
+    const canonicalBackOrderProducts = [];
     const sanitizedProducts = products.map((p) => {
       const isAgotado = p.isAgotado === true || p.isAgotado === 1 || p.isAgotado === "true" || p.isAgotado === "Y";
       const stk = p.stock !== undefined && p.stock !== null ? Number(p.stock) : (p.stockChecked ? 0 : 1);
       const isOutOfStock = isAgotado || stk <= 0;
+      if (isOutOfStock) {
+        canonicalBackOrderProducts.push(p);
+      } else {
+        canonicalInStockProducts.push(p);
+      }
 
       const rawPrice = Number(p.unitPrice ?? p.price ?? 0);
-      const isSol = currency === "SOL" || currency === "PEN";
-      const rateMultiplier = isSol ? Number(exchangeRate || 3.43) : 1;
+      const isSol = isSolDoc;
       const sapUnitPrice = Number((rawPrice * rateMultiplier).toFixed(4));
-      const sapCustomPrice = p.customPriceConIGV && Number(p.customPriceConIGV) > 0
-        ? Number((Number(p.customPriceConIGV) * rateMultiplier).toFixed(2))
+      const hasCustomNeto = (isSol && Number(p.customPriceNetoSOL) > 0) || Number(p.customPriceNeto) > 0;
+      const sapCustomPriceNeto = hasCustomNeto
+        ? (isSol
+            ? Number((Number(p.customPriceNetoSOL) > 0 ? Number(p.customPriceNetoSOL) : Number(p.customPriceNeto) * rateMultiplier).toFixed(2))
+            : Number(Number(p.customPriceNeto).toFixed(2)))
         : null;
+      const usdLinePricing = computeQuoteLinePricing(p, {});
+      const exactSolUnitConIGV = isSol && !hasCustomNeto
+        ? (p.customPriceConIGVSOL && Number(p.customPriceConIGVSOL) > 0
+            ? Number(Number(p.customPriceConIGVSOL).toFixed(2))
+            : Number((Number(usdLinePricing.unitPriceConIGV || 0) * rateMultiplier).toFixed(2)))
+        : null;
+      const sapCustomPrice = hasCustomNeto
+        ? null
+        : (isSol
+            ? exactSolUnitConIGV
+            : (p.customPriceConIGV && Number(p.customPriceConIGV) > 0
+                ? Number(Number(p.customPriceConIGV).toFixed(2))
+                : null));
 
       const isSpecial = isSpecialAgreementItem(p);
       const specialDisc = resolveSpecialDiscountPct(p);
@@ -2807,15 +2829,21 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       const promoDisc = isSpecial ? 0 : Number(p.promoDiscount ?? p.promoDisc ?? 0);
       let addDisc = Number(p.lineDiscount ?? p.manualDiscount ?? p.addDisc ?? p.descuentoManual ?? p.descuentoAdicional ?? (isSpecial ? 0 : p.U_TQC_DESV) ?? 0);
 
-      const targetPromoPriceConIGV = (!isOutOfStock && !isSpecial) && (
+      const rawPromoPriceConIGV = (!isOutOfStock && !isSpecial) && (
         (p.promoPriceConIGV && Number(p.promoPriceConIGV) > 0) ? Number(p.promoPriceConIGV) :
         (p.U_US_PROMO && Number(p.U_US_PROMO) > 0) ? Number(p.U_US_PROMO) :
         (p.promoPrice && Number(p.promoPrice) > 0 && !p.promoPriceNeto) ? Number((Number(p.promoPrice) * 1.18).toFixed(2)) :
         null
       );
+      const targetPromoPriceConIGV = rawPromoPriceConIGV
+        ? Number((rawPromoPriceConIGV * rateMultiplier).toFixed(2))
+        : null;
+      const rawPromoNeto = (!isOutOfStock && !isSpecial)
+        ? (p.promoPriceNeto && Number(p.promoPriceNeto) > 0 ? Number(p.promoPriceNeto) : (p.promoPrice && Number(p.promoPrice) > 0 ? Number(p.promoPrice) : null))
+        : null;
       const targetPromoNeto = targetPromoPriceConIGV
         ? Number((targetPromoPriceConIGV / 1.18).toFixed(6))
-        : ((!isOutOfStock && !isSpecial) ? (p.promoPriceNeto && Number(p.promoPriceNeto) > 0 ? Number(p.promoPriceNeto) : (p.promoPrice && Number(p.promoPrice) > 0 ? Number(p.promoPrice) : null)) : null);
+        : (rawPromoNeto ? Number((rawPromoNeto * rateMultiplier).toFixed(6)) : null);
       const hasPromoPrice = Boolean(!isOutOfStock && !isSpecial && (targetPromoNeto > 0 || targetPromoPriceConIGV > 0));
 
       const baseSpecialNeto = isSpecial
@@ -2834,7 +2862,16 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
 
       let netUnitPrice;
       let totalDisc;
-      if (sapCustomPrice) {
+      if (sapCustomPriceNeto) {
+        netUnitPrice = sapCustomPriceNeto;
+        totalDisc = sapUnitPrice > 0
+          ? Math.min(100, Math.max(-500, Number((((sapUnitPrice - netUnitPrice) / sapUnitPrice) * 100).toFixed(2))))
+          : 0;
+        if (isSpecial && specialDisc > 0) {
+          totalDisc = Math.min(specialDisc, totalDisc);
+          addDisc = Number((totalDisc - specialDisc).toFixed(2));
+        }
+      } else if (sapCustomPrice) {
         const effectiveCustomPrice = isSpecial && baseSpecialConIGV > 0 && sapCustomPrice < baseSpecialConIGV - 0.02
           ? baseSpecialConIGV
           : sapCustomPrice;
@@ -2901,10 +2938,15 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
         DiscountPercent: totalDisc,
         isSpecialPrice: isSpecial,
         specialDiscount: isSpecial ? specialDisc : 0,
-        specialPrice: isSpecial ? p.specialPrice : null,
-        specialPriceConIGV: isSpecial ? p.specialPriceConIGV : null,
+        specialPrice: isSpecial && p.specialPrice && Number(p.specialPrice) > 0
+          ? Number((Number(p.specialPrice) * rateMultiplier).toFixed(6))
+          : null,
+        specialPriceConIGV: isSpecial && p.specialPriceConIGV && Number(p.specialPriceConIGV) > 0
+          ? Number((Number(p.specialPriceConIGV) * rateMultiplier).toFixed(2))
+          : null,
         campaignName: isSpecial ? "Convenio Cliente" : (p.campaignName || (promoDisc > 0 ? "Oferta del Mes" : undefined)),
         customPriceConIGV: sapCustomPrice,
+        ...(sapCustomPriceNeto ? { customPriceNeto: sapCustomPriceNeto } : { customPriceNeto: null }),
         discountedUnitPrice: Number(netUnitPrice.toFixed(6)),
         promoPriceConIGV: targetPromoPriceConIGV,
         promoPriceNeto: targetPromoNeto,
@@ -2950,13 +2992,16 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       grandTotalUSD: totals?.grandTotalUSD ?? 0,
       subtotalUSD: totals?.subtotalUSD ?? 0,
       igvUSD: totals?.igvUSD ?? 0,
+      grandTotalSOL: totals?.grandTotalSOL ?? 0,
+      subtotalSOL: totals?.subtotalSOL ?? 0,
+      igvSOL: totals?.igvSOL ?? 0,
       id: activeDocNumber,
       docNumber: activeDocNumber,
       sapDocNum: isAlreadyEmittedLocally ? Number(currentQuoteObj.sapDocNum) : null,
       DocNum: isAlreadyEmittedLocally ? Number(currentQuoteObj.sapDocNum) : null,
       forceEmit: !isAlreadyEmittedLocally,
-      currency: currency || "USD",
-      DocCurrency: currency || "USD",
+      currency: docCurrencyNorm,
+      DocCurrency: docCurrencyNorm,
       DocRate: exchangeRate,
       clientDocument: client?.CardCode || client?.clientDocument || client?.FederalTaxID || clientDocDigits,
       clientName: client?.CardName || client?.name || client?.clientName,
@@ -2996,6 +3041,7 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
       contactPerson: contactPerson || null,
       whsCode: "014",
       products: inStockProductsForSap, // 🎯 A SAP SOLO LLEGAN LOS ARTÍCULOS QUE TIENEN STOCK
+      canonicalProducts: products, // USD canónico para persistencia en MySQL si createOrderInSap crea registro nuevo
       backOrderProducts: backOrderProductsList,
       backOrderItems: backOrderProductsList,
       hasBackOrder: backOrderProductsList.length > 0,
@@ -3015,6 +3061,10 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
 
     let officialSapDocNum = null;
     let officialSapDocEntry = null;
+    let officialSapDocTotal = 0;
+    let officialSapDocTotalFc = 0;
+    let officialSapVatSum = 0;
+    let officialSapDocCurrency = docCurrencyNorm;
     let sapErrorMessage = null;
 
     if (inStockProductsForSap.length === 0) {
@@ -3029,6 +3079,10 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
         const sapData = res.data?.data || res.data || {};
         officialSapDocNum = sapData.DocNum || sapData.docNum;
         officialSapDocEntry = sapData.DocEntry || sapData.docEntry;
+        officialSapDocTotal = Number(sapData.DocTotal || 0);
+        officialSapDocTotalFc = Number(sapData.DocTotalFc || sapData.DocTotalSys || 0);
+        officialSapVatSum = Number(sapData.VatSum || 0);
+        officialSapDocCurrency = normalizeCurrency(sapData.DocCurrency || docCurrencyNorm);
       } catch (err) {
         console.error("⚠️ Error emitiendo directamente a SAP B1:", err);
 
@@ -3083,22 +3137,57 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
     const resolvedApprovedAt = currentQuoteObj.approvedAt || currentQuoteObj.totals?.approvedAt || nowIso;
     const resolvedApprovedByRole = currentQuoteObj.approvedByRole || currentQuoteObj.totals?.approvedByRole || currentProfile;
 
+    const resolvedSapTotalSOL =
+      officialSapDocCurrency === "SOL" && officialSapDocTotal > 0
+        ? Number(officialSapDocTotal.toFixed(2))
+        : Number(totals.grandTotalSOL || 0);
+    const resolvedSapIgvSOL =
+      officialSapDocCurrency === "SOL" && officialSapVatSum > 0
+        ? Number(officialSapVatSum.toFixed(2))
+        : Number(totals.igvSOL || 0);
+    const resolvedSapSubtotalSOL =
+      officialSapDocCurrency === "SOL" && officialSapVatSum > 0
+        ? Number(Math.max(0, resolvedSapTotalSOL - resolvedSapIgvSOL).toFixed(2))
+        : Number(totals.subtotalSOL || 0);
+    const resolvedSapTotalUSD =
+      officialSapDocTotalFc > 0
+        ? Number(officialSapDocTotalFc.toFixed(2))
+        : Number(totals.grandTotalUSD || 0);
+
     const updatedApprovedDoc = {
       ...currentQuoteObj,
       ...quotePayload,
       id: finalOfficialDocNum,
       docNumber: finalOfficialDocNum,
-      products: sanitizedProducts,
-      inStockProducts: inStockProductsForSap,
-      backOrderProducts: backOrderProductsList,
-      backOrderItems: backOrderProductsList,
-      hasBackOrder: backOrderProductsList.length > 0,
+      currency: docCurrencyNorm,
+      DocCurrency: docCurrencyNorm,
+      ...(officialSapDocTotal > 0 ? { DocTotal: officialSapDocTotal } : {}),
+      ...(officialSapDocTotalFc > 0 ? { DocTotalFc: officialSapDocTotalFc } : {}),
+      ...(officialSapVatSum > 0 ? { VatSum: officialSapVatSum } : {}),
+      // IMPORTANTE: Persistir productos en USD canónico (NO usar sanitizedProducts multiplicados por TC)
+      products: products,
+      inStockProducts: canonicalInStockProducts,
+      backOrderProducts: canonicalBackOrderProducts,
+      backOrderItems: canonicalBackOrderProducts,
+      hasBackOrder: canonicalBackOrderProducts.length > 0,
       status: finalStatus,
       state: finalStatus,
       approvalStatus: finalStatus,
       sapDocNum: officialSapDocNum ? Number(officialSapDocNum) : null,
       DocNum: officialSapDocNum || finalOfficialDocNum,
       DocEntry: officialSapDocEntry || null,
+      totals: {
+        ...(quotePayload.totals || currentQuoteObj.totals || {}),
+        currency: docCurrencyNorm,
+        tc: exchangeRate,
+        exchangeRate,
+        subtotalUSD: Number(totals.subtotalUSD || 0),
+        igvUSD: Number(totals.igvUSD || 0),
+        grandTotalUSD: resolvedSapTotalUSD,
+        subtotalSOL: resolvedSapSubtotalSOL,
+        igvSOL: resolvedSapIgvSOL,
+        grandTotalSOL: resolvedSapTotalSOL,
+      },
       isSapDirect: isEmittedToSap,
       approvedAt: resolvedApprovedAt,
       approvedBy: resolvedApprovedBy,
@@ -3187,7 +3276,9 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
           cardCode: client?.CardCode || clientDocDigits,
           cardName: client?.CardName || client?.name,
           salesPersonCode: effectiveSlpCode,
-          docTotalUSD: Number(totals.grandTotalUSD || 0),
+          docCurrency: officialSapDocCurrency,
+          docTotalUSD: resolvedSapTotalUSD,
+          docTotalSOL: resolvedSapTotalSOL,
           companyDB: "SBO_AJUSTES_2025"
         });
 
@@ -5479,7 +5570,9 @@ export default function SapQuotationForm({ sellerName = "Vendedor Autorizado", i
                   <Box p={2.5} bg="#ecfdf5" borderRadius="lg" border="1px solid" borderColor="#a7f3d0">
                     <Text fontSize="10.5px" fontWeight="700" color="#065f46" textTransform="uppercase">Importe Total SAP</Text>
                     <Text fontSize="md" fontWeight="900" color="#064e3b" fontFamily="mono">
-                      ${formatThousands(Number(sapSyncResult?.docTotalUSD || 0))} USD
+                      {normalizeCurrency(sapSyncResult?.docCurrency || currency) === "SOL"
+                        ? `S/ ${formatThousands(Number(sapSyncResult?.docTotalSOL || 0))} SOL`
+                        : `$${formatThousands(Number(sapSyncResult?.docTotalUSD || 0))} USD`}
                     </Text>
                   </Box>
                     </Grid>

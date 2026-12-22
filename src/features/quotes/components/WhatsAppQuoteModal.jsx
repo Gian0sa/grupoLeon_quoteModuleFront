@@ -37,6 +37,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { calculateQuoteTotals } from "../../../shared/utils/quoteCalculator";
+import { resolveQuoteCurrency, resolveQuoteExchangeRate } from "../../../shared/utils/quoteCurrency";
 import { fetchClientByCode } from "../../clients/services/clientService";
 import {
   getClientPhone,
@@ -138,36 +139,37 @@ export function WhatsAppQuoteModal({ isOpen, onClose, quote }) {
 
   // Totales y productos
   const products = useMemo(() => extractProducts(quote), [quote]);
-  const tcVal = Number(quote?.totals?.tc || quote?.docRate || quote?.DocRate) || 3.76;
-  const calc = useMemo(() => calculateQuoteTotals(products, tcVal), [products, tcVal]);
+  const docCurrency = useMemo(() => resolveQuoteCurrency(quote), [quote]);
+  const isSol = docCurrency === "SOL";
+  const tcVal = useMemo(() => resolveQuoteExchangeRate(quote, 3.45), [quote]);
+  const calc = useMemo(() => calculateQuoteTotals(products, tcVal, { currency: docCurrency }), [products, tcVal, docCurrency]);
 
   const totalUSD = useMemo(() => {
     if (!quote) return 0;
     const stored = Number(quote.totals?.grandTotalUSD ?? quote.grandTotalUSD ?? 0);
     if (stored > 0) return stored;
-    return calc.grandTotalUSD || Number(quote.DocTotalFc || quote.DocTotalSys || quote.DocTotal || 0);
-  }, [quote, calc]);
+    const sapFc = Number(quote.DocTotalFc || quote.DocTotalSys || 0);
+    if (sapFc > 0) return Number(sapFc.toFixed(2));
+    if (calc.grandTotalUSD > 0) return calc.grandTotalUSD;
+    const rawDocTotal = Number(quote.DocTotal || 0);
+    if (rawDocTotal > 0) {
+      return isSol ? Number((rawDocTotal / tcVal).toFixed(2)) : Number(rawDocTotal.toFixed(2));
+    }
+    return 0;
+  }, [quote, calc, isSol, tcVal]);
 
   const totalPEN = useMemo(() => {
     if (!quote) return 0;
-    const storedSol = Number(quote.totals?.grandTotalSOL ?? quote.totals?.grandTotalPEN ?? 0);
+    const isSapSolDoc =
+      Boolean(quote.sapDocNum || quote.isSapDirect) &&
+      isSol &&
+      Number(quote.DocTotal || 0) > 0;
+    if (isSapSolDoc) return Number(Number(quote.DocTotal).toFixed(2));
+    if (calc.grandTotalSOL > 0) return calc.grandTotalSOL;
+    const storedSol = Number(quote.totals?.grandTotalSOL ?? quote.totals?.grandTotalPEN ?? quote.grandTotalSOL ?? 0);
     if (storedSol > 0) return storedSol;
-    return calc.grandTotalSOL || Number((totalUSD * tcVal).toFixed(2));
-  }, [quote, calc, totalUSD, tcVal]);
-
-  // Moneda del Documento (Soles o Dólares)
-  const isSol = useMemo(() => {
-    if (!quote) return false;
-    const rawCur = String(
-      quote.DocCurrency ||
-      quote.currency ||
-      quote.totals?.currency ||
-      quote.docCurrency ||
-      quote.moneda ||
-      ""
-    ).toUpperCase();
-    return rawCur === "SOL" || rawCur === "PEN" || rawCur === "SOLES" || rawCur === "S/.";
-  }, [quote]);
+    return Number((totalUSD * tcVal).toFixed(2));
+  }, [quote, calc, totalUSD, tcVal, isSol]);
 
   // Total formateado según la moneda original de cotización (sin conversiones cruzadas no deseadas)
   const totalFormatted = useMemo(() => {

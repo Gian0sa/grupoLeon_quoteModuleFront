@@ -9,6 +9,11 @@
 
 import { isSpecialAgreementItem, computeSapTqcBreakdown } from "./discountBreakdown.js";
 import { getTodayPeruDateString, toPeruDateString } from "./dailyOperationalFilter.js";
+import {
+  normalizeCurrency,
+  resolveQuoteCurrency,
+  resolveQuoteExchangeRate,
+} from "../../../shared/utils/quoteCurrency.js";
 
 /**
  * Diccionario maestro con la explicación técnica y empresarial de cada campo en SAP B1
@@ -370,18 +375,45 @@ export function buildCanonicalSapPayload(quote = {}) {
   // Referencia
   const numAtCard = String(q.refNumber || q.docNumber || q.id || `COT-${Date.now().toString().slice(-6)}`).trim();
 
+  const resolvedDocCurrency = resolveQuoteCurrency(q);
+  const isSolDoc = resolvedDocCurrency === "SOL";
+  const resolvedTc = resolveQuoteExchangeRate(q, 3.45);
+
   // Mapeo de Líneas de Artículos
   const documentLines = products.map((p, idx) => {
     const itemCode = p.productCode || p.itemCode || p.ItemCode || p.code || `PROD-${idx + 1}`;
     const itemDesc = p.productName || p.description || p.name || p.ItemDescription || "Artículo sin descripción";
     const qty = Number(p.quantity || p.Quantity || 1);
-    const unitPrice = Number(p.unitPrice ?? p.price ?? p.Price ?? 0);
+    const hasExplicitUnitPriceSol = isSolDoc && Number(p?.unitPriceSOL || 0) > 0;
+    const rawUnitPrice = Number(p.unitPrice ?? p.price ?? p.Price ?? 0);
+    const unitPrice = isSolDoc
+      ? (hasExplicitUnitPriceSol ? Number(Number(p.unitPriceSOL).toFixed(4)) : Number((rawUnitPrice * resolvedTc).toFixed(4)))
+      : Number(rawUnitPrice.toFixed(4));
     const isSpecial = isSpecialAgreementItem(p);
     const sapDisc = Number(p.sapDiscount ?? p.discount ?? p.Discount ?? 0);
     const promoDisc = isSpecial ? 0 : Number(p.promoDiscount ?? p.PromoDiscount ?? 0);
     const addDisc = Number(p.lineDiscount ?? p.LineDiscount ?? 0);
     const totalDisc = Number(p.discountPercent ?? (sapDisc + promoDisc + addDisc));
-    const finalPrice = Number((unitPrice * (1 - totalDisc / 100)).toFixed(2));
+    const hasCustomNeto = (isSolDoc && Number(p.customPriceNetoSOL) > 0) || Number(p.customPriceNeto) > 0;
+    const priceNeto = hasCustomNeto
+      ? (isSolDoc
+          ? Number((Number(p.customPriceNetoSOL) > 0 ? Number(p.customPriceNetoSOL) : Number(p.customPriceNeto) * rateScale).toFixed(2))
+          : Number(Number(p.customPriceNeto).toFixed(2)))
+      : null;
+    const explicitSolGross =
+      !hasCustomNeto && isSolDoc && p.customPriceConIGVSOL && Number(p.customPriceConIGVSOL) > 0
+        ? Number(Number(p.customPriceConIGVSOL).toFixed(2))
+        : (!hasCustomNeto && isSolDoc && p.unitPriceConIGVSOL && Number(p.unitPriceConIGVSOL) > 0
+            ? Number(Number(p.unitPriceConIGVSOL).toFixed(2))
+            : null);
+    const grossPrice = hasCustomNeto
+      ? Number((priceNeto * 1.18).toFixed(2))
+      : (explicitSolGross ?? Number((unitPrice * (1 - totalDisc / 100) * 1.18).toFixed(2)));
+    const finalPrice = hasCustomNeto
+      ? priceNeto
+      : (explicitSolGross
+          ? Number((explicitSolGross / 1.18).toFixed(2))
+          : Number((unitPrice * (1 - totalDisc / 100)).toFixed(2)));
     const isTaxOnly = Boolean(
       p.isTaxOnly === true ||
       p.taxOnly === true ||
@@ -396,15 +428,44 @@ export function buildCanonicalSapPayload(quote = {}) {
       sapDisc,
       totalDisc,
     });
+    const lineNetTotal = Number((finalPrice * qty).toFixed(2));
+    const lineTaxAmt = Number((lineNetTotal * 0.18).toFixed(2));
 
     return {
       LineNum: idx,
       ItemCode: itemCode,
       ItemDescription: itemDesc,
       Quantity: qty,
-      UnitPrice: unitPrice,
+      UnitPrice: hasCustomNeto ? priceNeto : unitPrice,
       Price: finalPrice,
-      DiscountPercent: totalDisc,
+      ...(hasCustomNeto
+        ? {
+            DiscountPercent: 0,
+            LineTotal: isTaxOnly ? 0 : lineNetTotal,
+            TaxTotal: lineTaxAmt,
+            LineTaxJurisdictions: [
+              {
+                JurisdictionCode: "IGV",
+                JurisdictionType: 1,
+                ...(isSolDoc ? { TaxAmount: lineTaxAmt } : { TaxAmountFC: lineTaxAmt }),
+              },
+            ],
+          }
+        : {
+            GrossPrice: grossPrice,
+            DiscountPercent: totalDisc,
+            ...(isTaxOnly
+              ? {
+                  LineTaxJurisdictions: [
+                    {
+                      JurisdictionCode: "IGV",
+                      JurisdictionType: 1,
+                      ...(isSolDoc ? { TaxAmount: lineTaxAmt } : { TaxAmountFC: lineTaxAmt }),
+                    },
+                  ],
+                }
+              : {}),
+          }),
       ...(isTaxOnly ? { TaxOnly: "tYES" } : {}),
       WarehouseCode: p.whsCode || q.whsCode || "014",
       SalesPersonCode: resolvedSalesPerson,
@@ -480,7 +541,7 @@ export function buildCanonicalSapPayload(quote = {}) {
     DocDueDate: dueDate,
     TaxDate: docDate,
     RequriedDate: dueDate,
-    DocCurrency: q.currency || q.DocCurrency || totals.currency || "USD",
+    DocCurrency: resolvedDocCurrency,
     DiscountPercent: allLinesTaxOnly ? 0 : Number(q.headerDiscount || totals.headerDiscount || 0),
     Comments: cleanComments,
     NumAtCard: numAtCard,

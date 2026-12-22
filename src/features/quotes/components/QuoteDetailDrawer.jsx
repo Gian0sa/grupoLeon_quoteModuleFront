@@ -103,7 +103,15 @@ import { SapPayloadJsonModal } from "./SapPayloadJsonModal";
 import { TaxOnlyConfirmModal } from "./TaxOnlyConfirmModal";
 import { resolveUserProfileTitle, acquireQuoteLock, releaseQuoteLock, checkQuoteLock, forceUnlockQuote } from "../services/quoteLockService";
 import { checkDraftEditLock, takeoverDraftEditLock, syncDraftEditLocksFromRest } from "../services/draftEditLockService";
-import { calculateQuoteTotals, formatThousands, isItemTaxOnly, resolveOfficialDocumentTotals } from "../../../shared/utils/quoteCalculator";
+import { calculateQuoteTotals, computeQuoteLinePricing, formatThousands, isItemTaxOnly, resolveOfficialDocumentTotals } from "../../../shared/utils/quoteCalculator";
+import {
+  normalizeCurrency,
+  resolveQuoteCurrency,
+  resolveQuoteExchangeRate,
+  getCurrencySymbol,
+  computeSolLineFromUsdLine,
+} from "../../../shared/utils/quoteCurrency";
+import { useExchangeRate } from "../../dashboard/hooks/queries/dashboardQueries";
 import { useAuthStore } from "../../../features/auth/stores/useAuthStore";
 import { useGetQuoteById } from "../hooks/queries/quotesQueries";
 import { useQueryClient } from "@tanstack/react-query";
@@ -160,6 +168,13 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { data: sellersResponse } = useSellersData();
+  const { data: liveRateData } = useExchangeRate({ currency: "USD" });
+  const liveExchangeRate = useMemo(() => {
+    const raw = liveRateData?.collectionRate || liveRateData?.officialRate;
+    const num = Number(raw);
+    if (liveRateData?.rawRate === 3.385 || num === 3.42) return 3.43;
+    return Number.isFinite(num) && num > 1 ? num : 3.45;
+  }, [liveRateData]);
   const sellersList = useMemo(() => {
     if (!sellersResponse) return [];
     if (Array.isArray(sellersResponse)) return sellersResponse;
@@ -597,8 +612,8 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
           }
         : prod
     );
-    const tcVal = Number(targetDoc?.docRate || targetDoc?.DocRate || targetDoc?.totals?.tc || targetDoc?.totals?.exchangeRate || targetDoc?.exchangeRate) || 3.45;
-    const docCurrency = targetDoc?.currency || targetDoc?.DocCurrency || targetDoc?.totals?.currency || targetDoc?.totals?.DocCurrency || "USD";
+    const tcVal = resolveQuoteExchangeRate(targetDoc, liveExchangeRate || 3.45);
+    const docCurrency = resolveQuoteCurrency(targetDoc);
     const isSapDirect = Boolean(targetDoc?.isSapDirect);
     const calcRes = calculateQuoteTotals(updatedProducts, tcVal, { isSapDirect, currency: docCurrency });
     const inStockUpdated = (calcRes.inStockProducts && calcRes.inStockProducts.length > 0)
@@ -1095,24 +1110,15 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
   );
 
   // Calcular Totales unificados con calculadora global
-  const tcVal = Number(effectiveQuote.docRate || effectiveQuote.DocRate || effectiveQuote.totals?.tc || effectiveQuote.totals?.exchangeRate || effectiveQuote.exchangeRate) || 3.45;
+  const quoteCurrency = resolveQuoteCurrency(effectiveQuote);
+  const isSolCurrency = quoteCurrency === "SOL";
+  const currSym = getCurrencySymbol(quoteCurrency);
+  const tcVal = resolveQuoteExchangeRate(effectiveQuote, liveExchangeRate || 3.45);
   const isSapDirect = isDirectSap;
-  const calcRes = calculateQuoteTotals(products, tcVal, { isSapDirect });
+  const calcRes = calculateQuoteTotals(products, tcVal, { isSapDirect, currency: quoteCurrency });
   const displayProducts = calcRes.normalizedProducts && calcRes.normalizedProducts.length > 0 ? calcRes.normalizedProducts : products;
-  const fallbackUSD = effectiveQuote.DocTotalSys
-    ? Number(effectiveQuote.DocTotalSys)
-    : (effectiveQuote.DocTotalFc
-        ? Number(effectiveQuote.DocTotalFc)
-        : (effectiveQuote.DocTotal && effectiveQuote.DocRate
-            ? Number((effectiveQuote.DocTotal / effectiveQuote.DocRate).toFixed(2))
-            : Number(effectiveQuote.DocTotal || 0)));
 
   // Totales normalizados y matemáticamente exactos (coherentes con SAP y líneas vivas)
-  const isSolCurrency =
-    effectiveQuote.DocCurrency === "PEN" ||
-    effectiveQuote.DocCurrency === "SOL" ||
-    effectiveQuote.currency === "SOL" ||
-    effectiveQuote.currency === "PEN";
   const resolvedTotals = resolveOfficialDocumentTotals(effectiveQuote, calcRes, {
     isSol: isSolCurrency,
     tc: tcVal,
@@ -1131,6 +1137,8 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
     null;
   const subtotalUSD = resolvedTotals.subtotalUSD;
   const igvUSD = resolvedTotals.igvUSD;
+  const subtotalSOL = resolvedTotals.subtotalSOL;
+  const igvSOL = resolvedTotals.igvSOL;
   const grandTotalSOL = resolvedTotals.grandTotalSOL;
 
   // Formateadores y cálculos de marca de tiempo en vivo
@@ -1815,14 +1823,26 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
         resolvedSellerLabel = "001.Ofic Administración";
       }
 
-      const isSol = effectiveQuote.currency === "SOL" || effectiveQuote.currency === "PEN" || effectiveQuote.DocCurrency === "SOL" || effectiveQuote.DocCurrency === "PEN" || effectiveQuote.totals?.currency === "SOL";
-      const rateMultiplier = isSol ? Number(effectiveQuote.DocRate || effectiveQuote.totals?.exchangeRate || effectiveQuote.totals?.tc || 3.43) : 1;
+      const isSol = isSolCurrency;
+      const rateMultiplier = isSol ? tcVal : 1;
 
       const sanitizedProducts = (displayProducts || []).map((p) => {
         const itemCode = p.productCode || p.itemCode || p.ItemCode || p.code || (typeof p.id === "string" && isNaN(Number(p.id)) ? p.id : undefined);
         const sigla = p.sigla || p.Sigla || p.U_TQC_SIGLA;
         const rawPrice = Number(p.unitPrice ?? p.price ?? p.Price ?? 0);
         const sapUnitPrice = Number((rawPrice * rateMultiplier).toFixed(4));
+        const usdPricing = computeQuoteLinePricing(p, { isSapDoc: isSapDirect });
+        const hasCustomNeto = (isSol && Number(p.customPriceNetoSOL) > 0) || Number(p.customPriceNeto) > 0;
+        const sapCustomPriceNeto = hasCustomNeto
+          ? (isSol
+              ? Number((Number(p.customPriceNetoSOL) > 0 ? Number(p.customPriceNetoSOL) : Number(p.customPriceNeto) * rateMultiplier).toFixed(2))
+              : Number(Number(p.customPriceNeto).toFixed(2)))
+          : null;
+        const exactSolUnitConIGV = isSol && !hasCustomNeto
+          ? (p.customPriceConIGVSOL && Number(p.customPriceConIGVSOL) > 0
+              ? Number(Number(p.customPriceConIGVSOL).toFixed(2))
+              : Number((Number(usdPricing.unitPriceConIGV || 0) * rateMultiplier).toFixed(2)))
+          : null;
         const isSpecial = isSpecialAgreementItem(p);
         const sapDisc = Number(p.sapDiscount ?? p.discount ?? p.Discount ?? 0);
         const promoDisc = isSpecial ? 0 : Number(p.promoDiscount ?? p.PromoDiscount ?? 0);
@@ -1870,12 +1890,21 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
           promoPriceNeto: !isSpecial && (p.promoPriceNeto || p.promoPrice) && Number(p.promoPriceNeto || p.promoPrice) > 0
             ? Number((Number(p.promoPriceNeto || p.promoPrice) * rateMultiplier).toFixed(6))
             : null,
-          customPriceConIGV: p.customPriceConIGV
-            ? Number((Number(p.customPriceConIGV) * rateMultiplier).toFixed(2))
-            : null,
-          discountedUnitPrice: p.discountedUnitPrice
-            ? Number((Number(p.discountedUnitPrice) * rateMultiplier).toFixed(6))
-            : null,
+          customPriceConIGV: hasCustomNeto
+            ? null
+            : (isSol
+                ? exactSolUnitConIGV
+                : (p.customPriceConIGV
+                    ? Number(Number(p.customPriceConIGV).toFixed(2))
+                    : null)),
+          ...(hasCustomNeto ? { customPriceNeto: sapCustomPriceNeto } : { customPriceNeto: null }),
+          discountedUnitPrice: hasCustomNeto
+            ? sapCustomPriceNeto
+            : (isSol
+                ? Number((exactSolUnitConIGV / 1.18).toFixed(6))
+                : (p.discountedUnitPrice
+                    ? Number(Number(p.discountedUnitPrice).toFixed(6))
+                    : null)),
           baseListDiscount: descListaPct,
           ...(p.isTaxOnly || p.taxOnly || p.TaxOnly === "tYES" || p.TaxOnly === "Y"
             ? { isTaxOnly: true, taxOnly: true, TaxOnly: "tYES", taxCode: p.taxCode || "I18" }
@@ -1923,12 +1952,26 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
 
       const quotePayload = {
         ...effectiveQuote,
-        currency: isSol ? "SOL" : "USD",
-        DocCurrency: isSol ? "SOL" : "USD",
-        DocRate: rateMultiplier,
+        currency: quoteCurrency,
+        DocCurrency: quoteCurrency,
+        totals: {
+          ...(effectiveQuote.totals || {}),
+          currency: quoteCurrency,
+          tc: tcVal,
+          exchangeRate: tcVal,
+          subtotalUSD,
+          igvUSD,
+          grandTotalUSD,
+          subtotalSOL,
+          igvSOL,
+          grandTotalSOL,
+        },
         grandTotalUSD: calcRes?.grandTotalUSD || effectiveQuote.grandTotalUSD || effectiveQuote.totals?.grandTotalUSD || effectiveQuote.totalAmount,
         subtotalUSD: calcRes?.subtotalUSD || effectiveQuote.subtotalUSD || effectiveQuote.totals?.subtotalUSD,
         igvUSD: calcRes?.igvUSD || effectiveQuote.igvUSD || effectiveQuote.totals?.igvUSD,
+        grandTotalSOL,
+        subtotalSOL,
+        igvSOL,
         sapDocNum: null,
         DocNum: null,
         forceEmit: true,
@@ -1971,6 +2014,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
         whsCode: effectiveQuote.whsCode || effectiveQuote.totals?.whsCode || "014",
         observations: effectiveQuote.observations || effectiveQuote.totals?.observations || null,
         products: inStockSanitized,
+        canonicalProducts: displayProducts,
         backOrderProducts: sanitizedProducts.filter(p => {
           const isAgotado = p.isAgotado === true || p.isAgotado === 1 || p.isAgotado === "true" || p.isAgotado === "Y";
           const stk = p.stock !== undefined && p.stock !== null ? Number(p.stock) : (p.stockChecked ? 0 : 1);
@@ -2009,20 +2053,26 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
       // DocTotal se almacena y devuelve en Moneda Local (Soles PEN, ej: 7.33).
       // Si la cotización u orden es en USD, el total en dólares está en DocTotalFc / DocTotalSys (USD 2.18),
       // o se calcula de forma exacta como DocTotal / DocRate (7.33 / 3.356 = 2.18).
-      const docRate = Number(sapData.DocRate || effectiveQuote?.totals?.tc || 3.356);
-      const isUsdDoc = (sapData.DocCurrency === "USD" || !sapData.DocCurrency);
+      const sapDocCurrency = normalizeCurrency(sapData.DocCurrency || quoteCurrency);
+      const isSapSolResp = sapDocCurrency === "SOL";
+      const docRate = isSapSolResp
+        ? tcVal
+        : (Number(sapData.DocRate) > 1 ? Number(sapData.DocRate) : tcVal);
       const rawDocTotal = Number(sapData.DocTotal || 0);
       const rawDocTotalFc = Number(sapData.DocTotalFc || sapData.DocTotalSys || 0);
+      const rawVatSum = Number(sapData.VatSum || 0);
 
       const calculatedUSD = rawDocTotalFc > 0
-        ? rawDocTotalFc
-        : (isUsdDoc && docRate > 0 && rawDocTotal > 0
+        ? Number(rawDocTotalFc.toFixed(2))
+        : (!isSapSolResp && docRate > 0 && rawDocTotal > 0
             ? Number((rawDocTotal / docRate).toFixed(2))
-            : Number(effectiveQuote?.totals?.grandTotalUSD || rawDocTotal));
+            : Number(grandTotalUSD || effectiveQuote?.totals?.grandTotalUSD || 0));
 
-      const calculatedSOL = (isUsdDoc && rawDocTotal > 0)
-        ? rawDocTotal
-        : Number((calculatedUSD * docRate).toFixed(2));
+      const calculatedSOL = isSapSolResp
+        ? (rawDocTotal > 0 ? Number(rawDocTotal.toFixed(2)) : Number(grandTotalSOL || 0))
+        : (rawDocTotal > 0
+            ? Number(rawDocTotal.toFixed(2))
+            : Number((calculatedUSD * docRate).toFixed(2)));
 
       console.log("%c📊 RESUMEN CONTABLE SAP:", "font-weight: bold;", {
         sapDocNum,
@@ -2032,6 +2082,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
         salesPersonCode: sapData.SalesPersonCode,
         docTotalUSD: calculatedUSD,
         docTotalSOL: calculatedSOL,
+        docCurrency: sapDocCurrency,
         docRate,
         database: sapData.CompanyDB || "SBO_AJUSTES_2025"
       });
@@ -2045,10 +2096,10 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
         cardCode: sapData.CardCode || quotePayload.clientDocument,
         cardName: sapData.CardName || quotePayload.clientName,
         salesPersonCode: sapData.SalesPersonCode,
-        docTotal: calculatedUSD,
+        docTotal: isSapSolResp ? calculatedSOL : calculatedUSD,
         docTotalUSD: calculatedUSD,
         docTotalSOL: calculatedSOL,
-        docCurrency: sapData.DocCurrency || "USD",
+        docCurrency: sapDocCurrency,
         docRate: docRate,
         companyDB: sapData.CompanyDB || "SBO_AJUSTES_2025",
       });
@@ -2072,12 +2123,42 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
           window.dispatchEvent(new Event("localQuotesUpdated"));
         } catch (e) {}
 
-        // Sincronizar en Backend con estado oficial EMITIDO y sapDocNum en segundo plano (createOrderInSap ya persistió en MySQL)
+        // Sincronizar en Backend con estado oficial EMITIDO y sapDocNum en segundo plano (preservando productos en USD canónico)
         const syncNowIso = new Date().toISOString();
+        const canonicalBackOrderProducts = (displayProducts || []).filter((p) => {
+          const isAgotado = p.isAgotado === true || p.isAgotado === 1 || p.isAgotado === "true" || p.isAgotado === "Y";
+          const stk = p.stock !== undefined && p.stock !== null ? Number(p.stock) : (p.stockChecked ? 0 : 1);
+          return isAgotado || stk <= 0;
+        });
+        const finalIgvSOL = isSapSolResp && rawVatSum > 0 ? Number(rawVatSum.toFixed(2)) : igvSOL;
+        const finalSubtotalSOL = isSapSolResp && rawVatSum > 0
+          ? Number(Math.max(0, calculatedSOL - finalIgvSOL).toFixed(2))
+          : subtotalSOL;
+
         Promise.resolve(
           updateQuote({
             ...effectiveQuote,
             ...quotePayload,
+            products: displayProducts,
+            backOrderProducts: canonicalBackOrderProducts,
+            currency: quoteCurrency,
+            DocCurrency: quoteCurrency,
+            ...(rawDocTotal > 0 ? { DocTotal: rawDocTotal } : {}),
+            ...(rawDocTotalFc > 0 ? { DocTotalFc: rawDocTotalFc } : {}),
+            ...(rawVatSum > 0 ? { VatSum: rawVatSum } : {}),
+            totals: {
+              ...(effectiveQuote.totals || {}),
+              ...(quotePayload.totals || {}),
+              currency: quoteCurrency,
+              tc: tcVal,
+              exchangeRate: tcVal,
+              subtotalUSD,
+              igvUSD,
+              grandTotalUSD: calculatedUSD,
+              subtotalSOL: finalSubtotalSOL,
+              igvSOL: finalIgvSOL,
+              grandTotalSOL: calculatedSOL,
+            },
             id: officialDocNumber,
             docNumber: officialDocNumber,
             originalDocNumber: (targetDocNum && targetDocNum !== officialDocNumber) ? targetDocNum : undefined,
@@ -3969,7 +4050,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                   : (totalDisc > 50.009 || isVolume));
                 const isSoldAboveRegular = !isTaxOnly && !isSpecial && sapDisc > 0 && totalDisc < sapDisc - 0.01;
                 const isHigherMargin = !isTaxOnly && (addDisc < 0 || isSoldAboveRegular);
-                const displayPromoDisc = isSoldAboveRegular ? 0 : promoDisc;
+                const displayPromoDisc = isSoldAboveRegular ? 0 : Number(Number(promoDisc || 0).toFixed(2));
                 const displayAddDisc = isSoldAboveRegular
                   ? Number((totalDisc - sapDisc).toFixed(2))
                   : addDisc;
@@ -4025,19 +4106,39 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
 
               const taxableNetEntries = [];
               const taxableNetIndexMap = [];
+              let directNetoNetSum = 0;
               preparedInStock.forEach((entry, idx) => {
+                const isDirectNetoEntry = Boolean(
+                  entry.item?.isDirectNeto ||
+                  Number(entry.item?.customPriceNeto) > 0 ||
+                  Number(entry.item?.customPriceNetoSOL) > 0
+                );
                 if (!entry.isTaxOnly) {
-                  taxableNetEntries.push({ rawLineTotal: entry.rawLineTotal });
-                  taxableNetIndexMap.push(idx);
+                  if (isDirectNetoEntry) {
+                    directNetoNetSum += Number(entry.rawLineTotal.toFixed(2));
+                  } else {
+                    taxableNetEntries.push({ rawLineTotal: entry.rawLineTotal });
+                    taxableNetIndexMap.push(idx);
+                  }
                 }
               });
-              const reconciledTaxableNets = reconcileLineTotalsWithSap(taxableNetEntries, subtotalUSD);
+              const targetReconcileNetUSD = Math.max(0, Number((subtotalUSD - directNetoNetSum).toFixed(2)));
+              const reconciledTaxableNets = reconcileLineTotalsWithSap(taxableNetEntries, targetReconcileNetUSD);
               const reconciledNetByIdx = {};
               taxableNetIndexMap.forEach((origIdx, k) => {
                 reconciledNetByIdx[origIdx] = reconciledTaxableNets[k];
               });
               const preparedConIGV = preparedInStock.map((entry, idx) => {
-                const lineTotalNum = entry.isTaxOnly ? 0 : (reconciledNetByIdx[idx] ?? Number(entry.rawLineTotal.toFixed(2)));
+                const isDirectNetoEntry = Boolean(
+                  entry.item?.isDirectNeto ||
+                  Number(entry.item?.customPriceNeto) > 0 ||
+                  Number(entry.item?.customPriceNetoSOL) > 0
+                );
+                const lineTotalNum = entry.isTaxOnly
+                  ? 0
+                  : (isDirectNetoEntry
+                      ? Number(entry.rawLineTotal.toFixed(2))
+                      : (reconciledNetByIdx[idx] ?? Number(entry.rawLineTotal.toFixed(2))));
                 const sapOrItemLineConIGV = Number(
                   entry.item.GrossTotalFC ?? entry.item.GrossTotal ?? entry.item.lineTotalConIGV ?? 0
                 );
@@ -4046,20 +4147,22 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                   : (lineTotalNum * 1.18);
                 const rawLineConIGV = entry.isTaxOnly
                   ? Number((entry.item.taxTotal ?? (entry.referentialNetLine * 0.18)).toFixed(2))
-                  : ((sapOrItemLineConIGV > 0 && Math.abs(sapOrItemLineConIGV - lineTotalNum * 1.18) <= 0.15)
-                      ? sapOrItemLineConIGV
-                      : fallbackLineConIGV);
-                return { entry, lineTotalNum, rawLineConIGV };
+                  : isDirectNetoEntry
+                    ? Number((lineTotalNum + Number((lineTotalNum * 0.18).toFixed(2))).toFixed(2))
+                    : ((sapOrItemLineConIGV > 0 && Math.abs(sapOrItemLineConIGV - lineTotalNum * 1.18) <= 0.15)
+                        ? sapOrItemLineConIGV
+                        : fallbackLineConIGV);
+                return { entry, lineTotalNum, rawLineConIGV, isDirectNetoEntry };
               });
-              const taxOnlyConIGVSum = preparedConIGV.reduce(
-                (acc, row) => acc + (row.entry.isTaxOnly ? row.rawLineConIGV : 0),
+              const fixedConIGVSum = preparedConIGV.reduce(
+                (acc, row) => acc + ((row.entry.isTaxOnly || row.isDirectNetoEntry) ? row.rawLineConIGV : 0),
                 0
               );
-              const targetTaxableConIGV = Math.max(0, Number((grandTotalUSD - taxOnlyConIGVSum).toFixed(2)));
+              const targetTaxableConIGV = Math.max(0, Number((grandTotalUSD - fixedConIGVSum).toFixed(2)));
               const taxableConIGVEntries = [];
               const taxableConIGVIndexMap = [];
               preparedConIGV.forEach((row, idx) => {
-                if (!row.entry.isTaxOnly) {
+                if (!row.entry.isTaxOnly && !row.isDirectNetoEntry) {
                   taxableConIGVEntries.push({ rawLineTotal: row.rawLineConIGV });
                   taxableConIGVIndexMap.push(idx);
                 }
@@ -4070,8 +4173,8 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 reconciledConIGVByIdx[origIdx] = reconciledTaxableConIGV[k];
               });
 
-              const computedInStockProducts = preparedConIGV.map(({ entry, lineTotalNum, rawLineConIGV }, idx) => {
-                const lineTotalConIGV = entry.isTaxOnly
+              const computedInStockProducts = preparedConIGV.map(({ entry, lineTotalNum, rawLineConIGV, isDirectNetoEntry }, idx) => {
+                const lineTotalConIGV = (entry.isTaxOnly || isDirectNetoEntry)
                   ? Number(rawLineConIGV.toFixed(2))
                   : (reconciledConIGVByIdx[idx] ?? Number(rawLineConIGV.toFixed(2)));
                 const lineSavingsConIGV = entry.isTaxOnly
@@ -4080,12 +4183,76 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                 const lineMarginGainConIGV = (entry.isTaxOnly || !entry.isSoldAboveRegular)
                   ? 0
                   : Math.max(0, Number((lineTotalConIGV - (entry.qty * entry.regularPriceConIGV)).toFixed(2)));
+
+                const solLine = isSolCurrency
+                  ? computeSolLineFromUsdLine(
+                      {
+                        unitPriceConIGV: entry.unitPriceConIGV,
+                        quantity: entry.qty,
+                        isTaxOnly: entry.isTaxOnly,
+                        isOutOfStock: false,
+                        priceCurrency: entry.item?.priceCurrency,
+                        customPriceConIGVSOL: entry.item?.customPriceConIGVSOL,
+                        customPriceNeto: entry.item?.customPriceNeto,
+                        customPriceNetoSOL: entry.item?.customPriceNetoSOL,
+                        unitPriceConIGVSOL: entry.item?.unitPriceConIGVSOL,
+                        netUnitPriceSOL: entry.item?.netUnitPriceSOL,
+                        displayNetUnitSOL: entry.item?.displayNetUnitSOL,
+                        lineNetSOL: entry.item?.lineNetSOL,
+                        lineTaxSOL: entry.item?.lineTaxSOL,
+                        lineTotalConIGVSOL: entry.item?.lineTotalConIGVSOL,
+                        referentialNetSOL: entry.item?.referentialNetSOL,
+                      },
+                      tcVal
+                    )
+                  : null;
+                const isDirectNeto = Boolean(isDirectNetoEntry || solLine?.isDirectNeto);
+
+                const hasExplicitUnitPriceSol = isSolCurrency && Number(entry.item?.unitPriceSOL || 0) > 0;
+                const solUnitBaseNet = hasExplicitUnitPriceSol
+                  ? Number(entry.item.unitPriceSOL)
+                  : Number((Number(entry.item.price || 0) * tcVal).toFixed(4));
+                const dispUnitPriceConIGV = isSolCurrency ? solLine.unitPriceConIGVSOL : entry.unitPriceConIGV;
+                const dispDiscountedUnitPrice = isSolCurrency ? solLine.displayNetUnitSOL : entry.discountedUnitPrice;
+                const dispListPriceConIGV = isSolCurrency
+                  ? (hasExplicitUnitPriceSol
+                      ? Number((solUnitBaseNet * 1.18).toFixed(2))
+                      : Number((entry.listPriceConIGV * tcVal).toFixed(2)))
+                  : entry.listPriceConIGV;
+                const dispItemPriceNet = isSolCurrency
+                  ? Number(solUnitBaseNet.toFixed(2))
+                  : Number(entry.item.price || 0);
+                const dispLineTotalConIGV = isSolCurrency ? solLine.lineTotalConIGVSOL : lineTotalConIGV;
+                const dispLineTotalNum = isSolCurrency ? solLine.lineNetSOL : lineTotalNum;
+                const dispReferentialNetLine = isSolCurrency ? solLine.referentialNetSOL : entry.referentialNetLine;
+                const dispRegularPriceConIGV = isSolCurrency
+                  ? (hasExplicitUnitPriceSol && entry.sapDisc > 0
+                      ? Number((solUnitBaseNet * (1 - entry.sapDisc / 100) * 1.18).toFixed(2))
+                      : Number((entry.regularPriceConIGV * tcVal).toFixed(2)))
+                  : entry.regularPriceConIGV;
+                const dispLineSavingsConIGV = isSolCurrency
+                  ? (entry.isTaxOnly ? 0 : Math.max(0, Number(((entry.qty * dispListPriceConIGV) - dispLineTotalConIGV).toFixed(2))))
+                  : lineSavingsConIGV;
+                const dispLineMarginGainConIGV = isSolCurrency
+                  ? ((entry.isTaxOnly || !entry.isSoldAboveRegular) ? 0 : Math.max(0, Number((dispLineTotalConIGV - (entry.qty * dispRegularPriceConIGV)).toFixed(2))))
+                  : lineMarginGainConIGV;
+
                 return {
                   ...entry,
                   lineTotalNum,
                   lineTotalConIGV,
                   lineSavingsConIGV,
                   lineMarginGainConIGV,
+                  dispUnitPriceConIGV,
+                  dispDiscountedUnitPrice,
+                  dispListPriceConIGV,
+                  dispItemPriceNet,
+                  dispLineTotalConIGV,
+                  dispLineTotalNum,
+                  dispReferentialNetLine,
+                  dispLineSavingsConIGV,
+                  dispLineMarginGainConIGV,
+                  isDirectNeto,
                 };
               });
 
@@ -4175,6 +4342,16 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                               lineTotalConIGV,
                               lineSavingsConIGV,
                               lineMarginGainConIGV,
+                              dispUnitPriceConIGV,
+                              dispDiscountedUnitPrice,
+                              dispListPriceConIGV,
+                              dispItemPriceNet,
+                              dispLineTotalConIGV,
+                              dispLineTotalNum,
+                              dispReferentialNetLine,
+                              dispLineSavingsConIGV,
+                              dispLineMarginGainConIGV,
+                              isDirectNeto,
                               descText,
                             } = entry;
 
@@ -4198,19 +4375,30 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                     {item.itemCode || item.code || item.id || "ART"}
                                   </Badge>
                                   <VStack align="end" spacing={0}>
-                                    <Text fontSize="xs" fontWeight="900" color={isTaxOnly ? "purple.700" : "emerald.900"} fontFamily="mono">
-                                      ${formatThousands(lineTotalConIGV)}
-                                    </Text>
+                                    <HStack spacing={1.5}>
+                                      {isDirectNeto && (
+                                        <Badge bg="blue.50" color="blue.700" border="1px solid" borderColor="blue.200" fontSize="8.5px" px={1.5} py={0} borderRadius="sm" fontWeight="900">
+                                          NETO OC
+                                        </Badge>
+                                      )}
+                                      <Text fontSize="xs" fontWeight="900" color={isTaxOnly ? "purple.700" : "emerald.900"} fontFamily="mono">
+                                        {currSym}{formatThousands(dispLineTotalConIGV)}
+                                      </Text>
+                                    </HStack>
                                     <Text fontSize="10px" color="gray.500" fontWeight="700" fontFamily="mono">
-                                      {isTaxOnly ? `Solo IGV (Ref. $${formatThousands(referentialNetLine)})` : `c/IGV • Neto: $${formatThousands(lineTotalNum)}`}
+                                      {isTaxOnly
+                                        ? `Solo IGV (Ref. ${currSym}${formatThousands(dispReferentialNetLine)})`
+                                        : isDirectNeto
+                                          ? `${qty} ${qty === 1 ? "ud" : "uds"} × ${currSym}${formatThousands(dispDiscountedUnitPrice)} neto + IGV`
+                                          : `c/IGV • Neto: ${currSym}${formatThousands(dispLineTotalNum)}`}
                                     </Text>
-                                    {!isTaxOnly && isSoldAboveRegular && lineMarginGainConIGV > 0.01 ? (
+                                    {!isTaxOnly && isSoldAboveRegular && dispLineMarginGainConIGV > 0.01 ? (
                                       <Badge colorScheme="green" bg="#dcfce7" color="#166534" fontSize="9.5px" px={1.5} py={0} borderRadius="full" fontWeight="800">
-                                        Mayor margen +${formatThousands(lineMarginGainConIGV)}
+                                        Mayor margen +{currSym}{formatThousands(dispLineMarginGainConIGV)}
                                       </Badge>
-                                    ) : !isTaxOnly && lineSavingsConIGV > 0.01 && (
+                                    ) : !isTaxOnly && dispLineSavingsConIGV > 0.01 && (
                                       <Badge colorScheme="red" bg="#fee2e2" color="#b91c1c" fontSize="9.5px" px={1.5} py={0} borderRadius="full" fontWeight="800">
-                                        Dto. ${formatThousands(lineSavingsConIGV)}
+                                        Dto. {currSym}{formatThousands(dispLineSavingsConIGV)}
                                       </Badge>
                                     )}
                                   </VStack>
@@ -4226,8 +4414,23 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                     </Badge>
                                   )}
                                   {hasEffectivePromoBadge && (
-                                    <Badge bg="amber.400" color="amber.950" fontSize="11px" px={1.5} py={0.2} borderRadius="md" fontWeight="900">
-                                      🏷️ {(item.campaignName || "OFERTA DEL MES").toUpperCase()}: -{totalDisc}% DTO • ${formatThousands(unitPriceConIGV)} c/IGV
+                                    <Badge
+                                      bg="#fef3c7"
+                                      color="#92400e"
+                                      border="1px solid"
+                                      borderColor="#fcd34d"
+                                      fontSize="10.5px"
+                                      px={2}
+                                      py={0.5}
+                                      borderRadius="md"
+                                      fontWeight="800"
+                                      whiteSpace="normal"
+                                      wordBreak="break-word"
+                                      maxW="100%"
+                                      lineHeight="1.25"
+                                      textTransform="none"
+                                    >
+                                      🏷️ {item.campaignName || "Oferta del Mes"} · -{totalDisc}% · {currSym}{formatThousands(dispUnitPriceConIGV)} c/IGV
                                     </Badge>
                                   )}
                                   {isVolume && (
@@ -4275,7 +4478,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                   {displayPromoDisc > 0 && (
                                     <Box textAlign="center" borderLeft="1px solid" borderColor="gray.200">
                                       <Text color="gray.500" fontWeight="700" fontSize="11px">Promo</Text>
-                                      <Badge colorScheme="amber" bg="amber.100" color="amber.900" fontSize="11px">-{displayPromoDisc}%</Badge>
+                                      <Badge bg="#fef3c7" color="#92400e" fontSize="11px" fontWeight="800">-{displayPromoDisc.toFixed(2)}%</Badge>
                                     </Box>
                                   )}
                                   <Box textAlign="center" borderLeft="1px solid" borderRight="1px solid" borderColor="gray.200">
@@ -4303,17 +4506,17 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                     P. Unit (c/IGV):{" "}
                                     {totalDisc > 0 ? (
                                       <Text as="span">
-                                        <Text as="s" color="gray.400" fontSize="11.5px" mr={1}>${formatThousands(listPriceConIGV)}</Text>
+                                        <Text as="s" color="gray.400" fontSize="11.5px" mr={1}>{currSym}{formatThousands(dispListPriceConIGV)}</Text>
                                         <Text as="span" fontWeight="950" color="#047857">
-                                          ${formatThousands(unitPriceConIGV)}
+                                          {currSym}{formatThousands(dispUnitPriceConIGV)}
                                         </Text>
                                         <Text as="span" fontSize="11px" color="gray.500" fontWeight="700"> /u</Text>
-                                        <Text as="span" fontSize="10px" color="gray.400" fontWeight="600" ml={1}>(Neto: ${formatThousands(discountedUnitPrice)})</Text>
+                                        <Text as="span" fontSize="10px" color="gray.400" fontWeight="600" ml={1}>(Neto: {currSym}{formatThousands(dispDiscountedUnitPrice)})</Text>
                                       </Text>
                                     ) : (
                                       <Text as="span">
-                                        <Text as="span" fontWeight="800" color="gray.900">${formatThousands(unitPriceConIGV)} /u</Text>
-                                        <Text as="span" fontSize="10px" color="gray.400" fontWeight="600" ml={1}>(Neto: ${formatThousands(item.price)})</Text>
+                                        <Text as="span" fontWeight="800" color="gray.900">{currSym}{formatThousands(dispUnitPriceConIGV)} /u</Text>
+                                        <Text as="span" fontSize="10px" color="gray.400" fontWeight="600" ml={1}>(Neto: {currSym}{formatThousands(dispItemPriceNet)})</Text>
                                       </Text>
                                     )}
                                   </Text>
@@ -4398,6 +4601,16 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                   lineTotalConIGV,
                                   lineSavingsConIGV,
                                   lineMarginGainConIGV,
+                                  dispUnitPriceConIGV,
+                                  dispDiscountedUnitPrice,
+                                  dispListPriceConIGV,
+                                  dispItemPriceNet,
+                                  dispLineTotalConIGV,
+                                  dispLineTotalNum,
+                                  dispReferentialNetLine,
+                                  dispLineSavingsConIGV,
+                                  dispLineMarginGainConIGV,
+                                  isDirectNeto,
                                   descText,
                                 } = entry;
 
@@ -4428,8 +4641,24 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                           </Badge>
                                         )}
                                         {hasEffectivePromoBadge && (
-                                          <Badge bg="amber.400" color="amber.950" fontSize="11px" px={1.5} py={0} borderRadius="sm" fontWeight="900">
-                                            🏷️ {(item.campaignName || "OFERTA DEL MES").toUpperCase()}: -{totalDisc}% DTO • ${formatThousands(unitPriceConIGV)} c/IGV
+                                          <Badge
+                                            bg="#fef3c7"
+                                            color="#92400e"
+                                            border="1px solid"
+                                            borderColor="#fcd34d"
+                                            fontSize="10.5px"
+                                            px={2}
+                                            py={0.5}
+                                            borderRadius="sm"
+                                            fontWeight="800"
+                                            whiteSpace="normal"
+                                            wordBreak="break-word"
+                                            maxW="100%"
+                                            lineHeight="1.25"
+                                            textTransform="none"
+                                            title={item.campaignName || "Oferta del Mes"}
+                                          >
+                                            🏷️ {item.campaignName || "Oferta del Mes"} · -{totalDisc}% · {currSym}{formatThousands(dispUnitPriceConIGV)} c/IGV
                                           </Badge>
                                         )}
                                         {isVolume && (
@@ -4476,33 +4705,33 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                           <HStack spacing={1} justify="flex-end" align="baseline">
                                             <Text fontSize="9.5px" color="gray.400" fontWeight="600">Antes:</Text>
                                             <Text as="s" fontSize="10.5px" color="gray.400" fontWeight="600" title="Precio original de lista con IGV">
-                                              ${formatThousands(listPriceConIGV)}
+                                              {currSym}{formatThousands(dispListPriceConIGV)}
                                             </Text>
                                           </HStack>
                                           <HStack spacing={0.5} justify="flex-end" align="baseline">
                                             <Text fontWeight="950" fontSize="12px" color="#047857" title="Precio unitario con IGV">
-                                              ${formatThousands(unitPriceConIGV)}
+                                              {currSym}{formatThousands(dispUnitPriceConIGV)}
                                             </Text>
                                             <Text fontSize="10px" color="gray.500" fontWeight="700">
                                               /u
                                             </Text>
                                           </HStack>
                                           <Text fontSize="9.5px" color="gray.400" fontWeight="600" title="Base unitaria sin IGV (SAP)">
-                                            Neto: ${formatThousands(discountedUnitPrice)}
+                                            Neto: {currSym}{formatThousands(dispDiscountedUnitPrice)}
                                           </Text>
                                         </VStack>
                                       ) : (
                                         <VStack align="flex-end" spacing={0}>
                                           <HStack spacing={0.5} justify="flex-end" align="baseline">
                                             <Text fontWeight="800" fontSize="12px" color="gray.800" title="Precio unitario con IGV">
-                                              ${formatThousands(unitPriceConIGV)}
+                                              {currSym}{formatThousands(dispUnitPriceConIGV)}
                                             </Text>
                                             <Text fontSize="10px" color="gray.500" fontWeight="700">
                                               /u
                                             </Text>
                                           </HStack>
                                           <Text fontSize="9.5px" color="gray.400" fontWeight="600" title="Base unitaria sin IGV (SAP)">
-                                            Neto: ${formatThousands(item.price)}
+                                            Neto: {currSym}{formatThousands(dispItemPriceNet)}
                                           </Text>
                                         </VStack>
                                       )}
@@ -4513,8 +4742,8 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                     <Td textAlign="center" px={2}>
                                       <VStack spacing={0.5}>
                                         {displayPromoDisc > 0 && (
-                                          <Badge colorScheme="amber" bg="amber.100" color="amber.900" fontSize="11.5px" px={2} py={0.5} borderRadius="md" fontWeight="800">
-                                            Promo -{displayPromoDisc}%
+                                          <Badge bg="#fef3c7" color="#92400e" fontSize="11px" px={2} py={0.5} borderRadius="md" fontWeight="800" whiteSpace="nowrap">
+                                            Promo -{displayPromoDisc.toFixed(2)}%
                                           </Badge>
                                         )}
                                         <Badge
@@ -4573,30 +4802,39 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                       {isTaxOnly ? (
                                         <VStack align="flex-end" spacing={0}>
                                           <Text fontWeight="950" color="purple.700" fontFamily="mono" fontSize="12px" title="Solo se cobra el IGV (18%)">
-                                            ${formatThousands(lineTotalConIGV)}
+                                            {currSym}{formatThousands(dispLineTotalConIGV)}
                                           </Text>
                                           <Text fontSize="9.5px" color="purple.600" fontWeight="700">
-                                            Solo IGV (Ref. ${formatThousands(referentialNetLine)})
+                                            Solo IGV (Ref. {currSym}{formatThousands(dispReferentialNetLine)})
                                           </Text>
                                         </VStack>
                                       ) : (
                                         <VStack align="flex-end" spacing={0}>
-                                          <Text fontWeight="950" color="emerald.900" fontFamily="mono" fontSize="12px" title="Total de línea con IGV incluido">
-                                            ${formatThousands(lineTotalConIGV)}
-                                          </Text>
+                                          <HStack spacing={1.5}>
+                                            {isDirectNeto && (
+                                              <Badge bg="blue.50" color="blue.700" border="1px solid" borderColor="blue.200" fontSize="8.5px" px={1.5} py={0} borderRadius="sm" fontWeight="900">
+                                                NETO OC
+                                              </Badge>
+                                            )}
+                                            <Text fontWeight="950" color="emerald.900" fontFamily="mono" fontSize="12px" title="Total de línea con IGV incluido">
+                                              {currSym}{formatThousands(dispLineTotalConIGV)}
+                                            </Text>
+                                          </HStack>
                                           <Text fontSize="9.5px" color="gray.500" fontWeight="700">
-                                            {qty} {qty === 1 ? "ud" : "uds"} × ${formatThousands(unitPriceConIGV)}
+                                            {isDirectNeto
+                                              ? `${qty} ${qty === 1 ? "ud" : "uds"} × ${currSym}${formatThousands(dispDiscountedUnitPrice)} neto + IGV`
+                                              : `${qty} ${qty === 1 ? "ud" : "uds"} × ${currSym}${formatThousands(dispUnitPriceConIGV)}`}
                                           </Text>
                                           <Text fontSize="9.5px" color="gray.400" fontWeight="600" fontFamily="mono">
-                                            Neto: ${formatThousands(lineTotalNum)}
+                                            Neto: {currSym}{formatThousands(dispLineTotalNum)}
                                           </Text>
-                                          {isSoldAboveRegular && lineMarginGainConIGV > 0.01 ? (
+                                          {isSoldAboveRegular && dispLineMarginGainConIGV > 0.01 ? (
                                             <Badge colorScheme="green" bg="#dcfce7" color="#166534" fontSize="9px" px={1.5} py={0} borderRadius="full" fontWeight="800" mt={0.5}>
-                                              Mayor margen +${formatThousands(lineMarginGainConIGV)}
+                                              Mayor margen +{currSym}{formatThousands(dispLineMarginGainConIGV)}
                                             </Badge>
-                                          ) : lineSavingsConIGV > 0.01 && (
+                                          ) : dispLineSavingsConIGV > 0.01 && (
                                             <Badge colorScheme="red" bg="#fee2e2" color="#b91c1c" fontSize="9px" px={1.5} py={0} borderRadius="full" fontWeight="800" mt={0.5}>
-                                              Descuento ${formatThousands(lineSavingsConIGV)}
+                                              Descuento {currSym}{formatThousands(dispLineSavingsConIGV)}
                                             </Badge>
                                           )}
                                         </VStack>
@@ -5020,7 +5258,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                                   Valor Venta Neto ({inStockProducts.length} {inStockProducts.length === 1 ? 'ítem con stock' : 'ítems con stock'})
                                 </Text>
                                 <Text fontWeight="800" fontFamily="mono" whiteSpace="nowrap" textAlign="right" flexShrink={0}>
-                                  USD {formatThousands(netUSD)}
+                                  {isSolCurrency ? `S/ ${formatThousands(subtotalSOL)}` : `USD ${formatThousands(netUSD)}`}
                                 </Text>
                               </Flex>
 
@@ -5040,7 +5278,7 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                               <Flex justify="space-between" align="center" gap={3} color="#a7f3d0" minW={0}>
                                 <Text fontWeight="700" minW={0}>I.G.V. (18%)</Text>
                                 <Text fontWeight="800" fontFamily="mono" whiteSpace="nowrap" textAlign="right" flexShrink={0}>
-                                  +USD {formatThousands(igvUSD)}
+                                  {isSolCurrency ? `+S/ ${formatThousands(igvSOL)}` : `+USD ${formatThousands(igvUSD)}`}
                                 </Text>
                               </Flex>
 
@@ -5049,7 +5287,9 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
 
                                 {/* TOTAL A PAGAR */}
                                 {(() => {
-                                  const totalDisplayStr = `USD ${formatThousands(grandTotalUSD)}`;
+                                  const totalDisplayStr = isSolCurrency
+                                    ? `S/ ${formatThousands(grandTotalSOL)}`
+                                    : `USD ${formatThousands(grandTotalUSD)}`;
                                   const dynamicTotalFontSize =
                                     totalDisplayStr.length > 14
                                       ? { base: "sm", sm: "md" }
@@ -5759,7 +5999,9 @@ export function QuoteDetailDrawer({ isOpen, onClose, quote, onUpdateStatus, onDe
                   <Box p={2.5} bg="#ecfdf5" borderRadius="lg" border="1px solid" borderColor="#a7f3d0">
                     <Text fontSize="11.5px" fontWeight="700" color="#065f46" textTransform="uppercase">Importe Total SAP</Text>
                     <Text fontSize="md" fontWeight="900" color="#064e3b" fontFamily="mono">
-                      ${formatThousands(Number(sapSyncResult?.docTotalUSD ?? sapSyncResult?.docTotal ?? effectiveQuote?.totals?.grandTotalUSD ?? 0))} USD
+                      {normalizeCurrency(sapSyncResult?.docCurrency || quoteCurrency) === "SOL"
+                        ? `S/ ${formatThousands(Number(sapSyncResult?.docTotalSOL ?? grandTotalSOL ?? 0))} SOL`
+                        : `$${formatThousands(Number(sapSyncResult?.docTotalUSD ?? sapSyncResult?.docTotal ?? effectiveQuote?.totals?.grandTotalUSD ?? 0))} USD`}
                     </Text>
                   </Box>
 

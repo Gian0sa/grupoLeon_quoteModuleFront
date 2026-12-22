@@ -160,6 +160,9 @@ export function sanitizeQuotePayloadForApi(payload, { mode = "quote" } = {}) {
     }
   }
 
+  if (Array.isArray(sanitized.canonicalProducts)) {
+    sanitized.canonicalProducts = sanitized.canonicalProducts.map(sanitizeQuoteItemForPayload);
+  }
   if (Array.isArray(sanitized.backOrderProducts)) {
     sanitized.backOrderProducts = sanitized.backOrderProducts.map(sanitizeQuoteItemForPayload);
   }

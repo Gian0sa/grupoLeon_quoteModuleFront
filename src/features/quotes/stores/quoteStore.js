@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { formatClientFullAddress } from '../../../shared/utils/quoteLogisticsFormatters';
+import { resolveQuoteCurrency } from '../../../shared/utils/quoteCurrency';
 import { isSpecialAgreementItem, resolveSpecialDiscountPct } from '../utils/discountBreakdown';
 
 const isMeaningfulValue = (value) => {
@@ -52,6 +53,30 @@ export const normalizeQuoteItem = (item) => {
   const customPriceConIGV = item.customPriceConIGV !== undefined && item.customPriceConIGV !== null && item.customPriceConIGV !== "" && !isNaN(Number(item.customPriceConIGV))
     ? Number(item.customPriceConIGV)
     : undefined;
+  const customPriceConIGVSOL =
+    item.customPriceConIGVSOL !== undefined &&
+    item.customPriceConIGVSOL !== null &&
+    item.customPriceConIGVSOL !== "" &&
+    !isNaN(Number(item.customPriceConIGVSOL)) &&
+    Number(item.customPriceConIGVSOL) > 0
+      ? Number(Number(item.customPriceConIGVSOL).toFixed(2))
+      : null;
+  const customPriceNeto =
+    item.customPriceNeto !== undefined &&
+    item.customPriceNeto !== null &&
+    item.customPriceNeto !== "" &&
+    !isNaN(Number(item.customPriceNeto)) &&
+    Number(item.customPriceNeto) > 0
+      ? Number(item.customPriceNeto)
+      : null;
+  const customPriceNetoSOL =
+    item.customPriceNetoSOL !== undefined &&
+    item.customPriceNetoSOL !== null &&
+    item.customPriceNetoSOL !== "" &&
+    !isNaN(Number(item.customPriceNetoSOL)) &&
+    Number(item.customPriceNetoSOL) > 0
+      ? Number(Number(item.customPriceNetoSOL).toFixed(2))
+      : null;
   const isLineFromSap = Boolean(item.isSapDirect || item.fromSap);
   const promoPriceConIGVNum = !isSpecialPrice
     ? Number(item.promoPriceConIGV || item.U_US_PROMO || 0)
@@ -62,7 +87,9 @@ export const normalizeQuoteItem = (item) => {
   const fallbackTotalDisc = Math.max(0, Math.min(maxCeiling, Number((effectiveSapDisc + effectiveAddDisc).toFixed(2))));
 
   let discountedUnitPrice;
-  if (customPriceConIGV && customPriceConIGV > 0) {
+  if (customPriceNeto && customPriceNeto > 0) {
+    discountedUnitPrice = Number(customPriceNeto.toFixed(6));
+  } else if (customPriceConIGV && customPriceConIGV > 0) {
     discountedUnitPrice = Number((customPriceConIGV / 1.18).toFixed(6));
   } else if (isSpecialPrice && (Number(specialPriceConIGV || 0) > 0 || Number(specialPrice || 0) > 0 || specialDiscount > 0)) {
     const spConIgv = Number(specialPriceConIGV || 0);
@@ -80,8 +107,8 @@ export const normalizeQuoteItem = (item) => {
     discountedUnitPrice = Number((price * (1 - fallbackTotalDisc / 100)).toFixed(6));
   }
 
-  const totalDisc = (customPriceConIGV || promoPriceConIGVNum > 0) && price > 0
-    ? Math.max(0, Math.min(100, Number((((price - discountedUnitPrice) / price) * 100).toFixed(2))))
+  const totalDisc = (customPriceNeto || customPriceConIGV || promoPriceConIGVNum > 0) && price > 0
+    ? Math.max(-500, Math.min(100, Number((((price - discountedUnitPrice) / price) * 100).toFixed(2))))
     : fallbackTotalDisc;
 
   // Permitir temporalmente string vacío al tipear para que el usuario pueda borrar y cambiar la cantidad libremente
@@ -144,6 +171,9 @@ export const normalizeQuoteItem = (item) => {
     specialPriceConIGV,
     lineDiscount,
     customPriceConIGV,
+    customPriceConIGVSOL,
+    customPriceNeto,
+    customPriceNetoSOL,
     discountPercent: Number(totalDisc.toFixed(2)),
     discountedUnitPrice,
     totalPrice: preservedSapTotalPrice,
@@ -574,7 +604,36 @@ export const useQuoteStore = create((set, get) => {
     setDocumentType: (documentType) => customSet({ documentType }),
     setIsLetra: (isLetra) => customSet({ isLetra }),
     setCreditTerm: (creditTerm) => customSet({ creditTerm }),
-    setCurrency: (currency) => customSet({ currency: currency === "SOL" || currency === "PEN" ? "SOL" : "USD" }),
+    setCurrency: (currency) => {
+      const nextCurrency = currency === "SOL" || currency === "PEN" ? "SOL" : "USD";
+      const state = get();
+      if (
+        nextCurrency === "USD" &&
+        Array.isArray(state.products) &&
+        state.products.some((p) => p?.customPriceConIGVSOL || p?.customPriceNetoSOL || (Number(p?.customPriceNeto) > 0))
+      ) {
+        customSet({
+          currency: nextCurrency,
+          products: state.products.map((p) => {
+            if (!p?.customPriceConIGVSOL && !p?.customPriceNetoSOL && !(Number(p?.customPriceNeto) > 0)) {
+              return p;
+            }
+            const nextNetoUsd =
+              Number(p?.customPriceNeto) > 0
+                ? Number(Number(p.customPriceNeto).toFixed(2))
+                : p.customPriceNeto ?? null;
+            return {
+              ...p,
+              customPriceConIGVSOL: null,
+              customPriceNetoSOL: null,
+              customPriceNeto: nextNetoUsd,
+            };
+          }),
+        });
+        return;
+      }
+      customSet({ currency: nextCurrency });
+    },
     setPaymentMethod: (method) => customSet({ paymentMethod: method }),
     setBankAccount: (account) => customSet({ bankAccount: account }),
     setSunatOpType: (type) => customSet({ sunatOpType: type }),
@@ -595,9 +654,16 @@ export const useQuoteStore = create((set, get) => {
       let updated;
       if (index >= 0) {
         updated = [...state.products];
+        const existingItem = updated[index];
+        const rawStock = existingItem.stock ?? normalized.stock;
+        const stockCap =
+          !existingItem.isAgotado && rawStock !== null && rawStock !== undefined && Number(rawStock) > 0
+            ? Math.floor(Number(rawStock))
+            : null;
+        const nextQty = Math.min(999999, (existingItem.quantity || 0) + (normalized.quantity || 1));
         updated[index] = {
-          ...updated[index],
-          quantity: Math.min(999999, (updated[index].quantity || 0) + (normalized.quantity || 1)),
+          ...existingItem,
+          quantity: stockCap !== null ? Math.min(stockCap, nextQty) : nextQty,
         };
       } else {
         updated = [...state.products, normalized];
@@ -658,7 +724,7 @@ export const useQuoteStore = create((set, get) => {
                 "lineDiscount", "LineDiscount",
                 "promoDiscount", "promoPrice", "promoPriceNeto", "promoPriceConIGV", "U_US_PROMO",
                 "specialDiscount", "specialPrice", "specialPriceConIGV", "isSpecialPrice",
-                "customPriceConIGV", "quantity", "Quantity",
+                "customPriceConIGV", "customPriceConIGVSOL", "customPriceNeto", "customPriceNetoSOL", "quantity", "Quantity",
                 "isTaxOnly", "taxOnly", "TaxOnly", "stock", "isAgotado",
               ].some((k) => Object.prototype.hasOwnProperty.call(updatedFields, k));
 
@@ -679,6 +745,13 @@ export const useQuoteStore = create((set, get) => {
                 "lineTotalConIGV",
                 "taxTotal",
                 "referentialNetTotal",
+                "unitPriceConIGVSOL",
+                "netUnitPriceSOL",
+                "displayNetUnitSOL",
+                "lineNetSOL",
+                "lineTaxSOL",
+                "lineTotalConIGVSOL",
+                "referentialNetSOL",
               ]) {
                 if (!Object.prototype.hasOwnProperty.call(updatedFields, derivedKey)) {
                   delete nextItem[derivedKey];
@@ -745,6 +818,9 @@ export const useQuoteStore = create((set, get) => {
             ...tp,
             ...item,
             customPriceConIGV: item.customPriceConIGV ?? tp.customPriceConIGV,
+            customPriceConIGVSOL: item.customPriceConIGVSOL ?? tp.customPriceConIGVSOL ?? null,
+            customPriceNeto: item.customPriceNeto ?? tp.customPriceNeto ?? null,
+            customPriceNetoSOL: item.customPriceNetoSOL ?? tp.customPriceNetoSOL ?? null,
             lineDiscount: item.lineDiscount ?? tp.lineDiscount,
           };
           if (isSapDirectQuote) {
@@ -894,7 +970,7 @@ export const useQuoteStore = create((set, get) => {
         documentType: documentTypeVal,
         isLetra: isLetraVal,
         creditTerm: creditTermVal,
-        currency: (quoteData.currency === "SOL" || quoteData.currency === "PEN" || quoteData.DocCurrency === "SOL" || quoteData.DocCurrency === "PEN" || quoteData.totals?.currency === "SOL") ? "SOL" : (quoteData.currency || "USD"),
+        currency: resolveQuoteCurrency(quoteData),
         approvalStatus: resolvedApprovalStatus,
         rejectionReason: quoteData.rejectionReason || quoteData.observations || null,
         observations: quoteData.observations || quoteData.rejectionReason || null,

@@ -13,7 +13,6 @@ import {
 import { useQuoteStore } from "../stores/quoteStore";
 import ItemAutocomplete from "./ItemAutocomplete";
 import ClientAutocomplete from "./ClientAutocomplete";
-import PackagingHelper from "./PackagingHelper";
 import { lineNet, round2 } from "../utils/quoteCalculations";
 import { useExchangeRate } from "../../dashboard/hooks/queries/dashboardQueries";
 import { useIgvRate, useGetWarehouses, useClientSpecialPrices } from "../hooks/queries/quotesQueries";
@@ -415,22 +414,21 @@ export default function QuoteOrderForm({ sellerName }) {
                                   min={1}
                                   max={999999}
                                   value={p.quantity}
-                                  onChange={(_, valueAsNumber) =>
+                                  onChange={(_, valueAsNumber) => {
+                                    const stockCap =
+                                      p.stock !== null && p.stock !== undefined && Number(p.stock) > 0
+                                        ? Math.floor(Number(p.stock))
+                                        : 999999;
                                     updateProduct(p.id, {
-                                      quantity: Number.isNaN(valueAsNumber) ? 1 : Math.min(999999, Math.max(1, valueAsNumber)),
-                                    })
-                                  }
+                                      quantity: Number.isNaN(valueAsNumber)
+                                        ? 1
+                                        : Math.min(stockCap, Math.max(1, valueAsNumber)),
+                                    });
+                                  }}
                                   maxW="70px"
                                 >
                                   <NumberInputField textAlign="right" borderRadius="md" fontWeight="bold" />
                                 </NumberInput>
-                                <PackagingHelper
-                                  itemName={p.name || p.itemName || p.description}
-                                  sigla={p.sigla}
-                                  raw={p.raw || p}
-                                  currentQuantity={p.quantity || 1}
-                                  onQuantityChange={(units) => updateProduct(p.id, { quantity: units })}
-                                />
                                 {exceedsStock && (
                                   <Text fontSize="9px" color="red.500" fontWeight="bold">
                                     ¡Supera Stock!
@@ -566,16 +564,16 @@ export default function QuoteOrderForm({ sellerName }) {
                                     aria-label="Sumar"
                                     icon={<Plus className="w-3 h-3" />}
                                     size="xs"
-                                    onClick={() => updateProduct(p.id, { quantity: Math.min(999999, (p.quantity || 1) + 1) })}
+                                    isDisabled={p.stock !== null && p.stock !== undefined && Number(p.stock) > 0 && (p.quantity || 1) >= Math.floor(Number(p.stock))}
+                                    onClick={() => {
+                                      const stockCap =
+                                        p.stock !== null && p.stock !== undefined && Number(p.stock) > 0
+                                          ? Math.floor(Number(p.stock))
+                                          : 999999;
+                                      updateProduct(p.id, { quantity: Math.min(stockCap, (p.quantity || 1) + 1) });
+                                    }}
                                   />
                                 </HStack>
-                                <PackagingHelper
-                                  itemName={p.name || p.itemName || p.description}
-                                  sigla={p.sigla}
-                                  raw={p.raw || p}
-                                  currentQuantity={p.quantity || 1}
-                                  onQuantityChange={(units) => updateProduct(p.id, { quantity: units })}
-                                />
                               </VStack>
                             </Box>
                             <Box>
