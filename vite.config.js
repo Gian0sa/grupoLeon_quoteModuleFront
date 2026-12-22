@@ -25,6 +25,9 @@ function autoVersionPlugin(buildTime) {
         console.warn('Error al actualizar version.json en build:', err);
       }
     },
+    transformIndexHtml(html) {
+      return html.replace(/__HTML_BUILD_TIME__/g, String(buildTime));
+    },
     closeBundle() {
       try {
         const distSwPath = path.resolve(__dirname, 'dist/sw.js');

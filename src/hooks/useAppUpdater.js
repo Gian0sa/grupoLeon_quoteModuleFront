@@ -208,29 +208,16 @@ export function useAppUpdater() {
         console.log('🚀 [AutoUpdater] Nueva versión detectada en servidor:', remoteBuildStr || remoteData.version || 'latest');
 
         const currentPath = locationRef.current;
-        const isLoginPage = currentPath === '/' || currentPath === '/login';
+      const isProtected = isReloadUnsafe(currentPath);
+      const isPendingOnly = isProtected && !allowReloadWithDraft;
 
-        // 🟢 Criterio 1: Si está en el Login o en pantalla segura (incluido /visitLog limpio sin borrador/cámara),
-        // aplicar refresh inmediato para no ejecutar nunca el bundle antiguo tras un deploy.
-        if (isLoginPage || !isReloadUnsafe(currentPath)) {
-          console.log('🟢 [AutoUpdater] Pantalla segura con bundle obsoleto. Aplicando refresh limpio...');
-          try { onBeforeReload?.(); } catch (_) {}
-          performCleanReload(remoteData);
-          return;
-        }
-
-        // 🟢 Criterio 1.5: Al seleccionar cliente en /visitLog (sin foto ni cámara pendiente),
-        // guardar borrador del cliente y aplicar refresh ahora antes de abrir cámara.
-        if (allowReloadWithDraft && (currentPath.toLowerCase().startsWith('/visitlog'))) {
-          let hasCameraPending = false;
-          try { hasCameraPending = Boolean(sessionStorage.getItem(CAMERA_PENDING_KEY)); } catch (_) {}
-          if (!hasCameraPending) {
-            console.log('🟢 [AutoUpdater] Cliente seleccionado con versión nueva disponible. Refrescando preservando cliente...');
-            try { onBeforeReload?.(); } catch (_) {}
-            performCleanReload(remoteData);
-            return;
-          }
-        }
+      // En Login o pantalla segura (o al seleccionar cliente en /visitLog), actualizar al instante.
+      if (!isPendingOnly) {
+        console.log('🟢 [AutoUpdater] Aplicando refresh limpio hacia versión:', remoteBuildStr);
+        try { onBeforeReload?.(); } catch (_) {}
+        performCleanReload(remoteData);
+        return;
+      }
 
         // 🟢 Criterio 2: Si el usuario acaba de desbloquear el teléfono o volver a la app
         // (salvo que vuelva de la cámara o esté en el check-in: ahí se pospone)
