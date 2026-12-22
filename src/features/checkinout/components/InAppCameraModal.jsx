@@ -468,7 +468,7 @@ export function InAppCameraModal({
                             }}
                         />
 
-                        {(isStarting || !videoReady) && !cameraError && (
+                        {(isStarting || isCapturing || !videoReady) && !cameraError && (
                             <Flex
                                 position="absolute"
                                 inset={0}
@@ -480,7 +480,7 @@ export function InAppCameraModal({
                             >
                                 <Spinner color="green.400" size="lg" thickness="3px" />
                                 <Text color="whiteAlpha.900" fontSize="sm" fontWeight="600">
-                                    Iniciando cámara...
+                                    {isCapturing ? "Procesando foto..." : "Iniciando cámara..."}
                                 </Text>
                             </Flex>
                         )}
