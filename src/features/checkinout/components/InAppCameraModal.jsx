@@ -404,8 +404,8 @@ export function InAppCameraModal({
             closeOnOverlayClick={false}
         >
             <ModalOverlay bg="black" />
-            <ModalContent bg="black" m={0} borderRadius={0} overflow="hidden">
-                <Flex direction="column" h="100dvh" w="100%" bg="black" position="relative">
+            <ModalContent bg="black" m={0} borderRadius={0} overflow="hidden" userSelect="none">
+                <Flex direction="column" h="100dvh" w="100%" bg="black" position="relative" userSelect="none">
                     {/* Barra superior */}
                     <Flex
                         px={4}
@@ -468,7 +468,7 @@ export function InAppCameraModal({
                             }}
                         />
 
-                        {(isStarting || !videoReady) && !cameraError && (
+                        {(isStarting || isCapturing || !videoReady) && !cameraError && (
                             <Flex
                                 position="absolute"
                                 inset={0}
@@ -480,7 +480,7 @@ export function InAppCameraModal({
                             >
                                 <Spinner color="green.400" size="lg" thickness="3px" />
                                 <Text color="whiteAlpha.900" fontSize="sm" fontWeight="600">
-                                    Iniciando cámara...
+                                    {isCapturing ? "Procesando foto..." : "Iniciando cámara..."}
                                 </Text>
                             </Flex>
                         )}

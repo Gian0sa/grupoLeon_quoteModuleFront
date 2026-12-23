@@ -67,7 +67,9 @@ export function numberToWords(amount, currency = "USD") {
   }
 
   const resultWords = convertNumber(integerPart);
-  const currencyLabel = currency === "PEN" || currency === "SOLES" ? "SOLES" : "DÓLARES AMERICANOS";
+  const currToken = String(currency || "USD").trim().toUpperCase();
+  const isSolCurrency = ["SOL", "PEN", "SOLES", "S/", "S/."].includes(currToken);
+  const currencyLabel = isSolCurrency ? "SOLES" : "DÓLARES AMERICANOS";
 
   return `SON: ${resultWords} Y ${decimalStr}/100 ${currencyLabel}`;
 }

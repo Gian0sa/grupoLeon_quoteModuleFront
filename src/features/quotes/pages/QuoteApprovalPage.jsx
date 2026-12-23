@@ -90,6 +90,7 @@ import {
   checkDraftEditLock,
 } from "../services/draftEditLockService";
 import { calculateQuoteTotals, getQuoteTotalUSD, formatThousands } from "../../../shared/utils/quoteCalculator";
+import { getQuoteDisplayTotal } from "../../../shared/utils/quoteCurrency";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { useQueryClient } from "@tanstack/react-query";
 import { useGetQuotes } from "../hooks/queries/quotesQueries";
@@ -4113,7 +4114,7 @@ export function QuoteApprovalPage() {
               <Tr>
                 <Th py={3} px={3} fontSize="11px" color="white" fontWeight="900" letterSpacing="wider" w={canViewApprovalAudit ? "25%" : "33%"}>DOCUMENTO Y CLIENTE</Th>
                 <Th py={3} px={2} fontSize="11px" color="white" fontWeight="900" letterSpacing="wider" textAlign="center" w={canViewApprovalAudit ? "9%" : "10%"}>FECHA</Th>
-                <Th py={3} px={2} fontSize="11px" color="white" fontWeight="900" letterSpacing="wider" textAlign="right" w={canViewApprovalAudit ? "9%" : "10%"}>TOTAL (USD)</Th>
+                <Th py={3} px={2} fontSize="11px" color="white" fontWeight="900" letterSpacing="wider" textAlign="right" w={canViewApprovalAudit ? "9%" : "10%"}>TOTAL</Th>
                 <Th py={3} px={2} fontSize="11px" color="white" fontWeight="900" letterSpacing="wider" textAlign="center" w={canViewApprovalAudit ? "17%" : "20%"}>ESTADO DE APROBACIÓN</Th>
                 {canViewApprovalAudit && (
                   <Th py={3} px={2} fontSize="11px" color="white" fontWeight="900" letterSpacing="wider" w="16%">APROBACIÓN / ENVÍO SAP</Th>
@@ -4178,7 +4179,7 @@ export function QuoteApprovalPage() {
                   const status = q.approvalStatus || q.state || "GENERADO";
                   const clientName = cleanClientName(q);
                   const sellerName = formatQuoteSellerName(q, sellersList);
-                  const grandTotalUSD = getQuoteTotalUSD(q);
+                  const displayTotal = getQuoteDisplayTotal(q);
 
                   const hasAdditionalDiscount = checkHasAdditionalDiscount(q);
                   const hasTaxOnly = checkHasTaxOnly(q);
@@ -4335,7 +4336,14 @@ export function QuoteApprovalPage() {
 
                       {/* Total */}
                       <Td textAlign="right" fontWeight="900" color="#0f172a" fontFamily="mono" fontSize="xs" py={2.5} px={2} whiteSpace="nowrap">
-                        ${formatThousands(grandTotalUSD)}
+                        <VStack align="flex-end" spacing={0.5}>
+                          <Text as="span">{displayTotal.formatted}</Text>
+                          {displayTotal.isSol && (
+                            <Badge colorScheme="teal" variant="subtle" fontSize="8.5px" px={1} py={0} borderRadius="sm" fontWeight="800">
+                              SOL
+                            </Badge>
+                          )}
+                        </VStack>
                       </Td>
 
                       {/* Píldora de Estado */}
@@ -4410,7 +4418,7 @@ export function QuoteApprovalPage() {
               const status = q.approvalStatus || q.state || "GENERADO";
               const clientName = cleanClientName(q);
               const sellerName = formatQuoteSellerName(q, sellersList);
-              const grandTotalUSD = getQuoteTotalUSD(q);
+              const displayTotal = getQuoteDisplayTotal(q);
 
               const hasAdditionalDiscount = checkHasAdditionalDiscount(q);
               const hasTaxOnly = checkHasTaxOnly(q);
@@ -4560,8 +4568,8 @@ export function QuoteApprovalPage() {
                         <Text fontSize="sm" color="gray.800" fontWeight="800">{getQuoteDateString(q) || "—"}</Text>
                       </Box>
                       <Box textAlign="right">
-                        <Text fontSize="10px" fontWeight="700" color="gray.500" textTransform="uppercase">Total (USD)</Text>
-                        <Text fontSize="md" color="#0f172a" fontWeight="900" fontFamily="mono">${formatThousands(grandTotalUSD)}</Text>
+                        <Text fontSize="10px" fontWeight="700" color="gray.500" textTransform="uppercase">Total ({displayTotal.code})</Text>
+                        <Text fontSize="md" color="#0f172a" fontWeight="900" fontFamily="mono">{displayTotal.formatted}</Text>
                       </Box>
                     </Flex>
                     {canViewApprovalAudit && Boolean(status) && !isDraftState(status) ? (

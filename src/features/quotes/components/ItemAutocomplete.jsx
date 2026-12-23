@@ -19,6 +19,7 @@ import { useGetPromotions } from "../hooks/queries/quotesQueries";
 import { resolveLiveSapPromo, computeProductPriceModalMetrics, formatUiDecimal2 } from "../utils/discountBreakdown";
 import { getItemSaleAvailability } from "../../../shared/utils/itemSaleAvailability";
 import { useDebounce } from "../../../shared/hooks/useDebounce";
+import { normalizeCurrency, getCurrencySymbol } from "../../../shared/utils/quoteCurrency";
 
 const MIN_CHARS = 2;
 const DEBOUNCE_MS = 250;
@@ -41,7 +42,23 @@ function normalizeString(str) {
  * - Búsqueda instantánea al presionar Enter o pegar.
  * - Despliegue flotante táctil con indicadores claros de stock y ofertas.
  */
-export default function ItemAutocomplete({ onSelect, isDisabled = false, placeholder, specialPricesMap = {} }) {
+export default function ItemAutocomplete({
+  onSelect,
+  isDisabled = false,
+  placeholder,
+  specialPricesMap = {},
+  currency = "USD",
+  rateMultiplier = 1,
+  exchangeRate = null,
+}) {
+  const isSol = normalizeCurrency(currency) === "SOL";
+  const currSym = getCurrencySymbol(currency);
+  const effectiveRate = isSol
+    ? (Number(rateMultiplier) > 1
+        ? Number(rateMultiplier)
+        : (Number(exchangeRate) > 1 ? Number(exchangeRate) : 3.45))
+    : 1;
+  const toDispAmt = (val) => Number((Number(val || 0) * effectiveRate).toFixed(2)).toFixed(2);
   const toast = useToast();
   const [inputValue, setInputValue] = useState("");
   const [immediateTerm, setImmediateTerm] = useState("");
@@ -56,15 +73,20 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
   const debouncedTerm = useDebounce(inputValue, DEBOUNCE_MS);
   const { promotionsMap, promotionsSapDb = null } = useGetPromotions();
 
+  const rawTrimmed = inputValue.trim();
   const term = (immediateTerm || debouncedTerm).trim();
+  const effectiveDisplayTerm = rawTrimmed || term;
   const shouldSearch = term.length >= MIN_CHARS;
+  const isDebouncing = rawTrimmed.length >= MIN_CHARS && rawTrimmed !== term;
 
-  const { data, isFetching } = useProductsPriceList({
+  const { data, isFetching, isLoading } = useProductsPriceList({
     itemCode: term,
     itemName: term,
     stock: "N",
     enabled: shouldSearch,
   });
+
+  const isSearching = isDebouncing || isFetching || isLoading || (shouldSearch && data === undefined);
 
   // Cerrar dropdown al hacer clic o tap fuera del contenedor
   useEffect(() => {
@@ -121,8 +143,9 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
 
     const searchRawLower = term.toLowerCase();
     const searchClean = normalizeString(term);
+    const searchCleanNoT = /^t[a-z]{2,}\d/.test(searchClean) ? searchClean.substring(1) : null;
     const searchTermsClean = searchRawLower
-      .split(/[\s\-._/]+/)
+      .split(/[\s\-._/*\\]+/)
       .map(normalizeString)
       .filter(Boolean);
 
@@ -140,31 +163,23 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
       const spNameClean = normalizeString(spName);
       const spSiglaClean = normalizeString(spSigla);
 
-      const isExactCode = spCodeClean === searchClean;
-      const isExactSigla = spSiglaClean === searchClean;
-      const isCodeStarts = spCodeClean.startsWith(searchClean);
-      const isSiglaStarts = spSiglaClean.startsWith(searchClean);
-      const isNameStarts = spNameClean.startsWith(searchClean);
-      const isCodeIncludes = spCodeClean.includes(searchClean);
-      const isSiglaIncludes = spSiglaClean.includes(searchClean);
-      const isNameIncludes = spNameClean.includes(searchClean);
+      const matchesCore = (needle) =>
+        Boolean(needle) &&
+        (spCodeClean === needle ||
+          spSiglaClean === needle ||
+          spCodeClean.startsWith(needle) ||
+          spSiglaClean.startsWith(needle) ||
+          spNameClean.startsWith(needle) ||
+          spCodeClean.includes(needle) ||
+          spSiglaClean.includes(needle) ||
+          spNameClean.includes(needle));
       const matchesAllTerms =
         searchTermsClean.length > 0 &&
         searchTermsClean.every(
           (t) => spCodeClean.includes(t) || spSiglaClean.includes(t) || spNameClean.includes(t)
         );
 
-      if (
-        isExactCode ||
-        isExactSigla ||
-        isCodeStarts ||
-        isSiglaStarts ||
-        isNameStarts ||
-        isCodeIncludes ||
-        isSiglaIncludes ||
-        isNameIncludes ||
-        matchesAllTerms
-      ) {
+      if (matchesCore(searchClean) || matchesCore(searchCleanNoT) || matchesAllTerms) {
         const rawBaseList = sp.baseListDiscount;
         const parsedBaseList =
           rawBaseList !== undefined && rawBaseList !== null && rawBaseList !== "" && !isNaN(Number(rawBaseList))
@@ -198,44 +213,9 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
       }
     });
 
-    // 2. Filtrar estrictamente registros traídos de la API (descartar artículos que no coinciden)
-    const rawApiRecords = data?.records || [];
-    const matchedApiRecords = [];
-
-    rawApiRecords.forEach((r) => {
-      if (!r) return;
-      const codeClean = normalizeString(r.ITEM_CODE);
-      const nameClean = normalizeString(r.ITEM_NAME);
-      const siglaClean = normalizeString(r.SIGLA || r.U_TQC_SIGLA);
-
-      const isExactCode = codeClean === searchClean;
-      const isExactSigla = siglaClean === searchClean;
-      const isCodeStarts = codeClean.startsWith(searchClean);
-      const isSiglaStarts = siglaClean.startsWith(searchClean);
-      const isNameStarts = nameClean.startsWith(searchClean);
-      const isCodeIncludes = codeClean.includes(searchClean);
-      const isSiglaIncludes = siglaClean.includes(searchClean);
-      const isNameIncludes = nameClean.includes(searchClean);
-      const matchesAllTerms =
-        searchTermsClean.length > 0 &&
-        searchTermsClean.every(
-          (t) => codeClean.includes(t) || siglaClean.includes(t) || nameClean.includes(t)
-        );
-
-      if (
-        isExactCode ||
-        isExactSigla ||
-        isCodeStarts ||
-        isSiglaStarts ||
-        isNameStarts ||
-        isCodeIncludes ||
-        isSiglaIncludes ||
-        isNameIncludes ||
-        matchesAllTerms
-      ) {
-        matchedApiRecords.push(r);
-      }
-    });
+    // 2. Respetar todos los registros validados por el backend (/reportModule/priceList),
+    // igual que Lista de Precios, evitando descartar coincidencias con '-', '/', '*', '****' o prefijo Tecfil 'T'
+    const matchedApiRecords = (data?.records || []).filter(Boolean);
 
     // 3. Fusionar y des-duplicar por ITEM_CODE (los de Convenio tienen prioridad)
     const mergedMap = new Map();
@@ -289,11 +269,19 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
           score += 1000;
         }
 
-        if (itCode === searchClean || itSigla === searchClean) score += 500;
-        else if (itCode.startsWith(searchClean) || itSigla.startsWith(searchClean)) score += 300;
-        else if (itName.startsWith(searchClean)) score += 200;
-        else if (itCode.includes(searchClean) || itSigla.includes(searchClean)) score += 100;
-        else if (itName.includes(searchClean)) score += 50;
+        if (searchClean && (itCode === searchClean || itSigla === searchClean)) score += 500;
+        else if (searchCleanNoT && (itCode === searchCleanNoT || itSigla === searchCleanNoT)) score += 450;
+        else if (searchClean && (itCode.startsWith(searchClean) || itSigla.startsWith(searchClean))) score += 300;
+        else if (searchClean && itName.startsWith(searchClean)) score += 200;
+        else if (searchCleanNoT && (itName.startsWith(searchCleanNoT) || itSigla.startsWith(searchCleanNoT))) score += 180;
+        else if (searchClean && (itCode.includes(searchClean) || itSigla.includes(searchClean))) score += 100;
+        else if (searchClean && itName.includes(searchClean)) score += 50;
+        else if (
+          searchTermsClean.length > 0 &&
+          searchTermsClean.every((t) => itCode.includes(t) || itSigla.includes(t) || itName.includes(t))
+        ) {
+          score += 40;
+        }
 
         return score;
       };
@@ -471,7 +459,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
         />
 
         <InputRightElement h="full" pr={2}>
-          {isFetching ? (
+          {isSearching ? (
             <Spinner size="sm" color="emerald.600" speed="0.6s" thickness="2px" />
           ) : inputValue ? (
             <IconButton
@@ -489,7 +477,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
       </InputGroup>
 
       {/* DROPDOWN FLOTANTE ERGONÓMICO CON RESULTADOS */}
-      {isOpen && shouldSearch && (
+      {isOpen && (shouldSearch || isDebouncing) && (
         <Box
           position="absolute"
           top="calc(100% + 4px)"
@@ -507,14 +495,14 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
             WebkitOverflowScrolling: "touch",
           }}
         >
-          {isFetching && sortedRecords.length === 0 ? (
+          {isSearching && sortedRecords.length === 0 ? (
             <Flex align="center" justify="center" p={4} gap={2.5} color="emerald.800" fontSize="xs" fontWeight="700">
               <Spinner size="xs" color="emerald.600" speed="0.6s" />
               <Text>Buscando artículos en SAP...</Text>
             </Flex>
           ) : sortedRecords.length === 0 ? (
             <Box p={4} textAlign="center" color="gray.500" fontSize="xs" fontWeight="700">
-              No se encontraron artículos para &quot;{term}&quot;.
+              No se encontraron artículos para &quot;{effectiveDisplayTerm}&quot;.
             </Box>
           ) : (
             sortedRecords.map((r, index) => {
@@ -613,7 +601,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
                           borderRadius="md"
                           fontWeight="900"
                         >
-                          🏷️ OFERTA: ${Number(promo.promoPriceConIGV || promo.U_US_PROMO || 0).toFixed(2)} ({formatUiDecimal2(promo.totalDiscountPct || promo.discountPct || 0)}% DTO)
+                          🏷️ OFERTA: {currSym}{toDispAmt(promo.promoPriceConIGV || promo.U_US_PROMO || 0)} ({formatUiDecimal2(promo.totalDiscountPct || promo.discountPct || 0)}% DTO)
                         </Badge>
                       ) : null}
                     </HStack>
@@ -637,7 +625,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
                       <>
                         {Number(refPriceConIgv || 0) > 0 && (
                           <Badge bg="gray.100" color="gray.700" fontSize="10px" px={2} py={0.2} borderRadius="md" fontWeight="800" fontFamily="mono">
-                            Ref: ${Number(refPriceConIgv).toFixed(2)} c/IGV
+                            Ref: {currSym}{toDispAmt(refPriceConIgv)} c/IGV
                           </Badge>
                         )}
                         <Badge bg="#fee2e2" color="#991b1b" border="1px solid #fca5a5" fontSize="9.5px" px={2} py={0.2} borderRadius="md" fontWeight="800">
@@ -668,7 +656,7 @@ export default function ItemAutocomplete({ onSelect, isDisabled = false, placeho
                         border="1px solid"
                         borderColor="teal.200"
                       >
-                        Pactado: ${Number(sp.specialPriceConIGV || 0).toFixed(2)} c/IGV (neto ${Number(sp.specialPrice || 0).toFixed(2)})
+                        Pactado: {currSym}{toDispAmt(sp.specialPriceConIGV || 0)} c/IGV (neto {currSym}{toDispAmt(sp.specialPrice || 0)})
                       </Text>
                     )}
                   </HStack>

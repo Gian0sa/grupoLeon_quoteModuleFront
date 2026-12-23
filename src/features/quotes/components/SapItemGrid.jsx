@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Box, Table, Thead, Tbody, Tr, Th, Td, TableContainer,
   IconButton, Input, Text, Button, Select,
@@ -17,19 +17,16 @@ import { useIsAdmin } from "../../../shared/utils/permissions";
 import { useAuthStore } from "../../../features/auth/stores/useAuthStore";
 import { useQuoteStore } from "../stores/quoteStore";
 import { computeQuoteLinePricing, formatThousands, isItemTaxOnly } from "../../../shared/utils/quoteCalculator";
+import {
+  normalizeCurrency,
+  getCurrencySymbol,
+  computeSolLineFromUsdLine,
+  formatMoneyByCurrency,
+} from "../../../shared/utils/quoteCurrency";
 import { useGetPromotions, useClientSpecialPrices } from "../hooks/queries/quotesQueries";
 import { resolveLiveSapPromo } from "../utils/discountBreakdown";
 
-const money = (val, currency = "USD") => {
-  const num = Number(val || 0);
-  const isSol = currency === "PEN" || currency === "SOL";
-  return num.toLocaleString(isSol ? "es-PE" : "en-US", {
-    style: "currency",
-    currency: isSol ? "PEN" : "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-};
+const money = (val, currency = "USD") => formatMoneyByCurrency(val, currency);
 
 const isItemOutOfStock = (item) => Boolean(
   item && (
@@ -39,6 +36,13 @@ const isItemOutOfStock = (item) => Boolean(
   )
 );
 const isQtyExceedingStock = (item, qty) => Boolean(item && item.stockChecked && typeof item.stock === "number" && item.stock > 0 && Number(qty) > item.stock);
+const getAvailableStockCap = (item) => {
+  if (!item || isItemOutOfStock(item)) return null;
+  const raw = item.stock;
+  if (raw === null || raw === undefined || raw === "") return null;
+  const num = Math.floor(Number(raw));
+  return Number.isFinite(num) && num > 0 ? num : null;
+};
 
 const computeGridDisplayFlags = ({
   isOutOfStock,
@@ -51,14 +55,18 @@ const computeGridDisplayFlags = ({
   price,
   qty,
   unitPriceConIGV,
+  displayUnitPriceConIGV,
   rateMultiplier,
 }) => {
   const isSoldAboveRegular = !isOutOfStock && !isTaxOnly && !isSpecial && sapDisc > 0 && totalDisc < sapDisc - 0.01;
   const displayAddDisc = isSoldAboveRegular ? Number((totalDisc - sapDisc).toFixed(2)) : addDisc;
   const showPromoBanner = Boolean(!isOutOfStock && !isSpecial && hasPromo && !isSoldAboveRegular);
   const regularPriceConIGV = Number((price * (1 - sapDisc / 100) * 1.18 * rateMultiplier).toFixed(2));
+  const unitForMargin = Number.isFinite(displayUnitPriceConIGV)
+    ? displayUnitPriceConIGV
+    : Number((unitPriceConIGV * rateMultiplier).toFixed(2));
   const displayMarginGainConIGV = isSoldAboveRegular
-    ? Math.max(0, Number((((unitPriceConIGV * rateMultiplier) - regularPriceConIGV) * qty).toFixed(2)))
+    ? Math.max(0, Number(((unitForMargin - regularPriceConIGV) * qty).toFixed(2)))
     : 0;
   return {
     isSoldAboveRegular,
@@ -75,6 +83,7 @@ const computeGridItemViewModel = ({
   promotionsMap,
   promotionsSapDb,
   rateMultiplier,
+  isSol = false,
 }) => {
   const isOutOfStock = isItemOutOfStock(item);
   const itemCode = item.code || item.productCode || item.itemCode || item.id || "";
@@ -108,11 +117,43 @@ const computeGridItemViewModel = ({
   const hasAnyDiscount = !isOutOfStock && totalDisc > 0;
   const itemName = item.name || item.productName || item.description || item.ItemName || item.ItemDescription || "Artículo General";
 
+  const solLine = isSol
+    ? computeSolLineFromUsdLine(
+        {
+          unitPriceConIGV,
+          quantity: qty,
+          isTaxOnly,
+          isOutOfStock,
+          priceCurrency: item.priceCurrency,
+          customPriceConIGVSOL: item.customPriceConIGVSOL,
+          customPriceNeto: item.customPriceNeto,
+          customPriceNetoSOL: item.customPriceNetoSOL,
+          unitPriceConIGVSOL: item.unitPriceConIGVSOL,
+          netUnitPriceSOL: item.netUnitPriceSOL,
+          displayNetUnitSOL: item.displayNetUnitSOL,
+          lineNetSOL: item.lineNetSOL,
+          lineTaxSOL: item.lineTaxSOL,
+          lineTotalConIGVSOL: item.lineTotalConIGVSOL,
+          referentialNetSOL: item.referentialNetSOL,
+        },
+        rateMultiplier
+      )
+    : null;
+  const isDirectNeto = Boolean(pricing.isDirectNeto || solLine?.isDirectNeto);
+
   const displayPrice = Number((price * rateMultiplier).toFixed(2));
-  const displayUnitPriceConIGV = Number((unitPriceConIGV * rateMultiplier).toFixed(2));
-  const displayFinalUnitPrice = Number((finalUnitPrice * rateMultiplier).toFixed(2));
-  const displayLineTotalConIGV = Number((lineTotalConIGV * rateMultiplier).toFixed(2));
-  const displayLineRefNet = Number((lineTotal * rateMultiplier).toFixed(2));
+  const displayUnitPriceConIGV = isSol
+    ? solLine.unitPriceConIGVSOL
+    : Number(unitPriceConIGV.toFixed(2));
+  const displayFinalUnitPrice = isSol
+    ? solLine.displayNetUnitSOL
+    : Number(finalUnitPrice.toFixed(2));
+  const displayLineTotalConIGV = isSol
+    ? solLine.lineTotalConIGVSOL
+    : Number(lineTotalConIGV.toFixed(2));
+  const displayLineRefNet = isSol
+    ? solLine.referentialNetSOL
+    : Number(lineTotal.toFixed(2));
   const displayLineSavings = Number((lineSavings * rateMultiplier).toFixed(2));
   const {
     isSoldAboveRegular,
@@ -131,6 +172,7 @@ const computeGridItemViewModel = ({
     price,
     qty,
     unitPriceConIGV,
+    displayUnitPriceConIGV,
     rateMultiplier,
   });
 
@@ -164,6 +206,7 @@ const computeGridItemViewModel = ({
     showPromoBanner,
     regularPriceConIGV,
     displayMarginGainConIGV,
+    isDirectNeto,
   };
 };
 
@@ -184,7 +227,56 @@ export default function SapItemGrid({
   const [showTaxOnlyControls, setShowTaxOnlyControls] = useState(false);
   const [isTaxOnlyConfirmOpen, setIsTaxOnlyConfirmOpen] = useState(false);
   const [alternativesTarget, setAlternativesTarget] = useState(null);
+  const lastStockToastRef = useRef({});
   const toast = useToast();
+
+  const notifyStockCap = (item, cap) => {
+    const key = String(item?.id || item?.code || "stock");
+    const now = Date.now();
+    if (now - (lastStockToastRef.current[key] || 0) < 2000) return;
+    lastStockToastRef.current[key] = now;
+    toast({
+      title: "Límite de stock disponible",
+      description: `${item?.sigla || item?.code || item?.name || "Este artículo"} solo cuenta con ${cap} ${cap === 1 ? "unidad" : "unidades"} en stock.`,
+      status: "warning",
+      duration: 3000,
+      isClosable: true,
+      position: "top",
+    });
+  };
+
+  const handleQuantityInputChange = (item, rawValue) => {
+    const val = String(rawValue || "").replace(/\D/g, "").slice(0, 6);
+    if (val === "") {
+      onUpdateProduct(item.id, { quantity: "" });
+      return;
+    }
+    const parsed = Math.min(999999, parseInt(val, 10));
+    if (!parsed || parsed <= 0) {
+      onUpdateProduct(item.id, { quantity: "" });
+      return;
+    }
+    const stockCap = getAvailableStockCap(item);
+    if (stockCap !== null && parsed > stockCap) {
+      notifyStockCap(item, stockCap);
+      onUpdateProduct(item.id, { quantity: stockCap });
+      return;
+    }
+    onUpdateProduct(item.id, { quantity: parsed });
+  };
+
+  const handleQuantityInputBlur = (item) => {
+    const cur = Number(item.quantity);
+    if (!item.quantity || !Number.isFinite(cur) || cur < 1) {
+      onUpdateProduct(item.id, { quantity: 1 });
+      return;
+    }
+    const stockCap = getAvailableStockCap(item);
+    if (stockCap !== null && cur > stockCap) {
+      notifyStockCap(item, stockCap);
+      onUpdateProduct(item.id, { quantity: stockCap });
+    }
+  };
 
   const handleReplaceOutOfStockItem = (sapMatch, kodoAlt) => {
     if (!alternativesTarget || !sapMatch) return;
@@ -335,8 +427,9 @@ export default function SapItemGrid({
   const inStockProducts = products.filter((p) => !isItemOutOfStock(p));
   const outOfStockProducts = products.filter(isItemOutOfStock);
 
-  const isSol = currency === "SOL" || currency === "PEN";
-  const rateMultiplier = isSol ? Number(exchangeRate || 3.43) : 1;
+  const isSol = normalizeCurrency(currency) === "SOL";
+  const currencySymbol = getCurrencySymbol(currency);
+  const rateMultiplier = isSol ? (Number(exchangeRate) > 1 ? Number(exchangeRate) : 3.45) : 1;
 
   const handleOpenDiscountModal = (item) => {
     if (!item) return;
@@ -355,10 +448,38 @@ export default function SapItemGrid({
     setIsDiscountModalOpen(true);
   };
 
-  const handleApplyDiscountFromModal = (itemId, newLineDiscount, customPriceConIGV) => {
-    onUpdateProduct(itemId, { 
+  const handleApplyDiscountFromModal = (
+    itemId,
+    newLineDiscount,
+    customPriceConIGV,
+    customPriceConIGVSOL = null,
+    customPriceNetoMeta = null
+  ) => {
+    const hasNetoMeta =
+      customPriceNetoMeta &&
+      ((customPriceNetoMeta.customPriceNeto !== null &&
+        customPriceNetoMeta.customPriceNeto !== undefined &&
+        Number(customPriceNetoMeta.customPriceNeto) > 0) ||
+        (customPriceNetoMeta.customPriceNetoSOL !== null &&
+          customPriceNetoMeta.customPriceNetoSOL !== undefined &&
+          Number(customPriceNetoMeta.customPriceNetoSOL) > 0));
+
+    onUpdateProduct(itemId, {
       lineDiscount: Number(Number(newLineDiscount || 0).toFixed(4)),
-      customPriceConIGV: customPriceConIGV !== undefined ? customPriceConIGV : null,
+      customPriceConIGV: hasNetoMeta ? null : (customPriceConIGV !== undefined ? customPriceConIGV : null),
+      customPriceConIGVSOL: hasNetoMeta
+        ? null
+        : (isSol && customPriceConIGVSOL !== null && customPriceConIGVSOL !== undefined && Number(customPriceConIGVSOL) > 0
+            ? Number(Number(customPriceConIGVSOL).toFixed(2))
+            : null),
+      customPriceNeto:
+        hasNetoMeta && Number(customPriceNetoMeta.customPriceNeto) > 0
+          ? Number(customPriceNetoMeta.customPriceNeto)
+          : null,
+      customPriceNetoSOL:
+        hasNetoMeta && isSol && Number(customPriceNetoMeta.customPriceNetoSOL) > 0
+          ? Number(Number(customPriceNetoMeta.customPriceNetoSOL).toFixed(2))
+          : null,
     });
   };
 
@@ -743,6 +864,8 @@ export default function SapItemGrid({
                   : "Escribe código o nombre del Artículo"
               }
               specialPricesMap={specialPricesMap}
+              currency={currency}
+              rateMultiplier={rateMultiplier}
             />
           </Box>
         </>
@@ -787,12 +910,14 @@ export default function SapItemGrid({
               showPromoBanner,
               regularPriceConIGV,
               displayMarginGainConIGV,
+              isDirectNeto,
             } = computeGridItemViewModel({
               item,
               specialPricesMap,
               promotionsMap,
               promotionsSapDb,
               rateMultiplier,
+              isSol,
             });
 
             return (
@@ -854,7 +979,7 @@ export default function SapItemGrid({
                             🏢 CONVENIO CLIENTE (-{totalDisc}%)
                           </Badge>
                           <Text fontSize="10px" color="gray.600">
-                            P. Lista (c/IGV): <Text as="s">${formatThousands(price * 1.18 * rateMultiplier)}</Text> ➔ Convenio: <strong style={{ color: "#166534" }}>${formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">(${formatThousands(displayFinalUnitPrice)} neto)</Text>
+                            P. Lista (c/IGV): <Text as="s">{currencySymbol}{formatThousands(price * 1.18 * rateMultiplier)}</Text> ➔ Convenio: <strong style={{ color: "#166534" }}>{currencySymbol}{formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">({currencySymbol}{formatThousands(displayFinalUnitPrice)} neto)</Text>
                           </Text>
                         </Flex>
                       </Box>
@@ -866,7 +991,7 @@ export default function SapItemGrid({
                             ✨ MAYOR MARGEN (+{Math.abs(displayAddDisc).toFixed(2)}% vs SAP)
                           </Badge>
                           <Text fontSize="10px" color="gray.600">
-                            P. Reg: <Text as="s">${formatThousands(regularPriceConIGV)}</Text> ➔ Venta: <strong style={{ color: "#166534" }}>${formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">(${formatThousands(displayFinalUnitPrice)} neto)</Text>
+                            P. Reg: <Text as="s">{currencySymbol}{formatThousands(regularPriceConIGV)}</Text> ➔ Venta: <strong style={{ color: "#166534" }}>{currencySymbol}{formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">({currencySymbol}{formatThousands(displayFinalUnitPrice)} neto)</Text>
                           </Text>
                         </Flex>
                       </Box>
@@ -878,7 +1003,7 @@ export default function SapItemGrid({
                             🏷️ {(item.campaignName || promoInfo?.campaignName || "OFERTA DEL MES").toUpperCase()}: -{totalDisc}% DTO
                           </Badge>
                           <Text fontSize="10px" color="gray.600">
-                            P. Reg: <Text as="s">${formatThousands((sapDisc > 0 ? (price * (1 - sapDisc / 100) * 1.18) : (price * 1.18)) * rateMultiplier)}</Text> ➔ Oferta: <strong style={{ color: "#b45309" }}>${formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">(${formatThousands(displayFinalUnitPrice)} neto)</Text>
+                            P. Reg: <Text as="s">{currencySymbol}{formatThousands((sapDisc > 0 ? (price * (1 - sapDisc / 100) * 1.18) : (price * 1.18)) * rateMultiplier)}</Text> ➔ Oferta: <strong style={{ color: "#b45309" }}>{currencySymbol}{formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">({currencySymbol}{formatThousands(displayFinalUnitPrice)} neto)</Text>
                           </Text>
                         </Flex>
                       </Box>
@@ -958,20 +1083,8 @@ export default function SapItemGrid({
                         borderRadius="md"
                         px={1}
                         onFocus={(e) => e.target.select()}
-                        onBlur={() => {
-                          if (!item.quantity || Number(item.quantity) < 1) {
-                            onUpdateProduct(item.id, { quantity: 1 });
-                          }
-                        }}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/\D/g, "").slice(0, 6);
-                          if (val === "") {
-                            onUpdateProduct(item.id, { quantity: "" });
-                          } else {
-                            const parsed = Math.min(999999, parseInt(val, 10));
-                            onUpdateProduct(item.id, { quantity: parsed > 0 ? parsed : "" });
-                          }
-                        }}
+                        onBlur={() => handleQuantityInputBlur(item)}
+                        onChange={(e) => handleQuantityInputChange(item, e.target.value)}
                       />
                     )}
                     <Flex justify="center" mt={1}>
@@ -993,6 +1106,23 @@ export default function SapItemGrid({
                           Sin Stock
                         </Badge>
                       </Flex>
+                    ) : isDirectNeto ? (
+                      <VStack align="flex-end" spacing={0}>
+                        {hasAnyDiscount && (
+                          <HStack spacing={1}>
+                            <Text fontSize="9px" color="gray.400" fontWeight="600">Antes:</Text>
+                            <Text as="s" fontSize="10px" color="gray.400" fontWeight="600">
+                              {money(displayPrice * 1.18, currency)}
+                            </Text>
+                          </HStack>
+                        )}
+                        <Text fontSize={{ base: "11px", sm: "xs" }} fontWeight="950" color="blue.700" textAlign="right">
+                          {money(displayFinalUnitPrice, currency)} neto
+                        </Text>
+                        <Text fontSize="9px" color="gray.500" fontWeight="600">
+                          Ref. c/IGV: {money(displayUnitPriceConIGV, currency)}
+                        </Text>
+                      </VStack>
                     ) : hasAnyDiscount ? (
                       <VStack align="flex-end" spacing={0}>
                         <HStack spacing={1}>
@@ -1014,7 +1144,7 @@ export default function SapItemGrid({
                           {money(displayUnitPriceConIGV, currency)}/u
                         </Text>
                         <Text fontSize="9px" color="gray.400" fontWeight="600">
-                          Neto: {money(displayPrice, currency)}
+                          Neto: {money(displayFinalUnitPrice, currency)}
                         </Text>
                       </VStack>
                     )}
@@ -1080,9 +1210,16 @@ export default function SapItemGrid({
                   ) : (
                     <VStack align="flex-end" spacing={0.5}>
                       <HStack spacing={1.5}>
+                        {isDirectNeto && (
+                          <Badge bg="blue.50" color="blue.700" border="1px solid" borderColor="blue.200" fontSize="8.5px" px={1.5} py={0} borderRadius="sm" fontWeight="900">
+                            NETO OC
+                          </Badge>
+                        )}
                         <Text fontSize="sm" fontWeight="950" color="#166534">{money(displayLineTotalConIGV, currency)}</Text>
                         <Text fontSize="10px" color="gray.600" fontWeight="700">
-                          ({qty > 1 ? `${qty} uds × ${money(displayUnitPriceConIGV, currency)}` : `1 ud × ${money(displayUnitPriceConIGV, currency)}`})
+                          {isDirectNeto
+                            ? `(${qty > 1 ? `${qty} uds` : "1 ud"} × ${money(displayFinalUnitPrice, currency)} neto + IGV)`
+                            : `(${qty > 1 ? `${qty} uds × ${money(displayUnitPriceConIGV, currency)}` : `1 ud × ${money(displayUnitPriceConIGV, currency)}`})`}
                         </Text>
                       </HStack>
                       {isSoldAboveRegular && displayMarginGainConIGV > 0.009 ? (
@@ -1176,12 +1313,14 @@ export default function SapItemGrid({
                     showPromoBanner,
                     regularPriceConIGV,
                     displayMarginGainConIGV,
+                    isDirectNeto,
                   } = computeGridItemViewModel({
                     item,
                     specialPricesMap,
                     promotionsMap,
                     promotionsSapDb,
                     rateMultiplier,
+                    isSol,
                   });
 
                   return (
@@ -1261,7 +1400,7 @@ export default function SapItemGrid({
                                   🏢 CONVENIO CLIENTE (-{totalDisc}%)
                                 </Badge>
                                 <Text fontSize="10px" color="gray.600">
-                                  P. Lista (c/IGV): <Text as="s">${formatThousands(price * 1.18 * rateMultiplier)}</Text> ➔ Convenio: <strong style={{ color: "#166534" }}>${formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">(${formatThousands(displayFinalUnitPrice)} neto)</Text>
+                                  P. Lista (c/IGV): <Text as="s">{currencySymbol}{formatThousands(price * 1.18 * rateMultiplier)}</Text> ➔ Convenio: <strong style={{ color: "#166534" }}>{currencySymbol}{formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">({currencySymbol}{formatThousands(displayFinalUnitPrice)} neto)</Text>
                                 </Text>
                               </Flex>
                             </Box>
@@ -1273,7 +1412,7 @@ export default function SapItemGrid({
                                   ✨ MAYOR MARGEN (+{Math.abs(displayAddDisc).toFixed(2)}% vs SAP)
                                 </Badge>
                                 <Text fontSize="10px" color="gray.600">
-                                  P. Reg: <Text as="s">${formatThousands(regularPriceConIGV)}</Text> ➔ Venta: <strong style={{ color: "#166534" }}>${formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">(${formatThousands(displayFinalUnitPrice)} neto)</Text>
+                                  P. Reg: <Text as="s">{currencySymbol}{formatThousands(regularPriceConIGV)}</Text> ➔ Venta: <strong style={{ color: "#166534" }}>{currencySymbol}{formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">({currencySymbol}{formatThousands(displayFinalUnitPrice)} neto)</Text>
                                 </Text>
                               </Flex>
                             </Box>
@@ -1285,7 +1424,7 @@ export default function SapItemGrid({
                                   🏷️ {(item.campaignName || promoInfo?.campaignName || "OFERTA DEL MES").toUpperCase()}: -{totalDisc}% DTO
                                 </Badge>
                                 <Text fontSize="10px" color="gray.600">
-                                  P. Reg: <Text as="s">${formatThousands((sapDisc > 0 ? (price * (1 - sapDisc / 100) * 1.18) : (price * 1.18)) * rateMultiplier)}</Text> ➔ Oferta: <strong style={{ color: "#b45309" }}>${formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">(${formatThousands(displayFinalUnitPrice)} neto)</Text>
+                                  P. Reg: <Text as="s">{currencySymbol}{formatThousands((sapDisc > 0 ? (price * (1 - sapDisc / 100) * 1.18) : (price * 1.18)) * rateMultiplier)}</Text> ➔ Oferta: <strong style={{ color: "#b45309" }}>{currencySymbol}{formatThousands(displayUnitPriceConIGV)} c/IGV</strong> <Text as="span" fontSize="9px" color="gray.500">({currencySymbol}{formatThousands(displayFinalUnitPrice)} neto)</Text>
                                 </Text>
                               </Flex>
                             </Box>
@@ -1364,20 +1503,8 @@ export default function SapItemGrid({
                               borderRadius="md"
                               px={1}
                               onFocus={(e) => e.target.select()}
-                              onBlur={() => {
-                                if (!item.quantity || Number(item.quantity) < 1) {
-                                  onUpdateProduct(item.id, { quantity: 1 });
-                                }
-                              }}
-                              onChange={(e) => {
-                                const val = e.target.value.replace(/\D/g, "").slice(0, 6);
-                                if (val === "") {
-                                  onUpdateProduct(item.id, { quantity: "" });
-                                } else {
-                                  const parsed = Math.min(999999, parseInt(val, 10));
-                                  onUpdateProduct(item.id, { quantity: parsed > 0 ? parsed : "" });
-                                }
-                              }}
+                              onBlur={() => handleQuantityInputBlur(item)}
+                              onChange={(e) => handleQuantityInputChange(item, e.target.value)}
                             />
                           )}
                           <PackagingHelper
@@ -1395,6 +1522,28 @@ export default function SapItemGrid({
                           <Badge colorScheme="red" variant="subtle" fontSize="10px" fontWeight="800" px={1.5} py={0.5}>
                             Sin Stock
                           </Badge>
+                        ) : isDirectNeto ? (
+                          <VStack align="flex-end" spacing={0}>
+                            {hasAnyDiscount && (
+                              <HStack spacing={1}>
+                                <Text fontSize="10px" color="gray.400" fontWeight="600">Antes:</Text>
+                                <Text as="s" fontSize="11px" color="gray.400" fontWeight="600" title="Precio original de lista con IGV">
+                                  {money(displayPrice * 1.18, currency)}
+                                </Text>
+                              </HStack>
+                            )}
+                            <HStack spacing={1} align="baseline">
+                              <Text fontWeight="950" fontSize="sm" color="blue.700" title="Precio unitario neto exacto (OC)">
+                                {money(displayFinalUnitPrice, currency)}
+                              </Text>
+                              <Text fontSize="10px" color="blue.600" fontWeight="800">
+                                neto
+                              </Text>
+                            </HStack>
+                            <Text fontSize="9px" color="gray.500" fontWeight="600">
+                              Ref. c/IGV: {money(displayUnitPriceConIGV, currency)}
+                            </Text>
+                          </VStack>
                         ) : hasAnyDiscount ? (
                           <VStack align="flex-end" spacing={0}>
                             {/* Precio original tachado estilo supermercado con IGV */}
@@ -1428,7 +1577,7 @@ export default function SapItemGrid({
                               </Text>
                             </HStack>
                             <Text fontSize="9px" color="gray.400" fontWeight="600">
-                              Neto: {money(displayPrice, currency)}
+                              Neto: {money(displayFinalUnitPrice, currency)}
                             </Text>
                           </VStack>
                         )}
@@ -1490,12 +1639,21 @@ export default function SapItemGrid({
                         ) : (
                           <VStack align="flex-end" spacing={0.5}>
                             {/* Total final a pagar con IGV */}
-                            <Text fontWeight="950" fontSize="sm" color="#166534" lineHeight="1" title="Total de línea con IGV incluido">
-                              {money(displayLineTotalConIGV, currency)}
-                            </Text>
-                            {/* Multiplicador claro: cantidad x precio unitario con IGV */}
+                            <HStack spacing={1.5}>
+                              {isDirectNeto && (
+                                <Badge bg="blue.50" color="blue.700" border="1px solid" borderColor="blue.200" fontSize="8.5px" px={1.5} py={0} borderRadius="sm" fontWeight="900">
+                                  NETO OC
+                                </Badge>
+                              )}
+                              <Text fontWeight="950" fontSize="sm" color="#166534" lineHeight="1" title="Total de línea con IGV incluido">
+                                {money(displayLineTotalConIGV, currency)}
+                              </Text>
+                            </HStack>
+                            {/* Multiplicador claro: cantidad x precio unitario (c/IGV o neto OC + IGV) */}
                             <Text fontSize="10px" color="gray.600" fontWeight="700">
-                              {qty > 1 ? `${qty} uds × ${money(displayUnitPriceConIGV, currency)}` : `1 ud × ${money(displayUnitPriceConIGV, currency)}`}
+                              {isDirectNeto
+                                ? `${qty > 1 ? `${qty} uds` : "1 ud"} × ${money(displayFinalUnitPrice, currency)} neto + IGV`
+                                : (qty > 1 ? `${qty} uds × ${money(displayUnitPriceConIGV, currency)}` : `1 ud × ${money(displayUnitPriceConIGV, currency)}`)}
                             </Text>
                             {/* Descuento o mayor margen frente a tarifa SAP */}
                             {isSoldAboveRegular && displayMarginGainConIGV > 0.009 ? (
@@ -1827,6 +1985,8 @@ export default function SapItemGrid({
         onApplyDiscount={handleApplyDiscountFromModal}
         specialPricesMap={specialPricesMap}
         client={client}
+        currency={currency}
+        rateMultiplier={rateMultiplier}
       />
 
       {/* Catálogo de Precios Especiales por Convenio */}

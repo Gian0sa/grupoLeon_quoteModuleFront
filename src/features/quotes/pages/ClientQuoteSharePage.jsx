@@ -34,7 +34,12 @@ import {
   X,
 } from "lucide-react";
 import { fetchPublicQuoteByCode } from "../utils/quoteTokenUtils";
-import { calculateQuoteTotals } from "../../../shared/utils/quoteCalculator";
+import { calculateQuoteTotals, formatThousands } from "../../../shared/utils/quoteCalculator";
+import {
+  resolveQuoteCurrency,
+  resolveQuoteExchangeRate,
+  computeSolLineFromUsdLine,
+} from "../../../shared/utils/quoteCurrency";
 import {
   formatPaymentTerms,
   formatDeliveryForm,
@@ -239,35 +244,35 @@ export function ClientQuoteSharePage() {
   }, [quote]);
 
   const products = useMemo(() => extractProducts(quote), [quote]);
-  const tcVal = Number(quote?.totals?.tc || quote?.docRate || quote?.DocRate) || 3.76;
-  const calc = useMemo(() => calculateQuoteTotals(products, tcVal), [products, tcVal]);
-
-  const isSol = useMemo(() => {
-    if (!quote) return false;
-    const rawCur = String(
-      quote.DocCurrency ||
-      quote.currency ||
-      quote.totals?.currency ||
-      quote.docCurrency ||
-      quote.moneda ||
-      ""
-    ).toUpperCase();
-    return rawCur === "SOL" || rawCur === "PEN" || rawCur === "SOLES" || rawCur === "S/.";
-  }, [quote]);
+  const docCurrency = useMemo(() => resolveQuoteCurrency(quote), [quote]);
+  const isSol = docCurrency === "SOL";
+  const tcVal = useMemo(() => resolveQuoteExchangeRate(quote, 3.45), [quote]);
+  const calc = useMemo(() => calculateQuoteTotals(products, tcVal, { currency: docCurrency }), [products, tcVal, docCurrency]);
 
   const totalUSD = useMemo(() => {
     if (!quote) return 0;
     const stored = Number(quote.totals?.grandTotalUSD ?? quote.grandTotalUSD ?? 0);
     if (stored > 0) return stored;
-    return calc.grandTotalUSD || Number(quote.DocTotalFc || quote.DocTotalSys || quote.DocTotal || 0);
-  }, [quote, calc]);
+    const sapFc = Number(quote.DocTotalFc || quote.DocTotalSys || 0);
+    if (sapFc > 0) return Number(sapFc.toFixed(2));
+    if (calc.grandTotalUSD > 0) return calc.grandTotalUSD;
+    const rawDocTotal = Number(quote.DocTotal || 0);
+    if (rawDocTotal > 0) {
+      return isSol ? Number((rawDocTotal / tcVal).toFixed(2)) : Number(rawDocTotal.toFixed(2));
+    }
+    return 0;
+  }, [quote, calc, isSol, tcVal]);
 
   const totalPEN = useMemo(() => {
     if (!quote) return 0;
-    const storedSol = Number(quote.totals?.grandTotalSOL ?? quote.totals?.grandTotalPEN ?? 0);
+    if (isEmittedToSap && isSol && Number(quote.DocTotal || 0) > 0) {
+      return Number(Number(quote.DocTotal).toFixed(2));
+    }
+    if (calc.grandTotalSOL > 0) return calc.grandTotalSOL;
+    const storedSol = Number(quote.totals?.grandTotalSOL ?? quote.totals?.grandTotalPEN ?? quote.grandTotalSOL ?? 0);
     if (storedSol > 0) return storedSol;
-    return calc.grandTotalSOL || Number((totalUSD * tcVal).toFixed(2));
-  }, [quote, calc, totalUSD, tcVal]);
+    return Number((totalUSD * tcVal).toFixed(2));
+  }, [quote, calc, totalUSD, tcVal, isEmittedToSap, isSol]);
 
   const totalFormatted = useMemo(() => {
     if (isSol) {
@@ -748,21 +753,50 @@ export function ClientQuoteSharePage() {
                   </Tr>
                 </Thead>
                 <Tbody>
-                  {products.map((p, idx) => {
+                  {(calc.normalizedProducts?.length ? calc.normalizedProducts : products).map((p, idx) => {
                     const qty = Math.max(1, Number(p.quantity ?? p.Quantity ?? 1));
                     const pCode = p.productCode || p.itemCode || p.ItemCode || p.code || "—";
                     const name = p.productName || p.name || p.description || p.sigla || "Artículo";
-                    const unitPrice = Number(p.unitPrice ?? p.price ?? p.UnitPrice ?? 0);
-                    const finalPrice = Number(p.finalPrice ?? p.discountedUnitPrice ?? unitPrice);
-                    const lineTotal = Number(p.lineTotal ?? p.totalPrice ?? qty * finalPrice);
+                    const unitConIGVUSD = Number(
+                      p.unitPriceConIGV ??
+                        Number((Number(p.finalPrice ?? p.discountedUnitPrice ?? p.unitPrice ?? p.price ?? 0) * 1.18).toFixed(2))
+                    );
+                    const solLine = isSol
+                      ? computeSolLineFromUsdLine(
+                          {
+                            unitPriceConIGV: unitConIGVUSD,
+                            quantity: qty,
+                            isTaxOnly: Boolean(p.isTaxOnly || p.taxOnly),
+                            isOutOfStock: Boolean(p.isOutOfStock || p.isAgotado),
+                            priceCurrency: p.priceCurrency,
+                            customPriceConIGVSOL: p.customPriceConIGVSOL,
+                            customPriceNeto: p.customPriceNeto,
+                            customPriceNetoSOL: p.customPriceNetoSOL,
+                            unitPriceConIGVSOL: p.unitPriceConIGVSOL,
+                            netUnitPriceSOL: p.netUnitPriceSOL,
+                            displayNetUnitSOL: p.displayNetUnitSOL,
+                            lineNetSOL: p.lineNetSOL,
+                            lineTaxSOL: p.lineTaxSOL,
+                            lineTotalConIGVSOL: p.lineTotalConIGVSOL,
+                            referentialNetSOL: p.referentialNetSOL,
+                          },
+                          tcVal
+                        )
+                      : null;
+                    const displayUnit = isSol
+                      ? solLine.unitPriceConIGVSOL
+                      : Number(p.unitPriceConIGV ?? p.finalPrice ?? p.discountedUnitPrice ?? p.unitPrice ?? p.price ?? 0);
+                    const displayLineTotal = isSol
+                      ? solLine.lineTotalConIGVSOL
+                      : Number(p.lineTotalConIGV ?? p.lineTotal ?? p.totalPrice ?? qty * displayUnit);
                     return (
                       <Tr key={idx}>
                         <Td fontSize="11px" color="gray.500">{idx + 1}</Td>
                         <Td fontSize="11.5px" fontWeight="800" color="#126C36">{qty}</Td>
                         <Td fontSize="11px" fontWeight="700">{pCode}</Td>
                         <Td fontSize="11.5px" fontWeight="700">{name}</Td>
-                        <Td fontSize="11px" isNumeric>{isSol ? `S/ ${finalPrice.toFixed(2)}` : `$ ${finalPrice.toFixed(2)}`}</Td>
-                        <Td fontSize="11.5px" fontWeight="800" color="#126C36" isNumeric>{isSol ? `S/ ${lineTotal.toFixed(2)}` : `$ ${lineTotal.toFixed(2)}`}</Td>
+                        <Td fontSize="11px" isNumeric>{isSol ? `S/ ${formatThousands(displayUnit)}` : `$${formatThousands(displayUnit)}`}</Td>
+                        <Td fontSize="11.5px" fontWeight="800" color="#126C36" isNumeric>{isSol ? `S/ ${formatThousands(displayLineTotal)}` : `$${formatThousands(displayLineTotal)}`}</Td>
                       </Tr>
                     );
                   })}

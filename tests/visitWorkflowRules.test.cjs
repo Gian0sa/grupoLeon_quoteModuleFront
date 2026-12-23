@@ -235,3 +235,215 @@ test("GPS getLocation usa vía rápida de caché fresca y corta colgados con har
   });
   await assert.rejects(() => devNoGeo.getLocation(), /GEOLOCATION_NOT_SUPPORTED/);
 });
+
+test("InAppCameraModal nunca dispara cámara nativa automática y HTML/SW usan v20 sin esperar load", () => {
+  const cameraModalSrc = fs.readFileSync(
+    path.join(root, "src/features/checkinout/components/InAppCameraModal.jsx"),
+    "utf8"
+  );
+  const uploadCardSrc = fs.readFileSync(
+    path.join(root, "src/features/checkinout/components/ImageUploadCard.jsx"),
+    "utf8"
+  );
+  const visitPageSrc = fs.readFileSync(
+    path.join(root, "src/features/checkinout/pages/VisitLogPage.jsx"),
+    "utf8"
+  );
+  const indexHtmlSrc = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  const swSrc = fs.readFileSync(path.join(root, "public/sw.js"), "utf8");
+
+  // Solo el clic explícito en "Usar cámara del celular" (USER_SELECTED_NATIVE) puede invocar onFallbackRef
+  assert.match(cameraModalSrc, /reason:\s*"USER_SELECTED_NATIVE"/);
+  assert.match(cameraModalSrc, /Usar cámara del celular/);
+  assert.match(cameraModalSrc, /autoFallbackDisabled/);
+  const fallbackInvocations = cameraModalSrc.match(/onFallbackRef\.current\?\.\(\)/g) || [];
+  assert.equal(fallbackInvocations.length, 1);
+
+  // ImageUploadCard abre InAppCameraModal cuando recibe onDirectImage y VisitLogPage siempre lo pasa
+  assert.match(uploadCardSrc, /typeof onDirectImage === "function"/);
+  assert.match(visitPageSrc, /onDirectImage=\{setDirectImage\}/);
+
+  // Registro inmediato de SW v20, guardas offline y protección CAMERA_PENDING_KEY
+  assert.match(indexHtmlSrc, /autopartes-pwa-v20-/);
+  assert.match(swSrc, /autopartes-pwa-v20-__SW_BUILD_VERSION__/);
+  assert.doesNotMatch(indexHtmlSrc, /window\.addEventListener\('load'[\s\S]*navigator\.serviceWorker\.register/);
+  assert.match(indexHtmlSrc, /isProdHtml && navigator\.onLine !== false && typeof caches !== 'undefined'/);
+
+  const updaterSrc = fs.readFileSync(path.join(root, "src/hooks/useAppUpdater.js"), "utf8");
+  assert.match(updaterSrc, /isPendingOnly = hasCameraPending \|\| \(isProtected && !allowReloadWithDraft\)/);
+});
+
+test("Service Worker v20 ejecuta fast-path offline al navegar y conserva keepCache en PURGE_ALL_CACHE", async () => {
+  const swSource = fs
+    .readFileSync(path.join(root, "public/sw.js"), "utf8")
+    .replace(/__SW_BUILD_VERSION__/g, "999999");
+
+  const listeners = new Map();
+  const storedCaches = new Map([
+    ["autopartes-pwa-v16-111", new Map([["/visitLog", { body: "OLD" }]])],
+    ["autopartes-pwa-v20-999999", new Map([["/index.html", { body: "NEW_V20_SHELL" }]])],
+  ]);
+
+  let fetchCalls = 0;
+  const mockSelf = {
+    location: { origin: "https://pruebas.autopartes.pe" },
+    navigator: { onLine: false },
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    skipWaiting() {},
+    clients: { claim() {} },
+  };
+  mockSelf.self = mockSelf;
+
+  const mockCaches = {
+    async keys() {
+      return Array.from(storedCaches.keys());
+    },
+    async delete(key) {
+      return storedCaches.delete(key);
+    },
+    async match(key) {
+      for (const cache of storedCaches.values()) {
+        if (cache.has(key)) return cache.get(key);
+      }
+      return undefined;
+    },
+    async open(name) {
+      if (!storedCaches.has(name)) storedCaches.set(name, new Map());
+      const bucket = storedCaches.get(name);
+      return {
+        async put(k, v) {
+          bucket.set(k, v);
+        },
+        async keys() {
+          return Array.from(bucket.keys());
+        },
+      };
+    },
+  };
+
+  vm.runInNewContext(swSource, {
+    self: mockSelf,
+    caches: mockCaches,
+    URL,
+    Response: class {
+      constructor(body, init = {}) {
+        this.body = body;
+        this.status = init.status || 200;
+      }
+    },
+    fetch() {
+      fetchCalls += 1;
+      return Promise.reject(new Error("NETWORK_DOWN"));
+    },
+    console,
+    setTimeout,
+    clearTimeout,
+  });
+
+  // 1) Offline navigate debe responder con /index.html sin invocar fetch ni demoras de reintento
+  let responsePromise = null;
+  listeners.get("fetch")({
+    request: {
+      method: "GET",
+      mode: "navigate",
+      url: "https://pruebas.autopartes.pe/visitLog",
+    },
+    respondWith(p) {
+      responsePromise = p;
+    },
+  });
+  const navRes = await responsePromise;
+  assert.equal(fetchCalls, 0);
+  assert.equal(navRes.body, "NEW_V20_SHELL");
+
+  // 2) PURGE_ALL_CACHE con keepCache elimina v16 pero preserva autopartes-pwa-v20-999999
+  let waitPromise = null;
+  listeners.get("message")({
+    data: { type: "PURGE_ALL_CACHE", keepCache: "autopartes-pwa-v20-999999" },
+    waitUntil(p) {
+      waitPromise = p;
+    },
+  });
+  await waitPromise;
+  assert.equal(storedCaches.has("autopartes-pwa-v16-111"), false);
+  assert.equal(storedCaches.has("autopartes-pwa-v20-999999"), true);
+});
+
+test("index.html transformado por Vite Build activa pre-boot gate y registra /sw.js?v=<buildTime>", () => {
+  const rawHtml = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  const buildId = "1797969999999";
+  const builtHtml = rawHtml.replace(/__HTML_BUILD_TIME__/g, buildId);
+  const inlineScripts = [...builtHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.equal(inlineScripts.length, 3);
+
+  const metaEl = { getAttribute: (name) => (name === "content" ? buildId : null) };
+  const loaderEl = { style: {}, parentNode: { removeChild() {} } };
+  const textEl = { textContent: "" };
+  const versionFetchUrls = [];
+  const registeredSw = [];
+
+  const mockWindow = {
+    location: { href: "https://pruebas.autopartes.pe/visitLog", replace() {}, reload() {} },
+    history: { replaceState() {} },
+    addEventListener() {},
+    dispatchEvent() {},
+  };
+  mockWindow.window = mockWindow;
+
+  const mockDocument = {
+    visibilityState: "visible",
+    getElementById: (id) =>
+      id === "autopartes-boot-loader" ? loaderEl : id === "autopartes-boot-text" ? textEl : null,
+    querySelector: (sel) => (sel === 'meta[name="app-build-time"]' ? metaEl : null),
+    addEventListener() {},
+  };
+
+  const mockNavigator = {
+    onLine: true,
+    serviceWorker: {
+      controller: null,
+      addEventListener() {},
+      getRegistrations: async () => [],
+      register: async (url, opts) => {
+        registeredSw.push({ url, opts });
+        return { waiting: null, addEventListener() {}, update: async () => {} };
+      },
+    },
+  };
+
+  const sandbox = {
+    window: mockWindow,
+    document: mockDocument,
+    navigator: mockNavigator,
+    sessionStorage: createStorage(),
+    localStorage: createStorage(),
+    caches: { keys: async () => [], delete: async () => true },
+    URL,
+    CustomEvent: function CustomEvent(type, init) {
+      this.type = type;
+      this.detail = init?.detail;
+    },
+    Event: function Event(type) {
+      this.type = type;
+    },
+    fetch: async (url) => {
+      versionFetchUrls.push(url);
+      return { ok: true, json: async () => ({ buildTime: buildId }) };
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+  };
+
+  // Ejecutar bloque 1 (pre-boot gate) y bloque 3 (SW registration)
+  vm.runInNewContext(inlineScripts[0], sandbox);
+  vm.runInNewContext(inlineScripts[2], sandbox);
+
+  assert.equal(versionFetchUrls.length, 1);
+  assert.match(versionFetchUrls[0], /^\/version\.json\?t=\d+$/);
+  assert.equal(registeredSw.length, 1);
+  assert.equal(registeredSw[0].url, `/sw.js?v=${buildId}`);
+  assert.equal(registeredSw[0].opts.updateViaCache, "none");
+});

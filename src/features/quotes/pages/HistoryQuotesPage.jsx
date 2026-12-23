@@ -15,18 +15,11 @@ import { ProductPromotionsModal } from "../components/ProductPromotionsModal";
 import { SapQuoteDocumentModal } from "../components/SapQuoteDocumentModal";
 import { SapEnvironmentBadge } from "../components/SapEnvironmentBadge";
 import { QuoteApprovalPage } from "./QuoteApprovalPage";
+import { formatMoneyByCurrency } from "../../../shared/utils/quoteCurrency";
 import { format } from "date-fns";
 import { es } from "date-fns/locale";
 
-const money = (val, currency = "USD") => {
-  const num = Number(val || 0);
-  return num.toLocaleString("en-US", {
-    style: "currency",
-    currency: currency === "PEN" ? "PEN" : "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-};
+const money = (val, currency = "USD") => formatMoneyByCurrency(val, currency);
 
 export function HistoryQuotesPage() {
   const navigate = useNavigate();

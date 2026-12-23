@@ -74,7 +74,7 @@
         var loaderText = document.getElementById('autopartes-boot-text');
         var meta = document.querySelector('meta[name="app-build-time"]');
         var htmlBuild = meta ? String(meta.getAttribute('content') || '') : '';
-        var isProdBuild = Boolean(htmlBuild && htmlBuild !== '__HTML_BUILD_TIME__');
+        var isProdBuild = /^\d{10,}$/.test(htmlBuild);
 
         function hideLoader() {
           if (loader && loader.parentNode) {
@@ -111,13 +111,27 @@
           if (resolved) return;
           resolved = true;
           hideLoader();
-        }, 1200);
+        }, 2200);
 
-        fetch('/version.json?t=' + Date.now(), {
-          cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
-        })
-          .then(function (r) { return r && r.ok ? r.json() : null; })
+        function fetchVersionWithRetry(attempt) {
+          return fetch('/version.json?t=' + Date.now(), {
+            cache: 'no-store',
+            headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
+          })
+            .then(function (r) {
+              if (!r || !r.ok) throw new Error('VERSION_HTTP_ERROR');
+              return r.json();
+            })
+            .catch(function (err) {
+              if (resolved || attempt >= 1) throw err;
+              if (typeof navigator !== 'undefined' && navigator.onLine === false) throw err;
+              return new Promise(function (resolve) { setTimeout(resolve, 350); }).then(function () {
+                return fetchVersionWithRetry(attempt + 1);
+              });
+            });
+        }
+
+        fetchVersionWithRetry(0)
           .then(function (data) {
             if (resolved) return;
             var remoteBuild = data && data.buildTime ? String(data.buildTime) : '';
@@ -132,7 +146,7 @@
               } catch (_) {}
 
               var purgeAll = Promise.resolve();
-              if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+              if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
                 purgeAll = navigator.serviceWorker.getRegistrations().then(function (regs) {
                   return Promise.all(regs.map(function (reg) {
                     if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
@@ -252,6 +266,48 @@
       if ('serviceWorker' in navigator) {
         var swRefreshing = false;
         var hadSwController = Boolean(navigator.serviceWorker.controller);
+        var metaTag = document.querySelector('meta[name="app-build-time"]');
+        var currentHtmlBuild = metaTag ? String(metaTag.getAttribute('content') || '') : '';
+        var isProdHtml = /^\d{10,}$/.test(currentHtmlBuild);
+        var expectedCacheName = isProdHtml ? ('autopartes-pwa-v20-' + currentHtmlBuild) : '';
+        var expectedVersionToken = isProdHtml ? ('v=' + encodeURIComponent(currentHtmlBuild)) : '';
+        var swRegisterUrl = isProdHtml ? ('/sw.js?' + expectedVersionToken) : '/sw.js';
+
+        // Purgar cualquier caché antigua (ej. v16/v17/v18/v19 de deploys anteriores) en CADA carga online,
+        // incluso si el usuario hizo Pull-to-Refresh, para que al cerrar y reabrir Chrome jamás
+        // sobreviva una versión vieja de index.html. Offline no se borra caché para conservar el fallback.
+        if (isProdHtml && navigator.onLine !== false && typeof caches !== 'undefined' && caches.keys) {
+          caches.keys().then(function (keys) {
+            return Promise.all(
+              keys
+                .filter(function (k) { return k !== expectedCacheName; })
+                .map(function (k) { return caches.delete(k).catch(function () {}); })
+            );
+          }).catch(function () {});
+        }
+
+        // Autocuración inmediata de registros SW legados (sin ?v=<buildActual>),
+        // sin esperar a window.load ni depender de la pestaña activa única en Chrome Android.
+        if (isProdHtml && navigator.serviceWorker.getRegistrations) {
+          navigator.serviceWorker.getRegistrations().then(function (regs) {
+            regs.forEach(function (reg) {
+              var activeUrl = reg && reg.active ? String(reg.active.scriptURL || '') : '';
+              var waitingUrl = reg && reg.waiting ? String(reg.waiting.scriptURL || '') : '';
+              if (activeUrl && activeUrl.indexOf(expectedVersionToken) === -1) {
+                if (navigator.onLine !== false) {
+                  try {
+                    reg.active.postMessage({ type: 'PURGE_ALL_CACHE', keepCache: expectedCacheName });
+                  } catch (_) {}
+                  reg.update().catch(function () {});
+                }
+              }
+              if (waitingUrl) {
+                try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (_) {}
+              }
+            });
+          }).catch(function () {});
+        }
+
         navigator.serviceWorker.addEventListener('controllerchange', function () {
           if (!hadSwController || swRefreshing) return;
           if (navigator.onLine === false) return;
@@ -270,24 +326,39 @@
           }
         });
 
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((registration) => {
-            var lastSwCheck = Date.now();
-            var checkSwUpdate = function () {
-              if (navigator.onLine === false) return;
-              var now = Date.now();
-              if (now - lastSwCheck < 60 * 1000) return;
-              lastSwCheck = now;
-              registration.update().catch(function () {});
-            };
-            setInterval(checkSwUpdate, 15 * 60 * 1000);
-            document.addEventListener('visibilitychange', function () {
-              if (document.visibilityState === 'visible') {
-                checkSwUpdate();
+        // Registrar de inmediato (sin esperar window.load) para evitar que cerrar Chrome rápido
+        // en Redmi/MIUI deje instalado un Service Worker anterior.
+        navigator.serviceWorker.register(swRegisterUrl, { updateViaCache: 'none' }).then(function (registration) {
+          if (registration.waiting) {
+            registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+          registration.addEventListener('updatefound', function () {
+            var newWorker = registration.installing;
+            if (!newWorker) return;
+            newWorker.addEventListener('statechange', function () {
+              if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                newWorker.postMessage({ type: 'SKIP_WAITING' });
               }
             });
-          }).catch(() => {});
-        });
+          });
+          var lastSwCheck = Date.now();
+          var checkSwUpdate = function (force) {
+            if (navigator.onLine === false) return;
+            var now = Date.now();
+            if (!force && now - lastSwCheck < 60 * 1000) return;
+            lastSwCheck = now;
+            registration.update().catch(function () {});
+          };
+          setInterval(function () { checkSwUpdate(false); }, 15 * 60 * 1000);
+          document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible') {
+              checkSwUpdate(false);
+            }
+          });
+          window.addEventListener('online', function () {
+            checkSwUpdate(true);
+          });
+        }).catch(function () {});
       }
     </script>
   </body>

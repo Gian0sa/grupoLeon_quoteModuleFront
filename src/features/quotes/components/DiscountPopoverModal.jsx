@@ -15,8 +15,10 @@ import {
   VStack,
   HStack,
 } from "@chakra-ui/react";
-import { Plus, Minus, Tag } from "lucide-react";
+import { Plus, Minus, Tag, Eye, EyeOff, Pencil } from "lucide-react";
 import { formatThousands } from "../../../shared/utils/quoteCalculator";
+import { normalizeCurrency } from "../../../shared/utils/quoteCurrency";
+import { useHasAccess } from "../../../shared/utils/permissions";
 import {
   isSpecialAgreementItem,
   resolveSpecialDiscountPct,
@@ -32,9 +34,36 @@ export const MAX_DISCOUNT_CEILING = 55.0;        // Tope regular base (55.0%)
 export const VOLUME_MIN_QUANTITY = 100;          // Cantidad referencial para mayoreo (>100 uds)
 export const TAX_RATE = 0.18;                     // Tasa oficial de IGV (18%)
 
-export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, specialPricesMap = {}, client = null }) {
+export function DiscountPopoverModal({
+  isOpen,
+  onClose,
+  item,
+  onApplyDiscount,
+  specialPricesMap = {},
+  client = null,
+  currency = "USD",
+  rateMultiplier = 1,
+}) {
   const [currentDisc, setCurrentDisc] = useState(0);
-  const [priceInputStr, setPriceInputStr] = useState("0.00");
+  const [conIgvInputStr, setConIgvInputStr] = useState("0.00");
+  const [netoInputStr, setNetoInputStr] = useState("0.00");
+  const [priceMode, setPriceMode] = useState("CON_IGV"); // "CON_IGV" | "NETO"
+  const [showNetoEditor, setShowNetoEditor] = useState(false);
+  const hasAccess = useHasAccess();
+  // Permiso granular en Cotizaciones para mostrar y editar Precio Unitario Neto (OC sin IGV)
+  const canEditNetPrice = hasAccess("PUT:/quotes/net-price");
+  const isNetoMode = priceMode === "NETO";
+  const isNetoEditorVisible = canEditNetPrice && showNetoEditor;
+
+  const isSol = normalizeCurrency(currency) === "SOL";
+  const effectiveRate = isSol ? (Number(rateMultiplier) > 1 ? Number(rateMultiplier) : 3.45) : 1;
+  const sym = isSol ? "S/ " : "$";
+  const code = isSol ? "SOL" : "USD";
+  const toDisplayPrice = (usdVal) => Number((Number(usdVal || 0) * effectiveRate).toFixed(2));
+  const toUsdPrice = (dispVal) =>
+    isSol
+      ? Number((Number(dispVal || 0) / effectiveRate).toFixed(6))
+      : Number(Number(dispVal || 0).toFixed(2));
 
   const itemCode = item?.code || item?.productCode || item?.itemCode || item?.id || "";
   const spItem = (specialPricesMap && (specialPricesMap[itemCode] || specialPricesMap[item?.id] || specialPricesMap[item?.code])) || null;
@@ -124,12 +153,27 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
     : (hasPromo && promoPriceConIGVFixed > 0
         ? Number((promoPriceConIGVFixed / (1 + TAX_RATE)).toFixed(2))
         : Number((basePrice * (1 - applicableCeiling / 100)).toFixed(2)));
-  const computedFloorConIGV = Number((priceFloorSinIGV * (1 + TAX_RATE)).toFixed(2));
   const priceFloorConIGV = isSpecial && effectiveSpecialPriceConIGV > 0
     ? effectiveSpecialPriceConIGV
     : (hasPromo && promoPriceConIGVFixed > 0
         ? promoPriceConIGVFixed
-        : computedFloorConIGV);
+        : Number((priceFloorSinIGV * (1 + TAX_RATE)).toFixed(2)));
+
+  // Precios límite en moneda de visualización (USD o SOL)
+  const displayBasePrice = toDisplayPrice(basePrice);
+  const displayBasePriceConIGV = toDisplayPrice(basePriceConIGV);
+  const displayPriceWithBaseConIGV = toDisplayPrice(priceWithBaseConIGV);
+  const displayPriceCeilingConIGV = toDisplayPrice(priceCeilingConIGV);
+  const displayPriceFloorConIGV = toDisplayPrice(priceFloorConIGV);
+
+  // Precios límite en modo Neto (OC) sin IGV
+  const displayPriceWithBaseNeto = Number((displayPriceWithBaseConIGV / (1 + TAX_RATE)).toFixed(2));
+  const displayPriceCeilingNeto = Number((displayPriceCeilingConIGV / (1 + TAX_RATE)).toFixed(2));
+  const displayPriceFloorNeto = Number((displayPriceFloorConIGV / (1 + TAX_RATE)).toFixed(2));
+
+  const activeBasePriceDisp = isNetoMode ? displayPriceWithBaseNeto : displayPriceWithBaseConIGV;
+  const activeCeilingDisp = isNetoMode ? displayPriceCeilingNeto : displayPriceCeilingConIGV;
+  const activeFloorDisp = isNetoMode ? displayPriceFloorNeto : displayPriceFloorConIGV;
 
   // Límites de ajuste de descuento adicional:
   // En artículos de convenio, maxAllowedAddDisc es 0 porque NO se permite superar el descuento pactado en SAP
@@ -140,64 +184,160 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
     if (item && isOpen) {
       const existingAddDisc = Math.min(maxAllowedAddDisc, Math.max(minAllowedAddDisc, Number(Number(item.lineDiscount || 0).toFixed(2))));
       setCurrentDisc(existingAddDisc);
+
+      const hasSavedNetoSOL = isSol && Number(item.customPriceNetoSOL) > 0;
+      const hasSavedNetoUSD = Number(item.customPriceNeto) > 0;
+      if (hasSavedNetoSOL || hasSavedNetoUSD) {
+        setPriceMode("NETO");
+        setShowNetoEditor(canEditNetPrice);
+        const initNeto = hasSavedNetoSOL
+          ? Number(item.customPriceNetoSOL)
+          : (isSol
+              ? Number((Number(item.customPriceNeto) * effectiveRate).toFixed(2))
+              : Number(Number(item.customPriceNeto).toFixed(2)));
+        setNetoInputStr(initNeto.toFixed(2));
+        setConIgvInputStr(Number((initNeto * (1 + TAX_RATE)).toFixed(2)).toFixed(2));
+        return;
+      }
+
+      setPriceMode("CON_IGV");
+      setShowNetoEditor(false);
+      if (isSol && item.customPriceConIGVSOL && Number(item.customPriceConIGVSOL) > 0) {
+        const initSolConIgv = Number(item.customPriceConIGVSOL);
+        setConIgvInputStr(initSolConIgv.toFixed(2));
+        setNetoInputStr(Number((initSolConIgv / (1 + TAX_RATE)).toFixed(2)).toFixed(2));
+        return;
+      }
+      let initialUsdConIGV = 0;
       if (item.customPriceConIGV && Number(item.customPriceConIGV) > 0) {
-        setPriceInputStr(Number(item.customPriceConIGV).toFixed(2));
+        initialUsdConIGV = Number(item.customPriceConIGV);
       } else if (isSpecial && effectiveSpecialPriceConIGV > 0 && (!existingAddDisc || existingAddDisc === 0)) {
-        setPriceInputStr(Number(effectiveSpecialPriceConIGV).toFixed(2));
+        initialUsdConIGV = Number(effectiveSpecialPriceConIGV);
       } else if (promoPriceConIGVFixed && (!existingAddDisc || existingAddDisc === 0)) {
-        setPriceInputStr(promoPriceConIGVFixed.toFixed(2));
+        initialUsdConIGV = Number(promoPriceConIGVFixed);
       } else {
         const effectiveNetPrice = Number((basePrice * (1 - (baseFixedDisc + existingAddDisc) / 100)).toFixed(4));
-        setPriceInputStr((effectiveNetPrice * (1 + TAX_RATE)).toFixed(2));
+        initialUsdConIGV = Number((effectiveNetPrice * (1 + TAX_RATE)).toFixed(2));
       }
+      const initDispConIgv = Number((initialUsdConIGV * effectiveRate).toFixed(2));
+      setConIgvInputStr(initDispConIgv.toFixed(2));
+      setNetoInputStr(Number((initDispConIgv / (1 + TAX_RATE)).toFixed(2)).toFixed(2));
     }
-  }, [item, isOpen, basePrice, baseFixedDisc, maxAllowedAddDisc, minAllowedAddDisc, isSpecial, effectiveSpecialPriceConIGV, promoPriceConIGVFixed]);
+  }, [item, isOpen, basePrice, baseFixedDisc, maxAllowedAddDisc, minAllowedAddDisc, isSpecial, effectiveSpecialPriceConIGV, promoPriceConIGVFixed, effectiveRate, isSol, canEditNetPrice]);
 
   if (!item) return null;
 
-  // Precio con IGV activo en el modal:
-  const parsedInputPrice = parseFloat(priceInputStr);
-  const hasValidInputPrice = !isNaN(parsedInputPrice) && parsedInputPrice > 0;
+  // Precios activos en ambos inputs sincronizados (en moneda de visualización: USD o SOL):
+  const parsedConIgvInput = parseFloat(conIgvInputStr);
+  const hasValidConIgvInput = !isNaN(parsedConIgvInput) && parsedConIgvInput > 0;
+  const parsedNetoInput = parseFloat(netoInputStr);
+  const hasValidNetoInput = !isNaN(parsedNetoInput) && parsedNetoInput > 0;
 
-  // Desglose oficial de Neto e IGV con regla de simulación 18% SUNAT / SAP B1 con hasta 6 decimales
-  const rawUnitPriceConIGV = hasValidInputPrice
-    ? Number(parsedInputPrice.toFixed(2))
-    : Number(((basePrice * (1 - (baseFixedDisc + currentDisc) / 100)) * (1 + TAX_RATE)).toFixed(2));
+  // En modo NETO (OC): el usuario edita el precio unitario neto exacto a 2 decimales
+  const displayFinalNetUnit = isNetoMode
+    ? (hasValidNetoInput ? Number(parsedNetoInput.toFixed(2)) : displayPriceWithBaseNeto)
+    : (hasValidNetoInput ? Number(parsedNetoInput.toFixed(2)) : Number((displayPriceWithBaseConIGV / (1 + TAX_RATE)).toFixed(2)));
+  const displayNetLineTotal = isNetoMode ? Number((displayFinalNetUnit * qty).toFixed(2)) : 0;
+  const displayNetLineTax = isNetoMode ? Number((displayNetLineTotal * TAX_RATE).toFixed(2)) : 0;
+  const displayNetLineGross = isNetoMode ? Number((displayNetLineTotal + displayNetLineTax).toFixed(2)) : 0;
+  const displayRefUnitConIGVExact = isNetoMode ? Number((displayFinalNetUnit * (1 + TAX_RATE)).toFixed(3)) : 0;
 
-  // Base neta unitaria (hasta 6 decimales): 98.50 / 1.18 = 83.474576
-  const finalUnitPriceSinIGV = Number((rawUnitPriceConIGV / (1 + TAX_RATE)).toFixed(6));
-  // IGV oficial SAP (18%) con precisión:
-  const calculatedTax = Number((finalUnitPriceSinIGV * TAX_RATE).toFixed(6));
-  // Total oficial con IGV que respeta el monto exacto ingresado:
-  const finalUnitPriceConIGV = hasValidInputPrice
-    ? rawUnitPriceConIGV
-    : Number((finalUnitPriceSinIGV * (1 + TAX_RATE)).toFixed(2));
-  const finalLineTotalConIGV = Number((finalUnitPriceConIGV * qty).toFixed(2));
+  // Precio unitario con IGV en la moneda mostrada en el modal
+  const displayFinalUnitPriceConIGV = isNetoMode
+    ? Number((displayFinalNetUnit * (1 + TAX_RATE)).toFixed(2))
+    : (hasValidConIgvInput
+        ? Number(parsedConIgvInput.toFixed(2))
+        : toDisplayPrice((basePrice * (1 - (baseFixedDisc + currentDisc) / 100)) * (1 + TAX_RATE)));
 
-  // Descuento total equivalente según el precio objetivo con IGV (usando neto SAP a 2 decimales):
-  const netTarget = roundSapNetUnitPrice(finalUnitPriceConIGV / (1 + TAX_RATE));
+  // Desglose oficial en moneda activa
+  const displayFinalUnitPriceSinIGV = isNetoMode
+    ? displayFinalNetUnit
+    : Number((displayFinalUnitPriceConIGV / (1 + TAX_RATE)).toFixed(6));
+  const displayCalculatedTax = isNetoMode
+    ? Number((displayFinalNetUnit * TAX_RATE).toFixed(6))
+    : Number((displayFinalUnitPriceSinIGV * TAX_RATE).toFixed(6));
+  const displayFinalLineTotalConIGV = isNetoMode
+    ? displayNetLineGross
+    : Number((displayFinalUnitPriceConIGV * qty).toFixed(2));
+
+  // Equivalente canónico en USD para reglas de negocio y persistencia en el store:
+  const finalUnitPriceConIGV = isNetoMode
+    ? (isSol
+        ? Number(((displayFinalNetUnit / effectiveRate) * (1 + TAX_RATE)).toFixed(6))
+        : Number((displayFinalNetUnit * (1 + TAX_RATE)).toFixed(6)))
+    : (isSol
+        ? (Math.abs(displayFinalUnitPriceConIGV - displayPriceWithBaseConIGV) < 0.005
+            ? priceWithBaseConIGV
+            : toUsdPrice(displayFinalUnitPriceConIGV))
+        : displayFinalUnitPriceConIGV);
+
+  // Descuento total equivalente según el precio objetivo (c/IGV o Neto OC):
+  const netTarget = isNetoMode
+    ? (isSol ? Number((displayFinalNetUnit / effectiveRate).toFixed(6)) : displayFinalNetUnit)
+    : roundSapNetUnitPrice(finalUnitPriceConIGV / (1 + TAX_RATE));
   const rawTotalDisc = basePrice > 0 ? ((basePrice - netTarget) / basePrice) * 100 : 0;
   const effectiveTotalDiscPct = Number(Math.max(0, Math.min(applicableCeiling, rawTotalDisc)).toFixed(2));
 
-  const isExceedingCeiling = priceFloorConIGV > 0
-    ? (finalUnitPriceConIGV < priceFloorConIGV - 0.005)
-    : (rawTotalDisc > applicableCeiling + 0.01);
+  const isExceedingCeiling = isNetoMode
+    ? (displayPriceFloorNeto > 0
+        ? (displayFinalNetUnit < displayPriceFloorNeto - 0.005)
+        : (rawTotalDisc > applicableCeiling + 0.01))
+    : (displayPriceFloorConIGV > 0
+        ? (displayFinalUnitPriceConIGV < displayPriceFloorConIGV - 0.005)
+        : (rawTotalDisc > applicableCeiling + 0.01));
   const isVolumeDiscount = isEligibleForVolume && effectiveTotalDiscPct > APPROVAL_DISCOUNT_THRESHOLD + 0.01;
   const isDiscountAboveThreshold = effectiveTotalDiscPct > APPROVAL_DISCOUNT_THRESHOLD + 0.009;
-  const isPriceDiscounted = finalUnitPriceConIGV < priceWithBaseConIGV - 0.009;
-  const isPriceHigher = finalUnitPriceConIGV > priceWithBaseConIGV + 0.009;
-  // Para convenios oficiales OSPP pactados en SAP B1, el precio de convenio acordado (ej. 59.35%)
-  // ya cuenta con autorización comercial. Solo requiere aprobación si se rebaja AÚN MÁS allá del convenio.
+  const activeCurrentDispVal = isNetoMode ? displayFinalNetUnit : displayFinalUnitPriceConIGV;
+  const isPriceDiscounted = activeCurrentDispVal < activeBasePriceDisp - 0.009;
+  const isPriceHigher = activeCurrentDispVal > activeBasePriceDisp + 0.009;
+  // Para convenios oficiales OSPP pactados en SAP B1, no requiere aprobación si cumple piso.
   const requiresApproval = isSpecial
     ? (finalUnitPriceConIGV < (specialPriceConIGV || priceWithBaseConIGV) - 0.05)
     : (isDiscountAboveThreshold || isVolumeDiscount);
 
-  // Manejo de escritura en el input de precio con IGV
-  const handlePriceInputChange = (e) => {
-    let valStr = e.target.value.replace(/,/g, ".");
+  const updateDiscFromDispValue = (valNum, modeOverride = priceMode) => {
+    const modeIsNeto = modeOverride === "NETO";
+    const ceil = modeIsNeto ? displayPriceCeilingNeto : displayPriceCeilingConIGV;
+    if (valNum >= ceil) {
+      setCurrentDisc(minAllowedAddDisc);
+      return;
+    }
+    if (basePrice > 0) {
+      const usdVal = toUsdPrice(valNum);
+      const computedNetTarget = modeIsNeto
+        ? usdVal
+        : roundSapNetUnitPrice(usdVal / (1 + TAX_RATE));
+      const calculatedTotalDisc = ((basePrice - computedNetTarget) / basePrice) * 100;
+      const rawAddDisc = calculatedTotalDisc - baseFixedDisc;
+      const clampedAddDisc = Math.max(minAllowedAddDisc, Math.min(maxAllowedAddDisc, Number(rawAddDisc.toFixed(4))));
+      setCurrentDisc(clampedAddDisc);
+    }
+  };
+
+  const applySyncedPrice = (nextVal, targetMode) => {
+    const exactPrice = Number(nextVal.toFixed(2));
+    setPriceMode(targetMode);
+    if (targetMode === "NETO") {
+      setNetoInputStr(exactPrice.toFixed(2));
+      setConIgvInputStr(Number((exactPrice * (1 + TAX_RATE)).toFixed(2)).toFixed(2));
+    } else {
+      setConIgvInputStr(exactPrice.toFixed(2));
+      setNetoInputStr(Number((exactPrice / (1 + TAX_RATE)).toFixed(2)).toFixed(2));
+      if (Math.abs(exactPrice - displayPriceWithBaseConIGV) < 0.005) {
+        setCurrentDisc(0);
+        return;
+      }
+    }
+    updateDiscFromDispValue(exactPrice, targetMode);
+  };
+
+  // Manejo de escritura directa en el input de Precio c/IGV (sincroniza Neto en vivo)
+  const handleConIgvInputChange = (e) => {
+    const valStr = e.target.value.replace(/,/g, ".");
     if (!/^[0-9]*\.?[0-9]*$/.test(valStr)) return;
 
-    setPriceInputStr(valStr);
+    setPriceMode("CON_IGV");
+    setConIgvInputStr(valStr);
 
     if (valStr === "" || valStr === ".") {
       setCurrentDisc(0);
@@ -207,104 +347,119 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
     const valNum = parseFloat(valStr);
     if (isNaN(valNum)) return;
 
-    if (valNum >= priceCeilingConIGV) {
-      setCurrentDisc(minAllowedAddDisc);
-      return;
-    }
-
-    if (basePrice > 0) {
-      const netTarget = roundSapNetUnitPrice(valNum / (1 + TAX_RATE));
-      const calculatedTotalDisc = ((basePrice - netTarget) / basePrice) * 100;
-      const rawAddDisc = calculatedTotalDisc - baseFixedDisc;
-      const clampedAddDisc = Math.max(minAllowedAddDisc, Math.min(maxAllowedAddDisc, Number(rawAddDisc.toFixed(4))));
-      setCurrentDisc(clampedAddDisc);
-    }
+    setNetoInputStr(Number((valNum / (1 + TAX_RATE)).toFixed(2)).toFixed(2));
+    updateDiscFromDispValue(valNum, "CON_IGV");
   };
 
-  // Al salir del input, redondear a 2 decimales limpios y aplicar límites con IGV
-  const handlePriceBlur = () => {
-    if (priceInputStr === "" || priceInputStr === ".") {
-      setPriceInputStr(priceWithBaseConIGV.toFixed(2));
+  const handleConIgvBlur = () => {
+    const rawNum = parseFloat(conIgvInputStr);
+    if (conIgvInputStr === "" || conIgvInputStr === "." || isNaN(rawNum) || rawNum <= 0) {
+      applySyncedPrice(displayPriceWithBaseConIGV, "CON_IGV");
+      return;
+    }
+    let valNum = rawNum;
+    if (valNum < displayPriceFloorConIGV - 0.005) {
+      valNum = displayPriceFloorConIGV;
+    } else if (valNum > displayPriceCeilingConIGV) {
+      valNum = displayPriceCeilingConIGV;
+    }
+    applySyncedPrice(valNum, "CON_IGV");
+  };
+
+  // Manejo de escritura directa en el input de Precio Neto (OC) (sincroniza c/IGV en vivo)
+  const handleNetoInputChange = (e) => {
+    const valStr = e.target.value.replace(/,/g, ".");
+    if (!/^[0-9]*\.?[0-9]*$/.test(valStr)) return;
+
+    setPriceMode("NETO");
+    setNetoInputStr(valStr);
+
+    if (valStr === "" || valStr === ".") {
       setCurrentDisc(0);
       return;
     }
 
-    let valNum = parseFloat(priceInputStr);
-    if (isNaN(valNum) || valNum <= 0) {
-      setPriceInputStr(priceWithBaseConIGV.toFixed(2));
-      setCurrentDisc(0);
+    const valNum = parseFloat(valStr);
+    if (isNaN(valNum)) return;
+
+    setConIgvInputStr(Number((valNum * (1 + TAX_RATE)).toFixed(2)).toFixed(2));
+    updateDiscFromDispValue(valNum, "NETO");
+  };
+
+  const handleNetoBlur = () => {
+    const rawNum = parseFloat(netoInputStr);
+    if (netoInputStr === "" || netoInputStr === "." || isNaN(rawNum) || rawNum <= 0) {
+      applySyncedPrice(displayPriceWithBaseNeto, "NETO");
       return;
     }
-
-    if (valNum < priceFloorConIGV - 0.005) {
-      valNum = priceFloorConIGV;
-    } else if (valNum > priceCeilingConIGV) {
-      valNum = priceCeilingConIGV;
+    let valNum = rawNum;
+    if (valNum < displayPriceFloorNeto - 0.005) {
+      valNum = displayPriceFloorNeto;
+    } else if (valNum > displayPriceCeilingNeto) {
+      valNum = displayPriceCeilingNeto;
     }
-
-    // Mantener el precio ingresado a 2 decimales exactos sin recortar el cálculo del neto:
-    const exactPrice = Number(valNum.toFixed(2));
-    setPriceInputStr(exactPrice.toFixed(2));
-
-    if (basePrice > 0) {
-      const netTarget = roundSapNetUnitPrice(exactPrice / (1 + TAX_RATE));
-      const calculatedTotalDisc = ((basePrice - netTarget) / basePrice) * 100;
-      const rawAddDisc = calculatedTotalDisc - baseFixedDisc;
-      const clampedAddDisc = Math.max(minAllowedAddDisc, Math.min(maxAllowedAddDisc, Number(rawAddDisc.toFixed(4))));
-      setCurrentDisc(clampedAddDisc);
-    }
+    applySyncedPrice(valNum, "NETO");
   };
 
-  // Botones Stepper [-] y [+] ($0.05 por clic sobre precio con IGV, aterrizando exacto en el precio sugerido)
-  const applyTargetPriceValue = (nextVal) => {
-    const exactPrice = Number(nextVal.toFixed(2));
-    setPriceInputStr(exactPrice.toFixed(2));
-    if (Math.abs(exactPrice - priceWithBaseConIGV) < 0.005) {
-      setCurrentDisc(0);
-      return;
+  // Steppers independientes [-] y [+] para ambos campos (0.05 en c/IGV, 0.01 en Neto OC)
+  const handleConIgvStepDown = () => {
+    const currentVal = parseFloat(conIgvInputStr) || displayPriceWithBaseConIGV;
+    const nextRaw = Number((Math.round((currentVal - 0.05) * 20) / 20).toFixed(2));
+    let nextVal = Math.max(displayPriceFloorConIGV, nextRaw);
+    if (currentVal > displayPriceWithBaseConIGV + 0.005 && nextVal < displayPriceWithBaseConIGV - 0.001 && displayPriceWithBaseConIGV >= displayPriceFloorConIGV - 0.005) {
+      nextVal = displayPriceWithBaseConIGV;
     }
-    if (basePrice > 0) {
-      const netTarget = roundSapNetUnitPrice(exactPrice / (1 + TAX_RATE));
-      const calculatedTotalDisc = ((basePrice - netTarget) / basePrice) * 100;
-      const rawAddDisc = calculatedTotalDisc - baseFixedDisc;
-      const clampedAddDisc = Math.max(minAllowedAddDisc, Math.min(maxAllowedAddDisc, Number(rawAddDisc.toFixed(4))));
-      setCurrentDisc(clampedAddDisc);
-    }
+    applySyncedPrice(nextVal, "CON_IGV");
   };
 
-  const handleStepDown = () => {
-    const currentVal = parseFloat(priceInputStr) || priceWithBaseConIGV;
-    const roundedStep = Math.round((currentVal - 0.05) * 20) / 20;
-    let nextVal = Math.max(priceFloorConIGV, Number(roundedStep.toFixed(2)));
-    // Si al bajar cruzaría o saltaría el precio sugerido exacto (ej. 13.70 -> 13.65 saltándose 13.68), detenerse en 13.68
-    if (currentVal > priceWithBaseConIGV + 0.005 && nextVal < priceWithBaseConIGV - 0.001 && priceWithBaseConIGV >= priceFloorConIGV - 0.005) {
-      nextVal = priceWithBaseConIGV;
+  const handleConIgvStepUp = () => {
+    const currentVal = parseFloat(conIgvInputStr) || displayPriceWithBaseConIGV;
+    const nextRaw = Number((Math.round((currentVal + 0.05) * 20) / 20).toFixed(2));
+    let nextVal = Math.min(displayPriceCeilingConIGV, nextRaw);
+    if (currentVal < displayPriceWithBaseConIGV - 0.005 && nextVal > displayPriceWithBaseConIGV + 0.001 && displayPriceWithBaseConIGV <= displayPriceCeilingConIGV + 0.005) {
+      nextVal = displayPriceWithBaseConIGV;
     }
-    applyTargetPriceValue(nextVal);
+    applySyncedPrice(nextVal, "CON_IGV");
   };
 
-  const handleStepUp = () => {
-    const currentVal = parseFloat(priceInputStr) || priceWithBaseConIGV;
-    const roundedStep = Math.round((currentVal + 0.05) * 20) / 20;
-    let nextVal = Math.min(priceCeilingConIGV, Number(roundedStep.toFixed(2)));
-    // Si al subir cruzaría el precio sugerido exacto, detenerse exactamente en el sugerido
-    if (currentVal < priceWithBaseConIGV - 0.005 && nextVal > priceWithBaseConIGV + 0.001 && priceWithBaseConIGV <= priceCeilingConIGV + 0.005) {
-      nextVal = priceWithBaseConIGV;
-    }
-    applyTargetPriceValue(nextVal);
+  const handleNetoStepDown = () => {
+    const currentVal = parseFloat(netoInputStr) || displayPriceWithBaseNeto;
+    const nextVal = Math.max(displayPriceFloorNeto, Number((currentVal - 0.01).toFixed(2)));
+    applySyncedPrice(nextVal, "NETO");
+  };
+
+  const handleNetoStepUp = () => {
+    const currentVal = parseFloat(netoInputStr) || displayPriceWithBaseNeto;
+    const nextVal = Math.min(displayPriceCeilingNeto, Number((currentVal + 0.01).toFixed(2)));
+    applySyncedPrice(nextVal, "NETO");
   };
 
   const handleConfirm = () => {
-    if (isExceedingCeiling || (priceFloorConIGV > 0 && finalUnitPriceConIGV < priceFloorConIGV - 0.005)) {
+    if (isExceedingCeiling || (activeFloorDisp > 0 && activeCurrentDispVal < activeFloorDisp - 0.005)) {
       return;
     }
     const targetKey = item.id || item.productCode || item.code || item.itemCode;
     if (onApplyDiscount && targetKey) {
-      if (Math.abs(finalUnitPriceConIGV - priceWithBaseConIGV) < 0.005) {
-        onApplyDiscount(targetKey, 0, null);
+      if (isNetoMode) {
+        const cleanDisc = Number(Number(currentDisc).toFixed(4));
+        const netUnitDisp = Number(displayFinalNetUnit.toFixed(2));
+        const netUnitUsd = isSol ? Number((netUnitDisp / effectiveRate).toFixed(6)) : netUnitDisp;
+        onApplyDiscount(targetKey, cleanDisc, null, null, {
+          customPriceNeto: netUnitUsd,
+          customPriceNetoSOL: isSol ? netUnitDisp : null,
+        });
+      } else if (Math.abs(displayFinalUnitPriceConIGV - displayPriceWithBaseConIGV) < 0.005) {
+        onApplyDiscount(targetKey, 0, null, null, {
+          customPriceNeto: null,
+          customPriceNetoSOL: null,
+        });
       } else {
         const cleanDisc = Number(Number(currentDisc).toFixed(4));
-        onApplyDiscount(targetKey, cleanDisc, finalUnitPriceConIGV);
+        const exactSolTarget = isSol ? Number(displayFinalUnitPriceConIGV.toFixed(2)) : null;
+        onApplyDiscount(targetKey, cleanDisc, finalUnitPriceConIGV, exactSolTarget, {
+          customPriceNeto: null,
+          customPriceNetoSOL: null,
+        });
       }
     }
     onClose();
@@ -377,9 +532,9 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
                   </Text>
                   <HStack spacing={1.5} align="baseline" mt={0.5}>
                     <Text fontSize="xl" fontWeight="900" color={isSpecial ? "teal.700" : "#064e3b"} fontFamily="mono">
-                      ${formatThousands(priceWithBaseConIGV)}
+                      {sym}{formatThousands(displayPriceWithBaseConIGV)}
                     </Text>
-                    <Text fontSize="xs" fontWeight="700" color="gray.400">USD</Text>
+                    <Text fontSize="xs" fontWeight="700" color="gray.400">{code}</Text>
                     <Badge colorScheme={isSpecial ? "teal" : "green"} bg={isSpecial ? "teal.50" : "#ecfdf5"} color={isSpecial ? "teal.700" : "#047857"} border={isSpecial ? "1px solid" : "none"} borderColor={isSpecial ? "teal.300" : "transparent"} fontSize="10px" fontWeight="800" px={1.5} py={0.2} borderRadius="md">
                       {isSpecial ? `🏢 ${formatUiDecimal2(baseFixedDisc)}% CONVENIO` : `${formatUiDecimal2(baseFixedDisc)}% desc.`}
                     </Badge>
@@ -391,42 +546,71 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
                     Precio Lista (c/IGV)
                   </Text>
                   <Text fontSize="sm" fontWeight="700" color="gray.400" fontFamily="mono" textDecoration="line-through">
-                    ${formatThousands(priceCeilingConIGV)} USD
+                    {sym}{formatThousands(displayPriceCeilingConIGV)} {code}
                   </Text>
                 </Box>
               </Flex>
             </Box>
 
-            {/* 2. CONTROL PRINCIPAL DE PRECIO: STEPPER [-] [$ X.XX] [+] */}
-            <Box bg="white" p={3.5} borderRadius="xl" border="1.5px solid" borderColor={isSpecial ? "teal.300" : "emerald.200"} boxShadow="xs">
+            {/* 2. CONTROL PRINCIPAL DE PRECIO: STEPPER [-] [S/|$ X.XX] [+] */}
+            <Box bg="white" p={3.5} borderRadius="xl" border="1.5px solid" borderColor={isNetoMode ? "blue.300" : isSpecial ? "teal.300" : "emerald.200"} boxShadow="xs">
               <VStack align="stretch" spacing={1.5} mb={2.5}>
                 <Flex justify="space-between" align="center" wrap="wrap" gap={1}>
                   <Text fontSize="11px" fontWeight="800" color="gray.700" textTransform="uppercase" letterSpacing="wide">
-                    ¿A cuánto deseas vender (c/IGV)?
+                    {isNetoEditorVisible ? "Edita Precio c/IGV o Precio Neto (OC)" : "¿A cuánto deseas vender (c/IGV)?"}
                   </Text>
-                  {Math.abs(finalUnitPriceConIGV - priceWithBaseConIGV) > 0.009 && priceWithBaseConIGV > 0 && (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      colorScheme={isSpecial ? "teal" : "green"}
-                      fontSize="10px"
-                      h="22px"
-                      px={2}
-                      onClick={() => {
-                        setPriceInputStr(Number(priceWithBaseConIGV).toFixed(2));
-                        setCurrentDisc(0);
-                      }}
-                    >
-                      ↺ Restablecer (${formatThousands(priceWithBaseConIGV)})
-                    </Button>
-                  )}
+                  <HStack spacing={1.5}>
+                    {canEditNetPrice && (
+                      <Button
+                        size="xs"
+                        variant={isNetoEditorVisible || isNetoMode ? "solid" : "outline"}
+                        bg={isNetoEditorVisible || isNetoMode ? "#eff6ff" : "white"}
+                        color={isNetoEditorVisible || isNetoMode ? "#1d4ed8" : "gray.600"}
+                        border="1px solid"
+                        borderColor={isNetoEditorVisible || isNetoMode ? "#93c5fd" : "gray.300"}
+                        _hover={{ bg: "#eff6ff", borderColor: "#3b82f6", color: "#1d4ed8" }}
+                        fontSize="10px"
+                        fontWeight="800"
+                        h="22px"
+                        px={2}
+                        leftIcon={isNetoEditorVisible ? <EyeOff size={12} /> : <Eye size={12} />}
+                        rightIcon={!isNetoEditorVisible ? <Pencil size={11} /> : undefined}
+                        onClick={() => setShowNetoEditor((prev) => !prev)}
+                        title={isNetoEditorVisible ? "Ocultar editor de Precio Neto (OC)" : "Mostrar y editar Precio Unitario Neto (OC)"}
+                      >
+                        {isNetoEditorVisible ? "Ocultar Neto" : "Editar Neto"}
+                      </Button>
+                    )}
+                    {(isNetoMode || (Math.abs(displayFinalUnitPriceConIGV - displayPriceWithBaseConIGV) > 0.009 && displayPriceWithBaseConIGV > 0)) && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        colorScheme={isSpecial ? "teal" : "green"}
+                        fontSize="10px"
+                        h="22px"
+                        px={2}
+                        onClick={() => {
+                          applySyncedPrice(displayPriceWithBaseConIGV, "CON_IGV");
+                          setShowNetoEditor(false);
+                        }}
+                      >
+                        ↺ Restablecer ({sym}{formatThousands(displayPriceWithBaseConIGV)})
+                      </Button>
+                    )}
+                  </HStack>
                 </Flex>
 
-                <Flex justify="space-between" align="center" fontSize="11px" wrap="wrap" gap={1}>
+                <Flex justify="space-between" align="center" fontSize="11px" wrap="wrap" gap={1.5}>
                   <Text color="gray.500" fontWeight="600">
-                    {isSpecial ? "Piso Convenio SAP: " : hasPromo ? "Piso Oferta: " : "Piso Mínimo (55%): "}
+                    {isSpecial
+                      ? "Piso Convenio SAP: "
+                      : hasPromo
+                        ? "Piso Oferta: "
+                        : "Piso Mínimo (55%): "}
                     <Text as="span" fontWeight="800" color={isSpecial ? "teal.800" : "gray.800"}>
-                      ${formatThousands(priceFloorConIGV)} USD (Inc. IGV)
+                      {isNetoEditorVisible
+                        ? `${sym}${formatThousands(displayPriceFloorConIGV)} c/IGV · ${sym}${formatThousands(displayPriceFloorNeto)} neto`
+                        : `${sym}${formatThousands(displayPriceFloorConIGV)} ${code} (Inc. IGV)`}
                     </Text>
                   </Text>
                   {isSpecial && (
@@ -437,123 +621,266 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
                 </Flex>
               </VStack>
 
-              {/* Stepper interactivo con touch target táctil optimizado */}
-              <Flex
-                align="center"
-                justify="space-between"
-                bg={isExceedingCeiling ? "#fff1f2" : "gray.50"}
-                p={1.5}
-                borderRadius="xl"
-                border="1.5px solid"
-                borderColor={isExceedingCeiling ? "#f43f5e" : "gray.200"}
-              >
-                <IconButton
-                  icon={<Minus size={18} strokeWidth={2.5} />}
-                  aria-label="Disminuir precio"
-                  onClick={handleStepDown}
-                  isDisabled={finalUnitPriceConIGV <= priceFloorConIGV + 0.001}
-                  w={{ base: "44px", sm: "42px" }}
-                  h={{ base: "44px", sm: "42px" }}
-                  flexShrink={0}
-                  borderRadius="lg"
-                  bg="white"
-                  color="#be123c"
-                  boxShadow="xs"
+              {/* Dos campos sincronizados editables a la vez: Precio c/IGV y Precio Neto (OC) */}
+              <VStack spacing={2} align="stretch">
+                {/* Campo 1: Precio Unitario c/IGV */}
+                <Box
+                  p={2}
+                  borderRadius="xl"
+                  bg={!isNetoMode ? (isExceedingCeiling ? "#fff1f2" : "#f0fdfa") : "gray.50"}
                   border="1.5px solid"
-                  borderColor="#fecdd3"
-                  _hover={{
-                    bg: "#fff1f2",
-                    borderColor: "#f43f5e",
-                    color: "#9f1239",
-                    transform: "scale(1.06)",
-                    boxShadow: "0 2px 8px rgba(225, 29, 72, 0.2)",
-                  }}
-                  _active={{ transform: "scale(0.95)" }}
-                  _disabled={{ opacity: 0.35, cursor: "not-allowed", borderColor: "gray.200", color: "gray.400" }}
+                  borderColor={!isNetoMode ? (isExceedingCeiling ? "#f43f5e" : "#0f766e") : "gray.200"}
                   transition="all 0.15s ease"
-                />
-
-                <HStack spacing={1} justify="center" flex={1} minW={0}>
-                  <Text fontSize="xl" fontWeight="700" color="gray.400" userSelect="none">$</Text>
-                  <Input
-                    maxW="115px"
-                    h="40px"
-                    border="none"
-                    p={0}
-                    type="text"
-                    inputMode="decimal"
-                    value={priceInputStr}
-                    onChange={handlePriceInputChange}
-                    onBlur={handlePriceBlur}
-                    onFocus={(e) => e.target.select()}
-                    textAlign="center"
-                    fontWeight="900"
-                    fontSize={{ base: "xl", sm: "2xl" }}
-                    bg="transparent"
-                    _focus={{ boxShadow: "none" }}
-                    color={isExceedingCeiling ? "#be123c" : "#0f172a"}
-                    fontFamily="mono"
-                  />
-                  <Text fontSize="xs" fontWeight="700" color="gray.400" userSelect="none">USD</Text>
-                </HStack>
-
-                <IconButton
-                  icon={<Plus size={18} strokeWidth={2.5} />}
-                  aria-label="Aumentar precio"
-                  onClick={handleStepUp}
-                  isDisabled={finalUnitPriceConIGV >= priceCeilingConIGV}
-                  w={{ base: "44px", sm: "42px" }}
-                  h={{ base: "44px", sm: "42px" }}
-                  flexShrink={0}
-                  borderRadius="lg"
-                  bg="white"
-                  color="#047857"
-                  boxShadow="xs"
-                  border="1.5px solid"
-                  borderColor="#a7f3d0"
-                  _hover={{
-                    bg: "#ecfdf5",
-                    borderColor: "#10b981",
-                    color: "#064e3b",
-                    transform: "scale(1.06)",
-                    boxShadow: "0 2px 8px rgba(5, 150, 105, 0.2)",
+                  onClick={() => {
+                    if (isNetoMode) {
+                      setPriceMode("CON_IGV");
+                      const curConIgv = parseFloat(conIgvInputStr) || displayFinalUnitPriceConIGV;
+                      updateDiscFromDispValue(curConIgv, "CON_IGV");
+                    }
                   }}
-                  _active={{ transform: "scale(0.95)" }}
-                  _disabled={{ opacity: 0.35, cursor: "not-allowed", borderColor: "gray.200", color: "gray.400" }}
-                  transition="all 0.15s ease"
-                />
-              </Flex>
+                >
+                  {(isNetoEditorVisible || (canEditNetPrice && isNetoMode)) && (
+                    <Flex justify="space-between" align="center" mb={1}>
+                      <Text fontSize="10px" fontWeight="800" color={!isNetoMode ? "#115e59" : "gray.500"} textTransform="uppercase" letterSpacing="wide">
+                        Precio Unitario c/IGV
+                      </Text>
+                      <Badge
+                        fontSize="9px"
+                        fontWeight="800"
+                        px={1.5}
+                        py={0.2}
+                        borderRadius="sm"
+                        bg={!isNetoMode ? "#0f766e" : "gray.200"}
+                        color={!isNetoMode ? "white" : "gray.600"}
+                      >
+                        {!isNetoMode ? "✓ ACTIVO PARA SAP" : "Editar c/IGV"}
+                      </Badge>
+                    </Flex>
+                  )}
+                  <Flex align="center" justify="space-between" gap={1.5}>
+                    <IconButton
+                      icon={<Minus size={16} strokeWidth={2.5} />}
+                      aria-label="Disminuir precio c/IGV"
+                      onClick={(e) => { e.stopPropagation(); handleConIgvStepDown(); }}
+                      isDisabled={displayFinalUnitPriceConIGV <= displayPriceFloorConIGV + 0.001}
+                      w="36px"
+                      h="36px"
+                      flexShrink={0}
+                      borderRadius="lg"
+                      bg="white"
+                      color="#be123c"
+                      boxShadow="xs"
+                      border="1.5px solid"
+                      borderColor="#fecdd3"
+                      _hover={{ bg: "#fff1f2", borderColor: "#f43f5e", color: "#9f1239" }}
+                      _disabled={{ opacity: 0.35, cursor: "not-allowed", borderColor: "gray.200", color: "gray.400" }}
+                    />
+                    <HStack spacing={1} justify="center" flex={1} minW={0}>
+                      <Text fontSize="lg" fontWeight="700" color="gray.400" userSelect="none">{sym.trim()}</Text>
+                      <Input
+                        maxW="110px"
+                        h="36px"
+                        border="none"
+                        p={0}
+                        type="text"
+                        inputMode="decimal"
+                        value={conIgvInputStr}
+                        onChange={handleConIgvInputChange}
+                        onBlur={handleConIgvBlur}
+                        onFocus={(e) => { setPriceMode("CON_IGV"); e.target.select(); }}
+                        textAlign="center"
+                        fontWeight="900"
+                        fontSize={{ base: "lg", sm: "xl" }}
+                        bg="transparent"
+                        _focus={{ boxShadow: "none" }}
+                        color={!isNetoMode && isExceedingCeiling ? "#be123c" : "#0f172a"}
+                        fontFamily="mono"
+                      />
+                      <Text fontSize="xs" fontWeight="700" color={!isNetoMode ? "#0f766e" : "gray.400"} userSelect="none" whiteSpace="nowrap">
+                        {code} c/IGV
+                      </Text>
+                    </HStack>
+                    <IconButton
+                      icon={<Plus size={16} strokeWidth={2.5} />}
+                      aria-label="Aumentar precio c/IGV"
+                      onClick={(e) => { e.stopPropagation(); handleConIgvStepUp(); }}
+                      isDisabled={displayFinalUnitPriceConIGV >= displayPriceCeilingConIGV}
+                      w="36px"
+                      h="36px"
+                      flexShrink={0}
+                      borderRadius="lg"
+                      bg="white"
+                      color="#047857"
+                      boxShadow="xs"
+                      border="1.5px solid"
+                      borderColor="#a7f3d0"
+                      _hover={{ bg: "#ecfdf5", borderColor: "#10b981", color: "#064e3b" }}
+                      _disabled={{ opacity: 0.35, cursor: "not-allowed", borderColor: "gray.200", color: "gray.400" }}
+                    />
+                  </Flex>
+                </Box>
+
+                {/* Campo 2: Precio Unitario Neto (OC sin IGV) — desplegable con botón ojito/lápiz */}
+                {isNetoEditorVisible && (
+                  <Box
+                    p={2}
+                    borderRadius="xl"
+                    bg={isNetoMode ? (isExceedingCeiling ? "#fff1f2" : "#eff6ff") : "gray.50"}
+                    border="1.5px solid"
+                    borderColor={isNetoMode ? (isExceedingCeiling ? "#f43f5e" : "#1d4ed8") : "gray.200"}
+                    transition="all 0.15s ease"
+                    onClick={() => {
+                      if (!isNetoMode) {
+                        setPriceMode("NETO");
+                        const curNeto = parseFloat(netoInputStr) || displayFinalNetUnit;
+                        updateDiscFromDispValue(curNeto, "NETO");
+                      }
+                    }}
+                  >
+                    <Flex justify="space-between" align="center" mb={1}>
+                      <Text fontSize="10px" fontWeight="800" color={isNetoMode ? "#1e40af" : "gray.500"} textTransform="uppercase" letterSpacing="wide">
+                        Precio Unitario Neto (OC sin IGV)
+                      </Text>
+                      <Badge
+                        fontSize="9px"
+                        fontWeight="800"
+                        px={1.5}
+                        py={0.2}
+                        borderRadius="sm"
+                        bg={isNetoMode ? "#1d4ed8" : "gray.200"}
+                        color={isNetoMode ? "white" : "gray.600"}
+                      >
+                        {isNetoMode ? "✓ ACTIVO PARA SAP" : "Editar Neto OC"}
+                      </Badge>
+                    </Flex>
+                    <Flex align="center" justify="space-between" gap={1.5}>
+                      <IconButton
+                        icon={<Minus size={16} strokeWidth={2.5} />}
+                        aria-label="Disminuir precio neto"
+                        onClick={(e) => { e.stopPropagation(); handleNetoStepDown(); }}
+                        isDisabled={displayFinalNetUnit <= displayPriceFloorNeto + 0.001}
+                        w="36px"
+                        h="36px"
+                        flexShrink={0}
+                        borderRadius="lg"
+                        bg="white"
+                        color="#be123c"
+                        boxShadow="xs"
+                        border="1.5px solid"
+                        borderColor="#fecdd3"
+                        _hover={{ bg: "#fff1f2", borderColor: "#f43f5e", color: "#9f1239" }}
+                        _disabled={{ opacity: 0.35, cursor: "not-allowed", borderColor: "gray.200", color: "gray.400" }}
+                      />
+                      <HStack spacing={1} justify="center" flex={1} minW={0}>
+                        <Text fontSize="lg" fontWeight="700" color="gray.400" userSelect="none">{sym.trim()}</Text>
+                        <Input
+                          maxW="110px"
+                          h="36px"
+                          border="none"
+                          p={0}
+                          type="text"
+                          inputMode="decimal"
+                          value={netoInputStr}
+                          onChange={handleNetoInputChange}
+                          onBlur={handleNetoBlur}
+                          onFocus={(e) => { setPriceMode("NETO"); e.target.select(); }}
+                          textAlign="center"
+                          fontWeight="900"
+                          fontSize={{ base: "lg", sm: "xl" }}
+                          bg="transparent"
+                          _focus={{ boxShadow: "none" }}
+                          color={isNetoMode && isExceedingCeiling ? "#be123c" : "#0f172a"}
+                          fontFamily="mono"
+                        />
+                        <Text fontSize="xs" fontWeight="700" color={isNetoMode ? "#1d4ed8" : "gray.400"} userSelect="none" whiteSpace="nowrap">
+                          {code} neto
+                        </Text>
+                      </HStack>
+                      <IconButton
+                        icon={<Plus size={16} strokeWidth={2.5} />}
+                        aria-label="Aumentar precio neto"
+                        onClick={(e) => { e.stopPropagation(); handleNetoStepUp(); }}
+                        isDisabled={displayFinalNetUnit >= displayPriceCeilingNeto}
+                        w="36px"
+                        h="36px"
+                        flexShrink={0}
+                        borderRadius="lg"
+                        bg="white"
+                        color="#047857"
+                        boxShadow="xs"
+                        border="1.5px solid"
+                        borderColor="#a7f3d0"
+                        _hover={{ bg: "#ecfdf5", borderColor: "#10b981", color: "#064e3b" }}
+                        _disabled={{ opacity: 0.35, cursor: "not-allowed", borderColor: "gray.200", color: "gray.400" }}
+                      />
+                    </Flex>
+                  </Box>
+                )}
+              </VStack>
             </Box>
 
             {/* 3. CAJA DE DESGLOSE / PREVIEW TRADUCIDO EN TIEMPO REAL */}
-            <Box bg="white" p={3} borderRadius="xl" border="1px solid" borderColor="gray.200" boxShadow="xs">
+            <Box bg="white" p={3} borderRadius="xl" border="1px solid" borderColor={isNetoMode ? "blue.200" : "gray.200"} boxShadow="xs">
               <Flex justify="space-between" align="center" wrap="wrap" gap={1.5} mb={1.5}>
-                <Text fontSize="10.5px" fontWeight="800" color="gray.700" textTransform="uppercase" letterSpacing="wide">
-                  💡 Desglose de Venta (c/IGV) vs SAP (Neto)
+                <Text fontSize="10.5px" fontWeight="800" color={isNetoMode ? "blue.800" : "gray.700"} textTransform="uppercase" letterSpacing="wide">
+                  {isNetoMode ? "📋 Cálculo Exacto Orden de Compra (Neto → IGV)" : "💡 Desglose de Venta (c/IGV) vs SAP (Neto)"}
                 </Text>
                 {qty > 1 && (
-                  <Badge colorScheme="emerald" bg="#ecfdf5" color="#065f46" border="1px solid #a7f3d0" fontSize="10px" fontWeight="800" px={2} py={0.5} borderRadius="full">
-                    Total {qty} uds c/IGV: ${formatThousands(finalLineTotalConIGV)}
+                  <Badge colorScheme={isNetoMode ? "blue" : "emerald"} bg={isNetoMode ? "#eff6ff" : "#ecfdf5"} color={isNetoMode ? "#1e40af" : "#065f46"} border="1px solid" borderColor={isNetoMode ? "#93c5fd" : "#a7f3d0"} fontSize="10px" fontWeight="800" px={2} py={0.5} borderRadius="full">
+                    Total {qty} uds c/IGV: {sym}{formatThousands(displayFinalLineTotalConIGV)}
                   </Badge>
                 )}
               </Flex>
 
-              <Flex justify="space-between" align="center" wrap="wrap" gap={2} fontSize="11px">
-                <Text color="gray.700">
-                  Precio c/IGV: <Text as="strong" color="#047857" fontFamily="mono">${formatThousands(finalUnitPriceConIGV)}</Text>
-                </Text>
-                <Text color="gray.300">•</Text>
-                <Text color="gray.600">
-                  Base sin IGV (SAP): <Text as="strong" color="#0f172a" fontFamily="mono">${formatThousands(finalUnitPriceSinIGV)}</Text>
-                </Text>
-                <Text color="gray.300">•</Text>
-                <Text color="gray.600">
-                  IGV (18%): <Text as="strong" color="#0f172a" fontFamily="mono">+${formatThousands(calculatedTax)}</Text>
-                </Text>
-              </Flex>
+              {isNetoMode ? (
+                <VStack align="stretch" spacing={1} fontSize="11px">
+                  <Flex justify="space-between" align="center" wrap="wrap" gap={1}>
+                    <Text color="gray.600">
+                      Base sin IGV (SAP):{" "}
+                      <Text as="strong" color="#0f172a" fontFamily="mono">
+                        {sym}{formatThousands(displayFinalNetUnit)} × {qty} = {sym}{formatThousands(displayNetLineTotal)}
+                      </Text>
+                    </Text>
+                    <Text color="gray.600">
+                      IGV (18%):{" "}
+                      <Text as="strong" color="#0f172a" fontFamily="mono">
+                        +{sym}{formatThousands(displayNetLineTax)}
+                      </Text>
+                    </Text>
+                  </Flex>
+                  <Flex justify="space-between" align="center" wrap="wrap" gap={1}>
+                    <Text color="gray.700">
+                      Total c/IGV ({qty} {qty === 1 ? "ud" : "uds"}):{" "}
+                      <Text as="strong" color="#1d4ed8" fontFamily="mono">
+                        {sym}{formatThousands(displayNetLineGross)}
+                      </Text>
+                    </Text>
+                    <Text color="gray.500" fontSize="10.5px">
+                      Ref. Unitario c/IGV:{" "}
+                      <Text as="strong" color="gray.700" fontFamily="mono">
+                        {sym}{formatThousands(displayRefUnitConIGVExact, displayRefUnitConIGVExact % 0.01 !== 0 ? 3 : 2)}
+                      </Text>
+                    </Text>
+                  </Flex>
+                </VStack>
+              ) : (
+                <Flex justify="space-between" align="center" wrap="wrap" gap={2} fontSize="11px">
+                  <Text color="gray.700">
+                    Precio c/IGV: <Text as="strong" color="#047857" fontFamily="mono">{sym}{formatThousands(displayFinalUnitPriceConIGV)}</Text>
+                  </Text>
+                  <Text color="gray.300">•</Text>
+                  <Text color="gray.600">
+                    Base sin IGV (SAP): <Text as="strong" color="#0f172a" fontFamily="mono">{sym}{formatThousands(displayFinalUnitPriceSinIGV)}</Text>
+                  </Text>
+                  <Text color="gray.300">•</Text>
+                  <Text color="gray.600">
+                    IGV (18%): <Text as="strong" color="#0f172a" fontFamily="mono">+{sym}{formatThousands(displayCalculatedTax)}</Text>
+                  </Text>
+                </Flex>
+              )}
 
               <Text fontSize="10.5px" color="gray.500" mt={2} pt={1.5} borderTop="1px dashed" borderColor="gray.200">
-                Descuento total equivalente: <Text as="strong" color="gray.800">{formatUiDecimal2(effectiveTotalDiscPct)}%</Text> sobre lista (${formatThousands(basePriceConIGV)} c/IGV / ${formatThousands(basePrice)} sin IGV)
+                Descuento total equivalente: <Text as="strong" color="gray.800">{formatUiDecimal2(effectiveTotalDiscPct)}%</Text> sobre lista ({sym}{formatThousands(displayBasePriceConIGV)} c/IGV / {sym}{formatThousands(displayBasePrice)} sin IGV)
                 {!isSpecial && sapDisc > 0 && effectiveTotalDiscPct < sapDisc - 0.01 ? (
                   <Text as="span" color="emerald.700" fontWeight="700">
                     {" "}(Lista SAP: {sapDisc}% • Mayor margen: +{(sapDisc - effectiveTotalDiscPct).toFixed(2)}%)
@@ -605,13 +932,13 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
                       isTruncated
                     >
                       {isExceedingCeiling
-                        ? (isSpecial ? `Supera descuento de convenio (mínimo $${formatThousands(priceFloorConIGV)} USD)` : `Supera el límite (mínimo $${formatThousands(priceFloorConIGV)} USD)`)
+                        ? (isSpecial ? `Supera descuento de convenio (mínimo ${sym}${formatThousands(displayPriceFloorConIGV)} ${code})` : `Supera el límite (mínimo ${sym}${formatThousands(displayPriceFloorConIGV)} ${code})`)
                         : requiresApproval
                         ? (isSpecial ? `Rebaja bajo precio de convenio (${formatUiDecimal2(effectiveTotalDiscPct)}% desc.)` : `Requiere Aprobación Comercial (${formatUiDecimal2(effectiveTotalDiscPct)}% desc.)`)
                         : isPriceDiscounted
-                        ? `Rebaja a $${formatThousands(finalUnitPriceConIGV)} (Aprobación directa)`
+                        ? `Rebaja a ${sym}${formatThousands(displayFinalUnitPriceConIGV)} (Aprobación directa)`
                         : isPriceHigher
-                        ? `Aumento a $${formatThousands(finalUnitPriceConIGV)} (Mayor margen)`
+                        ? `Aumento a ${sym}${formatThousands(displayFinalUnitPriceConIGV)} (Mayor margen)`
                         : isSpecial
                         ? `Precio de convenio oficial pactado en SAP B1 (-${baseFixedDisc}%)`
                         : "Precio estándar sin modificaciones"}
@@ -629,9 +956,9 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
                     >
                       {isExceedingCeiling
                         ? (isSpecial
-                            ? `El convenio en SAP B1 solo autoriza hasta ${applicableCeiling}% de descuento ($${formatThousands(priceFloorConIGV)} USD). No se permite rebajar más allá del convenio.`
-                            : hasPromo 
-                            ? `Precio mínimo delimitado por la promoción ($${formatThousands(priceFloorConIGV)} USD).` 
+                            ? `El convenio en SAP B1 solo autoriza hasta ${applicableCeiling}% de descuento (${sym}${formatThousands(displayPriceFloorConIGV)} ${code}). No se permite rebajar más allá del convenio.`
+                            : hasPromo
+                            ? `Precio mínimo delimitado por la promoción (${sym}${formatThousands(displayPriceFloorConIGV)} ${code}).`
                             : `El descuento comercial máximo permitido es ${applicableCeiling}%.`)
                         : requiresApproval
                         ? (isSpecial ? "Al superar el descuento de convenio se requerirá validación comercial." : "Al superar el 50% de descuento se enviará a validación comercial.")
@@ -642,10 +969,10 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
 
                 <Box textAlign="right" flexShrink={0}>
                   <Text fontSize="10px" color="gray.500" fontWeight="700" textTransform="uppercase">
-                    P. Unitario c/IGV
+                    {isNetoMode ? "P. Unitario Neto" : "P. Unitario c/IGV"}
                   </Text>
                   <Text fontSize="md" fontWeight="900" color="gray.900" fontFamily="mono">
-                    ${formatThousands(finalUnitPriceConIGV)}
+                    {sym}{formatThousands(isNetoMode ? displayFinalNetUnit : displayFinalUnitPriceConIGV)}
                   </Text>
                 </Box>
               </Flex>
@@ -656,7 +983,7 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
                     Total en la cotización ({qty} unidades con IGV):
                   </Text>
                   <Text fontWeight="800" color="gray.800" fontFamily="mono">
-                    ${formatThousands(finalLineTotalConIGV)} USD
+                    {sym}{formatThousands(displayFinalLineTotalConIGV)} {code}
                   </Text>
                 </Flex>
               )}
@@ -704,7 +1031,7 @@ export function DiscountPopoverModal({ isOpen, onClose, item, onApplyDiscount, s
             textAlign="center"
             lineHeight="1.2"
           >
-            Confirmar Precio (${formatThousands(finalUnitPriceConIGV)})
+            Confirmar Precio ({sym}{formatThousands(isNetoMode ? displayFinalNetUnit : displayFinalUnitPriceConIGV)}{isNetoMode ? " neto" : ""})
           </Button>
         </Flex>
       </ModalContent>

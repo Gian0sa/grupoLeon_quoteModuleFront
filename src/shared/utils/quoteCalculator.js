@@ -4,6 +4,10 @@ import {
   isSpecialAgreementItem,
   resolveSpecialDiscountPct,
 } from "../../features/quotes/utils/discountBreakdown.js";
+import {
+  normalizeCurrency,
+  computeSolLineFromUsdLine,
+} from "./quoteCurrency.js";
 export const APPROVAL_DISCOUNT_THRESHOLD = 50.0; // Umbral a partir del cual requiere aprobación comercial (50.0%)
 export const REGULAR_DISCOUNT_CEILING = 55.0;    // Tope comercial estándar para artículos regulares (55.0%)
 export const STANDARD_DISCOUNT_CEILING = 55.0;   // Compatibilidad estándar (55.0%)
@@ -160,8 +164,31 @@ export function computeQuoteLinePricing(p = {}, options = {}) {
     Number(item.customPriceConIGV) > 0
       ? Number(item.customPriceConIGV)
       : null;
+  const explicitNetoUSD =
+    item.customPriceNeto !== undefined &&
+    item.customPriceNeto !== null &&
+    item.customPriceNeto !== "" &&
+    !isNaN(Number(item.customPriceNeto)) &&
+    Number(item.customPriceNeto) > 0
+      ? Number(item.customPriceNeto)
+      : null;
+  const explicitNetoSOL =
+    item.customPriceNetoSOL !== undefined &&
+    item.customPriceNetoSOL !== null &&
+    item.customPriceNetoSOL !== "" &&
+    !isNaN(Number(item.customPriceNetoSOL)) &&
+    Number(item.customPriceNetoSOL) > 0
+      ? Number(Number(item.customPriceNetoSOL).toFixed(2))
+      : null;
+  const hasExplicitNetoSOL = explicitNetoSOL !== null;
+  const isDirectNeto = Boolean(
+    !isOutOfStock &&
+    !isLineFromSap &&
+    !explicitCustomPrice &&
+    (explicitNetoUSD !== null || hasExplicitNetoSOL)
+  );
   const rawCustomPrice = explicitCustomPrice ?? (isLineFromSap ? (item.unitPriceConIGV || item.PriceAfterVAT) : null);
-  const customPrice = !isOutOfStock && rawCustomPrice && Number(rawCustomPrice) > 0
+  const customPrice = !isOutOfStock && !isDirectNeto && rawCustomPrice && Number(rawCustomPrice) > 0
     ? Number(rawCustomPrice)
     : null;
 
@@ -213,6 +240,31 @@ export function computeQuoteLinePricing(p = {}, options = {}) {
     netUnitPrice = 0;
     unitTax = 0;
     unitPriceConIGV = 0;
+  } else if (isDirectNeto && explicitNetoUSD !== null) {
+    // Modo Neto (OC): precio unitario neto exacto -> base neta primero, luego IGV 18%
+    const netUnitUSD = hasExplicitNetoSOL
+      ? Number(explicitNetoUSD.toFixed(6))
+      : Number(explicitNetoUSD.toFixed(2));
+    netUnitPrice = netUnitUSD;
+    unitPriceConIGV = Number((netUnitUSD * 1.18).toFixed(2));
+    unitTax = Number(Math.max(0, unitPriceConIGV - Number(netUnitUSD.toFixed(2))).toFixed(2));
+    if (listPrice > 0) {
+      const rawNetoDisc = ((listPrice - netUnitUSD) / listPrice) * 100;
+      totalDisc = Math.min(100, Math.max(0, Number(rawNetoDisc.toFixed(2))));
+      const baseRefDisc = isSpecial ? specialDisc : (sapDisc + promoDisc);
+      addDisc = Number((totalDisc - baseRefDisc).toFixed(2));
+      const applicableCeiling = getItemMaxDiscountCeiling({
+        ...item,
+        isSpecialPrice: isSpecial,
+        specialDiscount: specialDisc,
+        sapDiscount: sapDisc,
+        promoDiscount: promoDisc,
+        ...(hasPromoPrice ? { promoPriceConIGV: targetPromoPriceConIGV, promoPrice: targetPromoNeto } : {}),
+      });
+      if (rawNetoDisc > applicableCeiling + 0.01) {
+        hasExceededDiscountCeiling = true;
+      }
+    }
   } else if (isLineFromSap && item.finalPrice) {
     netUnitPrice = Number(Number(item.finalPrice).toFixed(6));
     unitTax = Number((netUnitPrice * 0.18).toFixed(6));
@@ -290,7 +342,7 @@ export function computeQuoteLinePricing(p = {}, options = {}) {
 
   const finalUnitPrice = Number(netUnitPrice.toFixed(2));
   const isTaxableInStock = Boolean(!isOutOfStock && !isTaxOnly);
-  const isDirectConIGV = isTaxableInStock;
+  const isDirectConIGV = isTaxableInStock && !isDirectNeto;
 
   const sapGrossTotal = isLineFromSap ? Number(item.GrossTotalFC ?? item.GrossTotal ?? 0) : 0;
   const sapExplicitNetTotal = isLineFromSap && (item.referentialNetTotal || (!isTaxOnly && (item.subtotal || item.lineTotal)))
@@ -309,6 +361,13 @@ export function computeQuoteLinePricing(p = {}, options = {}) {
     referentialNetLine = 0;
     lineTax = 0;
     rawNetLineExact = 0;
+  } else if (isDirectNeto && explicitNetoUSD !== null) {
+    // Modo Neto (OC): Net = round2(netUnit * qty), Tax = round2(Net * 0.18), Gross = round2(Net + Tax)
+    referentialNetLine = Number((netUnitPrice * qty).toFixed(2));
+    lineTax = Number((referentialNetLine * 0.18).toFixed(2));
+    referentialLineConIGV = Number((referentialNetLine + lineTax).toFixed(2));
+    lineTotalConIGV = isTaxOnly ? lineTax : referentialLineConIGV;
+    rawNetLineExact = isTaxOnly ? 0 : referentialNetLine;
   } else if (isTaxOnly) {
     referentialNetLine = sapExplicitNetTotal !== null
       ? Number(sapExplicitNetTotal.toFixed(2))
@@ -350,7 +409,10 @@ export function computeQuoteLinePricing(p = {}, options = {}) {
 
   return {
     ...item,
-    customPriceConIGV: explicitCustomPrice ?? (isLineFromSap ? customPrice : null),
+    customPriceConIGV: isDirectNeto ? null : (explicitCustomPrice ?? (isLineFromSap ? customPrice : null)),
+    customPriceNeto: explicitNetoUSD,
+    customPriceNetoSOL: explicitNetoSOL,
+    isDirectNeto,
     quantity: qty,
     price: listPrice,
     unitPrice: listPrice,
@@ -450,7 +512,32 @@ export function calculateQuoteTotals(products = [], exchangeRate = 3.45, options
       }
     }
 
-    return normalizedLine;
+    const solPricing = computeSolLineFromUsdLine(
+      {
+        unitPriceConIGV: normalizedLine.unitPriceConIGV,
+        quantity: normalizedLine.quantity,
+        isTaxOnly: normalizedLine.isTaxOnly,
+        isOutOfStock: normalizedLine.isOutOfStock,
+        priceCurrency: p?.priceCurrency ?? normalizedLine.priceCurrency,
+        customPriceConIGVSOL: p?.customPriceConIGVSOL ?? normalizedLine.customPriceConIGVSOL,
+        customPriceNeto: p?.customPriceNeto ?? normalizedLine.customPriceNeto,
+        customPriceNetoSOL: p?.customPriceNetoSOL ?? normalizedLine.customPriceNetoSOL,
+        unitPriceConIGVSOL: p?.unitPriceConIGVSOL,
+        netUnitPriceSOL: p?.netUnitPriceSOL,
+        displayNetUnitSOL: p?.displayNetUnitSOL,
+        lineNetSOL: p?.lineNetSOL,
+        lineTaxSOL: p?.lineTaxSOL,
+        lineTotalConIGVSOL: p?.lineTotalConIGVSOL,
+        referentialNetSOL: p?.referentialNetSOL,
+      },
+      tc
+    );
+
+    return {
+      ...normalizedLine,
+      ...solPricing,
+      isDirectNeto: Boolean(normalizedLine.isDirectNeto || solPricing.isDirectNeto),
+    };
   });
 
   // Reconciliación dinámica por documento para líneas gravadas con precio c/IGV exacto:
@@ -489,13 +576,20 @@ export function calculateQuoteTotals(products = [], exchangeRate = 3.45, options
   const igvUSD = Number(rawTaxTotal.toFixed(2));
   const grandTotalUSD = Number((subtotalUSD + igvUSD).toFixed(2));
 
-  // Valores equivalentes en Soles (PEN) con coherencia matemática exacta:
-  const grandTotalSOL = Number((grandTotalUSD * tc).toFixed(2));
-  const subtotalSOL = Number((subtotalUSD * tc).toFixed(2));
-  const igvSOL = Number(Math.max(0, grandTotalSOL - subtotalSOL).toFixed(2));
+  // Valores exactos en Soles (SOL) con paridad línea-por-línea a 2 decimales de SAP B1 (OADM.PriceAccuracy = 2):
+  const rawNetSubtotalSOL = inStockProducts.reduce((acc, it) => acc + (it.lineNetSOL || 0), 0);
+  const rawTaxTotalSOL = inStockProducts.reduce((acc, it) => acc + (it.lineTaxSOL || 0), 0);
+  const taxOnlyBaseRefSOL = inStockProducts.reduce(
+    (acc, it) => acc + (it.isTaxOnly ? (it.referentialNetSOL || 0) : 0),
+    0
+  );
+
+  const subtotalSOL = Number(rawNetSubtotalSOL.toFixed(2));
+  const igvSOL = Number(rawTaxTotalSOL.toFixed(2));
+  const grandTotalSOL = Number((subtotalSOL + igvSOL).toFixed(2));
   const discPct = grossSubtotalUSD > 0 ? (totalDiscountUSD / grossSubtotalUSD) * 100 : 0;
 
-  const selectedCurrency = (options.currency === "SOL" || options.currency === "PEN") ? "SOL" : "USD";
+  const selectedCurrency = normalizeCurrency(options.currency);
   const isSol = selectedCurrency === "SOL";
   const displayGrandTotal = isSol ? grandTotalSOL : grandTotalUSD;
   const displaySubtotal = isSol ? subtotalSOL : subtotalUSD;
@@ -530,7 +624,7 @@ export function calculateQuoteTotals(products = [], exchangeRate = 3.45, options
     hasTaxOnlyItems: taxOnlyCount > 0,
     taxOnlyCount,
     taxOnlyBaseRefUSD: Number(taxOnlyBaseRefUSD.toFixed(2)),
-    taxOnlyBaseRefSOL: Number((taxOnlyBaseRefUSD * tc).toFixed(2)),
+    taxOnlyBaseRefSOL: Number(taxOnlyBaseRefSOL.toFixed(2)),
     requiresDiscountApproval: hasVolumeDiscount || hasDiscountAboveThreshold || taxOnlyCount > 0,
     standardDiscountCeiling: STANDARD_DISCOUNT_CEILING,
     maxDiscountCeiling: MAX_DISCOUNT_CEILING,
@@ -713,8 +807,8 @@ export function resolveOfficialDocumentTotals(
   const calcGrandUSD = Number(calcRes?.grandTotalUSD || 0);
 
   const docRate = Number(quote?.DocRate || quote?.docRate || 0);
-  const docCurrency = String(quote?.DocCurrency || "").toUpperCase();
-  const isSapLocalSol = docCurrency === "PEN" || docCurrency === "SOL";
+  const rawDocCurrency = String(quote?.DocCurrency || quote?.docCurrency || "").trim();
+  const isSapLocalSol = Boolean(rawDocCurrency) && normalizeCurrency(rawDocCurrency) === "SOL";
 
   const sapGrandUSD = Number(
     quote?.DocTotalSys && Number(quote.DocTotalSys) > 0
@@ -808,13 +902,39 @@ export function resolveOfficialDocumentTotals(
         : Number(Math.max(0, grandTotalUSD - subtotalUSD).toFixed(2));
   }
 
-  let grandTotalSOL = Number((grandTotalUSD * rate).toFixed(2));
-  let subtotalSOL = Number((subtotalUSD * rate).toFixed(2));
-  let igvSOL = Number(Math.max(0, grandTotalSOL - subtotalSOL).toFixed(2));
+  const calcSubSOL = Number(calcRes?.subtotalSOL || 0);
+  const calcIgvSOL = Number(calcRes?.igvSOL || 0);
+  const calcGrandSOL = Number(calcRes?.grandTotalSOL || 0);
 
-  if (isSol && isEmittedToSap && isSapLocalSol && Number(quote?.DocTotal || 0) > 0) {
-    grandTotalSOL = Number(Number(quote.DocTotal).toFixed(2));
-    const sapVatSol = Number(quote?.VatSum || 0);
+  let grandTotalSOL =
+    hasCalculatedProducts && (calcGrandSOL > 0 || hasTaxOnly)
+      ? Number(calcGrandSOL.toFixed(2))
+      : Number((grandTotalUSD * rate).toFixed(2));
+  let subtotalSOL =
+    hasCalculatedProducts && (calcGrandSOL > 0 || hasTaxOnly)
+      ? Number(calcSubSOL.toFixed(2))
+      : Number((subtotalUSD * rate).toFixed(2));
+  let igvSOL =
+    hasCalculatedProducts && (calcGrandSOL > 0 || hasTaxOnly)
+      ? Number(calcIgvSOL.toFixed(2))
+      : Number(Math.max(0, grandTotalSOL - subtotalSOL).toFixed(2));
+
+  const officialEmittedSolTotal = Number(
+    (isSapLocalSol || !rawDocCurrency ? quote?.DocTotal : 0) ||
+      quote?.grandTotalSOL ||
+      quote?.totals?.grandTotalSOL ||
+      quote?.totals?.grandTotalPEN ||
+      0
+  );
+
+  if (isSol && isEmittedToSap && officialEmittedSolTotal > 0) {
+    grandTotalSOL = Number(officialEmittedSolTotal.toFixed(2));
+    const sapVatSol = Number(
+      (isSapLocalSol || !rawDocCurrency ? quote?.VatSum : 0) ||
+        quote?.igvSOL ||
+        quote?.totals?.igvSOL ||
+        0
+    );
     if (sapVatSol > 0) {
       igvSOL = Number(sapVatSol.toFixed(2));
       subtotalSOL =
@@ -825,10 +945,50 @@ export function resolveOfficialDocumentTotals(
       subtotalSOL = hasTaxOnly && calcSubUSD === 0 ? 0 : Number((grandTotalSOL / 1.18).toFixed(2));
       igvSOL = Number(Math.max(0, grandTotalSOL - subtotalSOL).toFixed(2));
     }
+  } else if (isSol && !isEmittedToSap) {
+    if (hasCalculatedProducts && (calcGrandSOL > 0 || hasTaxOnly)) {
+      subtotalSOL = Number(calcSubSOL.toFixed(2));
+      igvSOL = Number(calcIgvSOL.toFixed(2));
+      grandTotalSOL = Number(calcGrandSOL.toFixed(2));
+    } else {
+      const storedGrandSOL = Number(
+        quote?.totals?.grandTotalSOL ??
+          quote?.totals?.grandTotalPEN ??
+          quote?.grandTotalSOL ??
+          0
+      );
+      const storedSubSOL = Number(
+        quote?.totals?.subtotalSOL ??
+          quote?.totals?.subtotalPEN ??
+          quote?.subtotalSOL ??
+          0
+      );
+      const storedIgvSOL = Number(quote?.totals?.igvSOL ?? quote?.igvSOL ?? 0);
+      if (storedGrandSOL > 0) {
+        grandTotalSOL = Number(storedGrandSOL.toFixed(2));
+        if (storedSubSOL >= 0 && Math.abs(storedSubSOL + storedIgvSOL - storedGrandSOL) <= 0.05) {
+          subtotalSOL = Number(storedSubSOL.toFixed(2));
+          igvSOL = Number(storedIgvSOL.toFixed(2));
+        } else {
+          subtotalSOL = hasTaxOnly && calcSubUSD === 0 ? 0 : Number((grandTotalSOL / 1.18).toFixed(2));
+          igvSOL = Number(Math.max(0, grandTotalSOL - subtotalSOL).toFixed(2));
+        }
+      }
+    }
   } else if (isSol) {
-    const storedGrandSOL = Number(quote?.totals?.grandTotalSOL ?? quote?.totals?.grandTotalPEN ?? 0);
-    const storedSubSOL = Number(quote?.totals?.subtotalSOL ?? quote?.totals?.subtotalPEN ?? 0);
-    const storedIgvSOL = Number(quote?.totals?.igvSOL ?? 0);
+    const storedGrandSOL = Number(
+      quote?.totals?.grandTotalSOL ??
+        quote?.totals?.grandTotalPEN ??
+        quote?.grandTotalSOL ??
+        0
+    );
+    const storedSubSOL = Number(
+      quote?.totals?.subtotalSOL ??
+        quote?.totals?.subtotalPEN ??
+        quote?.subtotalSOL ??
+        0
+    );
+    const storedIgvSOL = Number(quote?.totals?.igvSOL ?? quote?.igvSOL ?? 0);
     if (
       storedGrandSOL > 0 &&
       Math.abs(storedGrandSOL - grandTotalSOL) <= 0.15 &&

@@ -6,6 +6,12 @@ import {
 import { CheckCircle2, AlertTriangle, Send, Zap } from "lucide-react";
 import { calculateQuoteTotals, formatThousands, isItemTaxOnly } from "../../../shared/utils/quoteCalculator";
 import {
+  resolveQuoteCurrency,
+  resolveQuoteExchangeRate,
+  getCurrencySymbol,
+  computeSolLineFromUsdLine,
+} from "../../../shared/utils/quoteCurrency";
+import {
   formatDeliveryForm,
   formatTransportName,
   formatPaymentTerms,
@@ -42,13 +48,27 @@ export default function QuoteSubmitConfirmModal({
   const rucLabel = cleanRuc.length === 8 ? "DNI" : "RUC";
   const address = formatClientFullAddress(client) || client?.Address || client?.raw?.Address || client?.address || "-";
 
-  const calcPreview = calculateQuoteTotals(products, Number(quote.totals?.tc || quote.DocRate || 3.76));
-  const totals = quote.totals || calcPreview;
+  const docCurrency = resolveQuoteCurrency(quote);
+  const isSol = docCurrency === "SOL";
+  const currSym = getCurrencySymbol(docCurrency);
+  const tcVal = resolveQuoteExchangeRate(quote, 3.45);
+  const calcPreview = calculateQuoteTotals(products, tcVal, { currency: docCurrency });
+  const totals = {
+    ...(quote.totals || {}),
+    ...calcPreview,
+    subtotalUSD: quote.totals?.subtotalUSD ?? calcPreview.subtotalUSD,
+    igvUSD: quote.totals?.igvUSD ?? calcPreview.igvUSD,
+    grandTotalUSD: quote.totals?.grandTotalUSD ?? calcPreview.grandTotalUSD,
+    subtotalSOL: calcPreview.subtotalSOL || quote.totals?.subtotalSOL || 0,
+    igvSOL: calcPreview.igvSOL || quote.totals?.igvSOL || 0,
+    grandTotalSOL: calcPreview.grandTotalSOL || quote.totals?.grandTotalSOL || 0,
+    taxOnlyBaseRefSOL: calcPreview.taxOnlyBaseRefSOL || quote.totals?.taxOnlyBaseRefSOL || 0,
+  };
   const displayProducts =
-    Array.isArray(quote.totals?.normalizedProducts) && quote.totals.normalizedProducts.length === products.length
-      ? quote.totals.normalizedProducts
-      : Array.isArray(calcPreview.normalizedProducts) && calcPreview.normalizedProducts.length === products.length
-        ? calcPreview.normalizedProducts
+    Array.isArray(calcPreview.normalizedProducts) && calcPreview.normalizedProducts.length === products.length
+      ? calcPreview.normalizedProducts
+      : Array.isArray(quote.totals?.normalizedProducts) && quote.totals.normalizedProducts.length === products.length
+        ? quote.totals.normalizedProducts
         : products;
   const itemCount = products.length;
   const totalQty = products.reduce((s, p) => s + Number(p.quantity || p.Quantity || 1), 0);
@@ -186,20 +206,48 @@ export default function QuoteSubmitConfirmModal({
                             );
                           }
                           const isGratuita = isItemTaxOnly(dp);
-                          const unitConIGV =
+                          const unitConIGVUSD =
                             dp.unitPriceConIGV !== undefined && dp.unitPriceConIGV !== null
                               ? Number(dp.unitPriceConIGV)
                               : Number((Number(dp.price ?? dp.unitPrice ?? dp.Price ?? 0) * 1.18).toFixed(2));
-                          const lineConIGV =
+                          const lineConIGVUSD =
                             dp.lineTotalConIGV !== undefined && dp.lineTotalConIGV !== null
                               ? Number(dp.lineTotalConIGV)
-                              : Number((unitConIGV * qty).toFixed(2));
+                              : Number((unitConIGVUSD * qty).toFixed(2));
+                          const solLine = isSol
+                            ? computeSolLineFromUsdLine(
+                                {
+                                  unitPriceConIGV: unitConIGVUSD,
+                                  quantity: qty,
+                                  isTaxOnly: isGratuita,
+                                  isOutOfStock,
+                                  priceCurrency: dp.priceCurrency,
+                                  customPriceConIGVSOL: dp.customPriceConIGVSOL,
+                                  customPriceNeto: dp.customPriceNeto,
+                                  customPriceNetoSOL: dp.customPriceNetoSOL,
+                                  unitPriceConIGVSOL: dp.unitPriceConIGVSOL,
+                                  netUnitPriceSOL: dp.netUnitPriceSOL,
+                                  displayNetUnitSOL: dp.displayNetUnitSOL,
+                                  lineNetSOL: dp.lineNetSOL,
+                                  lineTaxSOL: dp.lineTaxSOL,
+                                  lineTotalConIGVSOL: dp.lineTotalConIGVSOL,
+                                  referentialNetSOL: dp.referentialNetSOL,
+                                },
+                                tcVal
+                              )
+                            : null;
+                          const isDirectNeto = Boolean(dp.isDirectNeto || solLine?.isDirectNeto);
+                          const unitConIGV = isSol ? solLine.unitPriceConIGVSOL : unitConIGVUSD;
+                          const unitNetDisp = isSol
+                            ? solLine.displayNetUnitSOL
+                            : Number((dp.discountedUnitPrice ?? dp.finalUnitPrice ?? (unitConIGVUSD / 1.18)).toFixed(2));
+                          const lineConIGV = isSol ? solLine.lineTotalConIGVSOL : lineConIGVUSD;
                           const discPct = Number(dp.discountPercent ?? 0);
                           if (isGratuita) {
                             return (
                               <VStack spacing={0} align="flex-end" flexShrink={0}>
                                 <Text fontWeight="800" color="purple.700" whiteSpace="nowrap">
-                                  {qty} {qty === 1 ? "ud" : "uds"} = ${formatThousands(lineConIGV)}
+                                  {qty} {qty === 1 ? "ud" : "uds"} = {currSym}{formatThousands(lineConIGV)}
                                 </Text>
                                 <Text fontSize="10px" color="purple.600" fontWeight="700" whiteSpace="nowrap">
                                   Solo IGV (18%)
@@ -210,12 +258,16 @@ export default function QuoteSubmitConfirmModal({
                           return (
                             <VStack spacing={0} align="flex-end" flexShrink={0}>
                               <Text fontWeight="800" color="#0f172a" whiteSpace="nowrap">
-                                {qty} × ${formatThousands(unitConIGV)} = ${formatThousands(lineConIGV)}
+                                {isDirectNeto
+                                  ? `${qty} × ${currSym}${formatThousands(unitNetDisp)} neto = ${currSym}${formatThousands(lineConIGV)}`
+                                  : `${qty} × ${currSym}${formatThousands(unitConIGV)} = ${currSym}${formatThousands(lineConIGV)}`}
                               </Text>
                               <Text fontSize="10px" color="#64748b" fontWeight="700" whiteSpace="nowrap">
-                                {discPct > 0
-                                  ? `c/IGV • -${discPct % 1 === 0 ? discPct.toFixed(0) : Number(discPct.toFixed(2))}%`
-                                  : "c/IGV"}
+                                {isDirectNeto
+                                  ? `NETO OC + IGV${discPct > 0 ? ` • -${discPct % 1 === 0 ? discPct.toFixed(0) : Number(discPct.toFixed(2))}%` : ""}`
+                                  : (discPct > 0
+                                      ? `c/IGV • -${discPct % 1 === 0 ? discPct.toFixed(0) : Number(discPct.toFixed(2))}%`
+                                      : "c/IGV")}
                               </Text>
                             </VStack>
                           );
@@ -240,22 +292,22 @@ export default function QuoteSubmitConfirmModal({
               <VStack align="stretch" spacing={1} fontSize="sm">
                 <Flex justify="space-between">
                   <Text fontWeight="700" color="#475569">Valor Venta Neto:</Text>
-                  <Text fontWeight="800">${Number(totals.subtotalUSD ?? 0).toFixed(2)}</Text>
+                  <Text fontWeight="800">{currSym}{formatThousands(isSol ? (totals.subtotalSOL ?? 0) : (totals.subtotalUSD ?? 0))}</Text>
                 </Flex>
-                {hasTaxOnlyItems && Number(totals.taxOnlyBaseRefUSD || 0) > 0 && (
+                {hasTaxOnlyItems && Number(isSol ? (totals.taxOnlyBaseRefSOL || 0) : (totals.taxOnlyBaseRefUSD || 0)) > 0 && (
                   <Flex justify="space-between">
                     <Text fontWeight="700" color="purple.700" fontSize="xs">Base Ref. Op. Gratuitas:</Text>
-                    <Text fontWeight="800" color="purple.700" fontSize="xs">${Number(totals.taxOnlyBaseRefUSD || 0).toFixed(2)} (no cobrable)</Text>
+                    <Text fontWeight="800" color="purple.700" fontSize="xs">{currSym}{formatThousands(isSol ? (totals.taxOnlyBaseRefSOL || 0) : (totals.taxOnlyBaseRefUSD || 0))} (no cobrable)</Text>
                   </Flex>
                 )}
                 <Flex justify="space-between">
                   <Text fontWeight="700" color="#475569">I.G.V. (18%):</Text>
-                  <Text fontWeight="800">+${Number(totals.igvUSD || 0).toFixed(2)}</Text>
+                  <Text fontWeight="800">+{currSym}{formatThousands(isSol ? (totals.igvSOL || 0) : (totals.igvUSD || 0))}</Text>
                 </Flex>
                 <Divider borderColor="#fde68a" />
                 <Flex justify="space-between">
                   <Text fontWeight="900" color="#0d6334" fontSize="md">Importe Total Oficial:</Text>
-                  <Text fontWeight="900" color="#0d6334" fontSize="lg">${Number(totals.grandTotalUSD || 0).toFixed(2)} USD</Text>
+                  <Text fontWeight="900" color="#0d6334" fontSize="lg">{currSym}{formatThousands(isSol ? (totals.grandTotalSOL || 0) : (totals.grandTotalUSD || 0))} {docCurrency}</Text>
                 </Flex>
               </VStack>
             </Box>

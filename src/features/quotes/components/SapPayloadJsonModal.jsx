@@ -55,6 +55,7 @@ import {
   groupPayloadByCategories,
   SAP_FIELD_DICTIONARY,
 } from "../utils/sapPayloadGuide";
+import { normalizeCurrency, resolveQuoteCurrency, getCurrencySymbol } from "../../../shared/utils/quoteCurrency";
 
 /**
  * Componente para renderizar JSON con colores de sintaxis (Syntax Highlighting)
@@ -131,6 +132,9 @@ export function SapPayloadJsonModal({ isOpen, onClose, quote }) {
     return buildCanonicalSapPayload(quote);
   }, [quote]);
 
+  const payloadCurrency = normalizeCurrency(effectivePayload.DocCurrency || resolveQuoteCurrency(quote));
+  const payloadCurrSym = getCurrencySymbol(payloadCurrency);
+
   // Respuesta oficial de SAP si ya fue emitida
   const sapResponse = useMemo(() => {
     if (!quote) return null;
@@ -141,14 +145,16 @@ export function SapPayloadJsonModal({ isOpen, onClose, quote }) {
         DocEntry: quote.DocEntry || quote.sapDocEntry,
         CardCode: effectivePayload.CardCode,
         CardName: effectivePayload.CardName,
-        DocTotal: quote.totals?.grandTotalUSD || quote.DocTotal,
-        DocCurrency: effectivePayload.DocCurrency || "USD",
+        DocTotal: payloadCurrency === "SOL"
+          ? (quote.DocTotal || quote.totals?.grandTotalSOL || quote.grandTotalSOL || quote.totals?.grandTotalUSD)
+          : (quote.totals?.grandTotalUSD || quote.DocTotal),
+        DocCurrency: payloadCurrency,
         SalesPersonCode: effectivePayload.SalesPersonCode,
         Status: "OFFICIAL_SAP_SAVED"
       };
     }
     return null;
-  }, [quote, effectivePayload]);
+  }, [quote, effectivePayload, payloadCurrency]);
 
   const jsonString = useMemo(() => {
     try {
@@ -462,9 +468,9 @@ export function SapPayloadJsonModal({ isOpen, onClose, quote }) {
                             <Th fontSize="10px">ItemCode</Th>
                             <Th fontSize="10px">Descripción</Th>
                             <Th fontSize="10px" isNumeric>Cant</Th>
-                            <Th fontSize="10px" isNumeric>P. Lista (USD)</Th>
+                            <Th fontSize="10px" isNumeric>P. Lista ({payloadCurrency})</Th>
                             <Th fontSize="10px" isNumeric>Desc (%)</Th>
-                            <Th fontSize="10px" isNumeric>P. Venta (USD)</Th>
+                            <Th fontSize="10px" isNumeric>P. Venta ({payloadCurrency})</Th>
                             <Th fontSize="10px">Almacén</Th>
                             <Th fontSize="10px">Impuesto</Th>
                           </Tr>
@@ -482,12 +488,12 @@ export function SapPayloadJsonModal({ isOpen, onClose, quote }) {
                                   {line.ItemDescription}
                                 </Td>
                                 <Td fontSize="11px" fontWeight="700" isNumeric>{line.Quantity}</Td>
-                                <Td fontSize="11px" fontFamily="mono" isNumeric>${Number(line.UnitPrice).toFixed(2)}</Td>
+                                <Td fontSize="11px" fontFamily="mono" isNumeric>{payloadCurrSym}{Number(line.UnitPrice).toFixed(2)}</Td>
                                 <Td fontSize="11px" fontWeight="800" color={line.DiscountPercent > 0 ? "rose.600" : "gray.600"} isNumeric>
                                   {line.DiscountPercent > 0 ? `${line.DiscountPercent}%` : "0%"}
                                 </Td>
                                 <Td fontSize="11px" fontFamily="mono" fontWeight="800" color="emerald.700" isNumeric>
-                                  ${Number(line.Price).toFixed(2)}
+                                  {payloadCurrSym}{Number(line.Price).toFixed(2)}
                                 </Td>
                                 <Td fontSize="11px">
                                   <Badge colorScheme="blue" fontSize="9px">{line.WarehouseCode}</Badge>
