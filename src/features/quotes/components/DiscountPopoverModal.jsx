@@ -18,6 +18,7 @@ import {
 import { Plus, Minus, Tag, Eye, EyeOff, Pencil } from "lucide-react";
 import { formatThousands } from "../../../shared/utils/quoteCalculator";
 import { normalizeCurrency } from "../../../shared/utils/quoteCurrency";
+import { useHasAccess } from "../../../shared/utils/permissions";
 import {
   isSpecialAgreementItem,
   resolveSpecialDiscountPct,
@@ -48,7 +49,11 @@ export function DiscountPopoverModal({
   const [netoInputStr, setNetoInputStr] = useState("0.00");
   const [priceMode, setPriceMode] = useState("CON_IGV"); // "CON_IGV" | "NETO"
   const [showNetoEditor, setShowNetoEditor] = useState(false);
+  const hasAccess = useHasAccess();
+  // Permiso granular en Cotizaciones para mostrar y editar Precio Unitario Neto (OC sin IGV)
+  const canEditNetPrice = hasAccess("PUT:/quotes/net-price");
   const isNetoMode = priceMode === "NETO";
+  const isNetoEditorVisible = canEditNetPrice && showNetoEditor;
 
   const isSol = normalizeCurrency(currency) === "SOL";
   const effectiveRate = isSol ? (Number(rateMultiplier) > 1 ? Number(rateMultiplier) : 3.45) : 1;
@@ -184,7 +189,7 @@ export function DiscountPopoverModal({
       const hasSavedNetoUSD = Number(item.customPriceNeto) > 0;
       if (hasSavedNetoSOL || hasSavedNetoUSD) {
         setPriceMode("NETO");
-        setShowNetoEditor(true);
+        setShowNetoEditor(canEditNetPrice);
         const initNeto = hasSavedNetoSOL
           ? Number(item.customPriceNetoSOL)
           : (isSol
@@ -218,7 +223,7 @@ export function DiscountPopoverModal({
       setConIgvInputStr(initDispConIgv.toFixed(2));
       setNetoInputStr(Number((initDispConIgv / (1 + TAX_RATE)).toFixed(2)).toFixed(2));
     }
-  }, [item, isOpen, basePrice, baseFixedDisc, maxAllowedAddDisc, minAllowedAddDisc, isSpecial, effectiveSpecialPriceConIGV, promoPriceConIGVFixed, effectiveRate, isSol]);
+  }, [item, isOpen, basePrice, baseFixedDisc, maxAllowedAddDisc, minAllowedAddDisc, isSpecial, effectiveSpecialPriceConIGV, promoPriceConIGVFixed, effectiveRate, isSol, canEditNetPrice]);
 
   if (!item) return null;
 
@@ -552,28 +557,30 @@ export function DiscountPopoverModal({
               <VStack align="stretch" spacing={1.5} mb={2.5}>
                 <Flex justify="space-between" align="center" wrap="wrap" gap={1}>
                   <Text fontSize="11px" fontWeight="800" color="gray.700" textTransform="uppercase" letterSpacing="wide">
-                    {showNetoEditor ? "Edita Precio c/IGV o Precio Neto (OC)" : "¿A cuánto deseas vender (c/IGV)?"}
+                    {isNetoEditorVisible ? "Edita Precio c/IGV o Precio Neto (OC)" : "¿A cuánto deseas vender (c/IGV)?"}
                   </Text>
                   <HStack spacing={1.5}>
-                    <Button
-                      size="xs"
-                      variant={showNetoEditor || isNetoMode ? "solid" : "outline"}
-                      bg={showNetoEditor || isNetoMode ? "#eff6ff" : "white"}
-                      color={showNetoEditor || isNetoMode ? "#1d4ed8" : "gray.600"}
-                      border="1px solid"
-                      borderColor={showNetoEditor || isNetoMode ? "#93c5fd" : "gray.300"}
-                      _hover={{ bg: "#eff6ff", borderColor: "#3b82f6", color: "#1d4ed8" }}
-                      fontSize="10px"
-                      fontWeight="800"
-                      h="22px"
-                      px={2}
-                      leftIcon={showNetoEditor ? <EyeOff size={12} /> : <Eye size={12} />}
-                      rightIcon={!showNetoEditor ? <Pencil size={11} /> : undefined}
-                      onClick={() => setShowNetoEditor((prev) => !prev)}
-                      title={showNetoEditor ? "Ocultar editor de Precio Neto (OC)" : "Mostrar y editar Precio Unitario Neto (OC)"}
-                    >
-                      {showNetoEditor ? "Ocultar Neto" : "Editar Neto"}
-                    </Button>
+                    {canEditNetPrice && (
+                      <Button
+                        size="xs"
+                        variant={isNetoEditorVisible || isNetoMode ? "solid" : "outline"}
+                        bg={isNetoEditorVisible || isNetoMode ? "#eff6ff" : "white"}
+                        color={isNetoEditorVisible || isNetoMode ? "#1d4ed8" : "gray.600"}
+                        border="1px solid"
+                        borderColor={isNetoEditorVisible || isNetoMode ? "#93c5fd" : "gray.300"}
+                        _hover={{ bg: "#eff6ff", borderColor: "#3b82f6", color: "#1d4ed8" }}
+                        fontSize="10px"
+                        fontWeight="800"
+                        h="22px"
+                        px={2}
+                        leftIcon={isNetoEditorVisible ? <EyeOff size={12} /> : <Eye size={12} />}
+                        rightIcon={!isNetoEditorVisible ? <Pencil size={11} /> : undefined}
+                        onClick={() => setShowNetoEditor((prev) => !prev)}
+                        title={isNetoEditorVisible ? "Ocultar editor de Precio Neto (OC)" : "Mostrar y editar Precio Unitario Neto (OC)"}
+                      >
+                        {isNetoEditorVisible ? "Ocultar Neto" : "Editar Neto"}
+                      </Button>
+                    )}
                     {(isNetoMode || (Math.abs(displayFinalUnitPriceConIGV - displayPriceWithBaseConIGV) > 0.009 && displayPriceWithBaseConIGV > 0)) && (
                       <Button
                         size="xs"
@@ -601,7 +608,7 @@ export function DiscountPopoverModal({
                         ? "Piso Oferta: "
                         : "Piso Mínimo (55%): "}
                     <Text as="span" fontWeight="800" color={isSpecial ? "teal.800" : "gray.800"}>
-                      {showNetoEditor
+                      {isNetoEditorVisible
                         ? `${sym}${formatThousands(displayPriceFloorConIGV)} c/IGV · ${sym}${formatThousands(displayPriceFloorNeto)} neto`
                         : `${sym}${formatThousands(displayPriceFloorConIGV)} ${code} (Inc. IGV)`}
                     </Text>
@@ -632,7 +639,7 @@ export function DiscountPopoverModal({
                     }
                   }}
                 >
-                  {(showNetoEditor || isNetoMode) && (
+                  {(isNetoEditorVisible || (canEditNetPrice && isNetoMode)) && (
                     <Flex justify="space-between" align="center" mb={1}>
                       <Text fontSize="10px" fontWeight="800" color={!isNetoMode ? "#115e59" : "gray.500"} textTransform="uppercase" letterSpacing="wide">
                         Precio Unitario c/IGV
@@ -714,7 +721,7 @@ export function DiscountPopoverModal({
                 </Box>
 
                 {/* Campo 2: Precio Unitario Neto (OC sin IGV) — desplegable con botón ojito/lápiz */}
-                {showNetoEditor && (
+                {isNetoEditorVisible && (
                   <Box
                     p={2}
                     borderRadius="xl"
