@@ -38,29 +38,30 @@ export function useIsDraftMasterAdmin() {
 }
 
 /**
- * Función pura para validar si un usuario posee privilegios de Administrador / Maestro
- * Puede recibir endpoints (array) y username (string)
+ * Función pura para validar si un usuario posee privilegios de Administrador / Maestro.
+ * Puede recibir endpoints (array) y username (string).
+ * Regla de seguridad: NUNCA otorga privilegios por coincidencia de nombres de pila
+ * comunes (ej. "edwin", "jorge", "juan", "julio") para evitar escalación accidental.
+ * El Acceso Master nominal es exclusivo de Misael Cumapa.
  */
 export function checkIsAdmin(endpoints = [], username = "") {
-  const normUser = String(username || "").toLowerCase().trim();
+  const normUser = String(username || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
   const endpointsList = Array.isArray(endpoints) ? endpoints : [];
+
+  const isExclusiveMaster =
+    normUser.includes("misael") && normUser.includes("cumapa");
 
   return (
     // Endpoints maestros exclusivos de administración de usuarios y sistema en backend
     endpointsList.includes("PUT:/profile/admin/:userId") ||
     endpointsList.includes("PUT /profile/admin/:userId") ||
     endpointsList.includes("*") ||
-    // Nombres o alias reconocidos de administradores del sistema
-    normUser === "admin" ||
-    normUser === "administrador" ||
-    normUser.includes("misael") ||
-    normUser.includes("cumapa") ||
-    normUser.includes("enrique") ||
-    normUser.includes("jorge") ||
-    normUser.includes("edwin") ||
-    normUser.includes("jimmy") ||
-    normUser.includes("punkay") ||
-    ((normUser === "julio" || normUser.startsWith("julio ")) && !normUser.includes("flores"))
+    // Identidad exclusiva de Acceso Master (Misael Cumapa)
+    isExclusiveMaster
   );
 }
 
