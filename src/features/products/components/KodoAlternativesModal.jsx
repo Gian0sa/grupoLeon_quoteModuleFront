@@ -21,7 +21,6 @@ import {
   SimpleGrid,
   Collapse,
   useToast,
-  Image,
 } from "@chakra-ui/react";
 import {
   ArrowLeftRight,
@@ -46,6 +45,11 @@ import {
   getSetRoleBadgeStyle,
   matchesSetRoleFilter,
 } from "../../catalog/utils/setRoleHelpers";
+import ProductPhotoLightbox, {
+  ProductThumbnailButton,
+} from "./ProductPhotoLightbox";
+
+const EMPTY_IMAGES = [];
 
 const formatMoney = (val) => {
   const n = Number(val || 0);
@@ -75,6 +79,7 @@ export function KodoAlternativesModal({
   const [refRoleFilter, setRefRoleFilter] = useState("all");
   const [showAllRefs, setShowAllRefs] = useState(false);
   const [showOtherEquivalents, setShowOtherEquivalents] = useState(false);
+  const [lightboxState, setLightboxState] = useState(null);
   const toast = useToast();
 
   useEffect(() => {
@@ -82,6 +87,7 @@ export function KodoAlternativesModal({
     setRefRoleFilter("all");
     setRefFilter("");
     setShowAllRefs(false);
+    setLightboxState(null);
   }, [isOpen, code, sigla, catalogoId]);
 
   const handleCopy = (val) => {
@@ -191,6 +197,7 @@ export function KodoAlternativesModal({
   }, [isOpen]);
 
   return (
+    <>
     <Modal
       isOpen={isOpen}
       onClose={onClose}
@@ -331,32 +338,31 @@ export function KodoAlternativesModal({
                     gap={3}
                   >
                     <HStack spacing={3} minW={0} flex="1">
-                      {sourceProduct?.foto_url && (
-                        <Flex
-                          w="58px"
-                          h="58px"
-                          borderRadius="lg"
-                          bg="gray.50"
-                          border="1px solid"
-                          borderColor="gray.200"
-                          align="center"
-                          justify="center"
-                          overflow="hidden"
-                          p={1}
-                          flexShrink={0}
-                        >
-                          <Image
-                            src={sourceProduct.foto_url}
-                            alt={sourceProduct.codigo || sigla || "Producto"}
-                            w="full"
-                            h="full"
-                            objectFit="contain"
-                            onError={(e) => {
-                              e.currentTarget.style.display = "none";
-                            }}
-                          />
-                        </Flex>
-                      )}
+                      <ProductThumbnailButton
+                        product={sourceProduct}
+                        boxSize="58px"
+                        imagePadding="4px"
+                        bg="white"
+                        borderColor="gray.200"
+                        alt={sourceProduct?.codigo || sigla || "Producto"}
+                        onOpenGallery={({ images, initialIndex }) =>
+                          setLightboxState({
+                            images,
+                            initialIndex,
+                            title: [
+                              sourceProduct?.codigo || sigla || code,
+                              sourceProduct?.marca || marca,
+                            ]
+                              .filter(Boolean)
+                              .join(" • "),
+                            subtitle:
+                              sourceSap?.itemName ||
+                              sourceProduct?.descripcion ||
+                              itemName ||
+                              "",
+                          })
+                        }
+                      />
                       <VStack align="start" spacing={1.5} minW={0} flex="1">
                         <HStack spacing={1.5} wrap="wrap" align="center">
                           <Badge colorScheme="green" variant="subtle" fontSize="10px" fontWeight="800">
@@ -540,33 +546,28 @@ export function KodoAlternativesModal({
                             gap={3}
                           >
                             <HStack align="start" spacing={3} flex="1" minW={0}>
-                              {alt.foto_url && (
-                                <Flex
-                                  w="50px"
-                                  h="50px"
-                                  borderRadius="lg"
-                                  bg="white"
-                                  border="1px solid"
-                                  borderColor="green.200"
-                                  align="center"
-                                  justify="center"
-                                  overflow="hidden"
-                                  p={1}
-                                  flexShrink={0}
-                                >
-                                  <Image
-                                    src={alt.foto_url}
-                                    alt={alt.codigo || "Reemplazo"}
-                                    w="full"
-                                    h="full"
-                                    objectFit="contain"
-                                    loading="lazy"
-                                    onError={(e) => {
-                                      e.currentTarget.style.display = "none";
-                                    }}
-                                  />
-                                </Flex>
-                              )}
+                              <ProductThumbnailButton
+                                product={alt}
+                                boxSize="50px"
+                                imagePadding="4px"
+                                bg="white"
+                                borderColor="green.200"
+                                alt={sm?.sigla || alt.codigo || "Reemplazo"}
+                                onOpenGallery={({ images, initialIndex }) =>
+                                  setLightboxState({
+                                    images,
+                                    initialIndex,
+                                    title: [
+                                      sm?.sigla || alt.codigo,
+                                      sm?.marca || alt.marca,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" • "),
+                                    subtitle:
+                                      sm?.itemName || alt.descripcion || "",
+                                  })
+                                }
+                              />
                               <VStack align="start" spacing={1} flex="1" minW={0}>
                               <HStack spacing={1.5} wrap="wrap" align="center">
                                 <Text fontSize="sm" fontWeight="900" color="gray.900">
@@ -1066,6 +1067,16 @@ export function KodoAlternativesModal({
         </ModalBody>
       </ModalContent>
     </Modal>
+
+    <ProductPhotoLightbox
+      isOpen={Boolean(lightboxState)}
+      onClose={() => setLightboxState(null)}
+      images={lightboxState?.images || EMPTY_IMAGES}
+      title={lightboxState?.title || ""}
+      subtitle={lightboxState?.subtitle || ""}
+      initialIndex={lightboxState?.initialIndex || 0}
+    />
+    </>
   );
 }
 

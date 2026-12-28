@@ -25,7 +25,6 @@ import {
   FormControl,
   FormLabel,
   Divider,
-  Image,
 } from "@chakra-ui/react";
 import {
   AlertTriangle,
@@ -58,6 +57,9 @@ import {
   useKodoDimensionsSearch,
 } from "../hooks/queries/catalogQueries";
 import { KodoAlternativesModal } from "../../products/components/KodoAlternativesModal";
+import ProductPhotoLightbox, {
+  ProductThumbnailButton,
+} from "../../products/components/ProductPhotoLightbox";
 import { computeNetUnitPercentage } from "../../quotes/utils/discountBreakdown";
 import VehicleHeroCard, { BrandLogoBadge } from "./VehicleHeroCard";
 import BrandOrbitalCarousel from "./BrandOrbitalCarousel";
@@ -342,18 +344,7 @@ function inferFilterVisualFallback(item) {
 }
 
 function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCode = null }) {
-  const photoCandidates = useMemo(() => {
-    const arr = [];
-    if (item?.foto_url) arr.push(item.foto_url);
-    if (Array.isArray(item?.fotos)) {
-      for (const f of item.fotos) {
-        if (f && !arr.includes(f)) arr.push(f);
-      }
-    }
-    return arr;
-  }, [item?.foto_url, item?.fotos]);
-
-  const [photoIdx, setPhotoIdx] = useState(0);
+  const [lightboxState, setLightboxState] = useState(null);
   const sm = item?.sapMatch || null;
   const inStock = Boolean(sm?.enStock);
   const isPromo = Boolean(sm?.isPromo || (sm?.promoPriceConIgv && Number(sm.promoPriceConIgv) > 0));
@@ -374,7 +365,6 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCod
         : 0)
   );
   const displayCode = sm?.sigla || item.codigo;
-  const photoSrc = photoIdx < photoCandidates.length ? photoCandidates[photoIdx] : null;
   const fallbackMeta = inferFilterVisualFallback(item);
   const FallbackIcon = fallbackMeta.Icon;
 
@@ -392,39 +382,46 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCod
       <Flex direction="column" justify="space-between" h="full" gap={2.5}>
         <Flex gap={3} align="start" w="full">
           {/* Foto del producto (Kodo CDN -> PostgreSQL DO Spaces -> Surefilter CDN -> Badge técnico) */}
-          <Flex
-            w="74px"
-            h="74px"
-            borderRadius="lg"
-            bg={photoSrc ? "white" : fallbackMeta.bg}
-            border="1px solid"
+          <ProductThumbnailButton
+            product={item}
+            boxSize="74px"
+            imagePadding="4px"
+            bg="white"
             borderColor="gray.200"
-            align="center"
-            justify="center"
-            overflow="hidden"
-            flexShrink={0}
-            p={1}
-          >
-            {photoSrc ? (
-              <Image
-                key={photoSrc}
-                src={photoSrc}
-                alt={displayCode || "Producto"}
-                w="full"
-                h="full"
-                objectFit="contain"
-                loading="lazy"
-                onError={() => setPhotoIdx((i) => i + 1)}
-              />
-            ) : (
-              <VStack spacing={0.5} color={fallbackMeta.color}>
-                <FallbackIcon size={20} />
-                <Text fontSize="9px" fontWeight="900" letterSpacing="wider">
-                  {fallbackMeta.label}
-                </Text>
-              </VStack>
-            )}
-          </Flex>
+            alt={displayCode || "Producto"}
+            onOpenGallery={({ images, initialIndex }) =>
+              setLightboxState({
+                images,
+                initialIndex,
+                title: [displayCode, sm?.marca || item.marca]
+                  .filter(Boolean)
+                  .join(" • "),
+                subtitle: sm?.itemName || item.descripcion || "",
+              })
+            }
+            fallback={
+              <Flex
+                w="74px"
+                h="74px"
+                borderRadius="lg"
+                bg={fallbackMeta.bg}
+                border="1px solid"
+                borderColor="gray.200"
+                align="center"
+                justify="center"
+                overflow="hidden"
+                flexShrink={0}
+                p={1}
+              >
+                <VStack spacing={0.5} color={fallbackMeta.color}>
+                  <FallbackIcon size={20} />
+                  <Text fontSize="9px" fontWeight="900" letterSpacing="wider">
+                    {fallbackMeta.label}
+                  </Text>
+                </VStack>
+              </Flex>
+            }
+          />
 
           <VStack align="start" spacing={1.5} flex="1" minW={0}>
             <Flex justify="space-between" align="start" w="full" gap={2}>
@@ -596,6 +593,17 @@ function KodoProductResultCard({ item, onOpenDetail, onCopyCode, onSearchPartCod
           </HStack>
         </Flex>
       </Flex>
+
+      {lightboxState && (
+        <ProductPhotoLightbox
+          isOpen={Boolean(lightboxState)}
+          onClose={() => setLightboxState(null)}
+          images={lightboxState.images}
+          title={lightboxState.title}
+          subtitle={lightboxState.subtitle}
+          initialIndex={lightboxState.initialIndex}
+        />
+      )}
     </Box>
   );
 }
