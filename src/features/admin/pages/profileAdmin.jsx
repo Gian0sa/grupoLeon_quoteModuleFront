@@ -68,6 +68,7 @@ import { useGetServices } from "../../auth/hooks/queries/authQueries";
 import { useAuthStore } from "../../auth/stores/useAuthStore";
 import { TopHeaderBanner } from "../../../components/TopHeaderBanner";
 import { checkIsAdmin, useIsAdmin, useHasAccess } from "../../../shared/utils/permissions";
+import { isMisaelCumapaUser } from "../../../shared/utils/headerThemes";
 import PermissionsTreeView from "../components/PermissionsTreeView";
 import UserBasicFields from "../components/UserBasicFields";
 import { HeaderThemeManagerModal } from "../components/HeaderThemeManagerModal";
@@ -108,21 +109,10 @@ export const isUserBlocked = (user) => {
   return Boolean(user?.blockedUntil && new Date(user.blockedUntil) > new Date());
 };
 
-// Helper de alta precisión para identificar si un usuario posee privilegios de Administrador Maestro
+// Helper estricto: el Acceso Master es EXCLUSIVO de Misael Cumapa
 export const isUserMasterAdmin = (u) => {
   if (!u) return false;
-  const userEndpoints = (u.permittedServices || []).map((p) => {
-    if (typeof p === "string") return p;
-    if (p && p.service) return `${p.service.method}:${p.service.path}`;
-    if (p && p.method && p.path) return `${p.method}:${p.path}`;
-    return "";
-  });
-  const hasService22 = (u.permittedServices || []).some((p) => {
-    const sId = Number(p?.id || p?.service?.id || p?.serviceId || p);
-    const sPath = p?.path || p?.service?.path || "";
-    return sId === 22 || sPath.includes("profile/admin");
-  });
-  return hasService22 || checkIsAdmin(userEndpoints, u.username);
+  return isMisaelCumapaUser(u);
 };
 
 // Componente de tarjeta para vista móvil
@@ -157,7 +147,7 @@ function UserMobileCard({ user, onEdit, onUnlock, isUnlocking }) {
                 <Text fontWeight="800" fontSize="sm" color="gray.900">
                   {user.username}
                 </Text>
-                {isAdmin && user?.role !== "ADMINISTRADOR" && (
+                {isAdmin && (
                   <Badge
                     bg="#fee2e2"
                     color="#991b1b"
@@ -168,7 +158,7 @@ function UserMobileCard({ user, onEdit, onUnlock, isUnlocking }) {
                     py={0.2}
                     borderRadius="sm"
                     letterSpacing="wider"
-                    title="Usuario con privilegios maestros de administración técnica"
+                    title="Acceso Master exclusivo de administración técnica (Misael Cumapa)"
                   >
                     🛡️ ACCESO MASTER
                   </Badge>
@@ -1108,7 +1098,7 @@ export function ProfileAdmin() {
                                     <Text fontWeight="800" fontSize="12.5px" color="gray.900">
                                       {user.username}
                                     </Text>
-                                    {isUserMasterAdmin(user) && user?.role !== "ADMINISTRADOR" && (
+                                    {isUserMasterAdmin(user) && (
                                       <Badge
                                         bg="#fee2e2"
                                         color="#991b1b"
@@ -1119,7 +1109,7 @@ export function ProfileAdmin() {
                                         py={0.2}
                                         borderRadius="sm"
                                         letterSpacing="wider"
-                                        title="Usuario con privilegios maestros de administración técnica"
+                                        title="Acceso Master exclusivo de administración técnica (Misael Cumapa)"
                                       >
                                         🛡️ ACCESO MASTER
                                       </Badge>
