@@ -20,11 +20,12 @@ export function usePurchaseOrdersImportacion() {
   };
 }
 
-export function useBackOrderDemands(filters = {}) {
+export function useBackOrderDemands(filters = {}, options = {}) {
+  const { enabled = true } = options;
   const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['backOrderDemands', filters],
     queryFn: () => fetchBackOrderDemands(filters),
-    enabled: true,
+    enabled,
     refetchOnWindowFocus: false,
     retry: 1,
     staleTime: 60 * 1000,

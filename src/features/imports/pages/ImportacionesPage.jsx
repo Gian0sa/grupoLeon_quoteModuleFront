@@ -14,12 +14,14 @@ import { TopHeaderBanner } from "../../../components/TopHeaderBanner";
 import { Importations } from "../components/Importations";
 import { BackOrderDemandSection } from "../components/BackOrderDemandSection";
 import { usePurchaseOrdersImportacion, useBackOrderDemands } from "../hooks/importQueries";
-import { useIsAdmin } from "../../../shared/utils/permissions";
+import { useIsAdmin, useHasAccess } from "../../../shared/utils/permissions";
 import { GiCargoShip } from "react-icons/gi";
 import { Package } from "lucide-react";
 
 export default function ImportacionesPage() {
   const isAdmin = useIsAdmin();
+  const hasAccess = useHasAccess();
+  const canViewBackOrders = isAdmin || hasAccess("GET:/quotes/backorders");
   const {
     dataPurchaseOrdersImportacion,
     isLoadingPurchaseOrdersImportacion,
@@ -27,7 +29,7 @@ export default function ImportacionesPage() {
     refetchPurchaseOrdersImportacion,
   } = usePurchaseOrdersImportacion();
 
-  const { backOrdersData } = useBackOrderDemands();
+  const { backOrdersData } = useBackOrderDemands({}, { enabled: canViewBackOrders });
   const backOrderCount = backOrdersData?.summary?.totalBackOrders || 0;
 
   const tabBg = useColorModeValue("white", "gray.800");
@@ -61,7 +63,7 @@ export default function ImportacionesPage() {
               </HStack>
             </Tab>
 
-            {isAdmin && (
+            {canViewBackOrders && (
               <Tab
                 fontWeight="bold"
                 fontSize={{ base: "xs", md: "sm" }}
@@ -96,8 +98,8 @@ export default function ImportacionesPage() {
               />
             </TabPanel>
 
-            {/* Panel 2: Demanda Back Order de Cotizaciones por Vendedor (Solo Administradores) */}
-            {isAdmin && (
+            {/* Panel 2: Demanda Back Order de Cotizaciones por Vendedor (Admin o permiso GET:/quotes/backorders) */}
+            {canViewBackOrders && (
               <TabPanel p={0}>
                 <BackOrderDemandSection />
               </TabPanel>
