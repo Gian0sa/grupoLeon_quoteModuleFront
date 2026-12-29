@@ -370,6 +370,14 @@ export function useHasAccess() {
         "GET /quoteModule/quotes/approval-audit",
         "GET:/quoteModule/quotes/approval-audit"
       );
+    } else if (endpoint.includes("/quotes/backorders")) {
+      candidateList.push(
+        "GET /quotes/backorders",
+        "GET:/quotes/backorders",
+        "/quotes/backorders",
+        "GET /quoteModule/quotes/backorders",
+        "GET:/quoteModule/quotes/backorders"
+      );
     } else if (endpoint.includes("/quotes/drafts") || endpoint.includes("/quotes/draft")) {
       candidateList.push(
         "GET /quotes/drafts",
