@@ -49,14 +49,23 @@ export const clearSessionCaches = () => {
   }
 
   try {
-    // 3. Limpiar cachés transitorias en localStorage
+    // 3. Limpiar cachés transitorias y snapshots compartidos en localStorage
     const volatileKeys = [
       "cached_sap_sellers",
       "grupoLeon_notifications",
       "checkin_selected_client",
       "lastRoute",
+      "grupoLeon_quote_locks",
+      "quote_share_index",
+      "statement_share_index",
     ];
     volatileKeys.forEach((key) => localStorage.removeItem(key));
+
+    Object.keys(localStorage).forEach((key) => {
+      if (key.startsWith("quote_share_") || key.startsWith("statement_share_")) {
+        localStorage.removeItem(key);
+      }
+    });
   } catch (e) {
     console.warn("⚠️ Error limpiando claves transitorias de localStorage:", e);
   }

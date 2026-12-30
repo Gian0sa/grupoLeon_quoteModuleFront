@@ -1,39 +1,74 @@
 import { useAuthStore } from "../../features/auth/stores/useAuthStore";
+import { isMisaelCumapaUser } from "./headerThemes";
 
 export const MASTER_ADMIN_IDS = [2, 10, 12, 15, 16, 17, 35, 42];
 
 // Únicos Administradores Maestros con visibilidad/auditoría global de borradores: Enrique (10) y Misael (12)
 export const DRAFT_MASTER_ADMIN_IDS = [10, 12];
 
-export function isDraftMasterAdmin({ userId, username, role } = {}) {
-  const roleUpper = String(role || "").toUpperCase().trim();
-  if (
+export function isDraftMasterAdmin({ userId, username, role, endpoints } = {}) {
+  const authState = useAuthStore.getState?.() || {};
+  const effectiveUserId =
+    userId ?? authState.userId ?? (typeof localStorage !== "undefined" ? localStorage.getItem("userId") : null);
+  const effectiveUsername =
+    username ?? authState.username ?? (typeof localStorage !== "undefined" ? localStorage.getItem("username") : "") ?? "";
+  const effectiveRole =
+    role ?? authState.role ?? (typeof localStorage !== "undefined" ? localStorage.getItem("role") : "") ?? "";
+  const effectiveEndpoints = Array.isArray(endpoints)
+    ? endpoints
+    : Array.isArray(authState.endpoints)
+      ? authState.endpoints
+      : [];
+
+  const roleUpper = String(effectiveRole || "").toUpperCase().trim();
+  const isNonAdminRole =
     roleUpper.includes("FACTUR") ||
     roleUpper.includes("VENDEDOR") ||
     roleUpper.includes("ASESOR") ||
-    roleUpper.includes("DIGIT")
-  ) {
+    roleUpper.includes("COMERCIAL") ||
+    roleUpper.includes("DIGIT") ||
+    roleUpper.includes("SUPERVIS") ||
+    roleUpper.includes("ALMACEN") ||
+    roleUpper.includes("LOGIST");
+
+  if (isNonAdminRole) {
     return false;
   }
 
-  const numericId = Number(userId);
-  if (!Number.isNaN(numericId) && numericId > 0 && DRAFT_MASTER_ADMIN_IDS.includes(numericId)) {
+  if (isMisaelCumapaUser(effectiveUsername)) {
     return true;
   }
-  const normUser = String(username || "").toLowerCase().trim();
-  if (!normUser) return false;
-  return normUser.includes("misael") || normUser.includes("cumapa") || normUser.includes("enrique");
+
+  const numericId = Number(effectiveUserId);
+  const isAdminRole = roleUpper === "ADMINISTRADOR" || roleUpper === "ADMIN";
+  if (!Number.isNaN(numericId) && numericId > 0 && DRAFT_MASTER_ADMIN_IDS.includes(numericId) && isAdminRole) {
+    return true;
+  }
+
+  const normalizedEndpoints = effectiveEndpoints.map((e) => String(e || "").trim());
+  const hasExplicitDraftPermission =
+    normalizedEndpoints.includes("GET /quotes/drafts") ||
+    normalizedEndpoints.includes("GET:/quotes/drafts") ||
+    normalizedEndpoints.includes("/quotes/drafts") ||
+    normalizedEndpoints.includes("GET /quotes/draft") ||
+    normalizedEndpoints.includes("GET:/quotes/draft") ||
+    normalizedEndpoints.includes("GET /quoteModule/quotes/drafts") ||
+    normalizedEndpoints.includes("GET:/quoteModule/quotes/drafts");
+
+  return hasExplicitDraftPermission;
 }
 
 export function useIsDraftMasterAdmin() {
   const userId = useAuthStore((state) => state.userId);
   const username = useAuthStore((state) => state.username);
   const role = useAuthStore((state) => state.role);
+  const endpoints = useAuthStore((state) => state.endpoints);
 
   return isDraftMasterAdmin({
     userId: userId ?? localStorage.getItem("userId"),
     username: username || localStorage.getItem("username"),
-    role: role || localStorage.getItem("role"),
+    role: role ?? localStorage.getItem("role"),
+    endpoints,
   });
 }
 
@@ -71,12 +106,10 @@ export function checkIsAdmin(endpoints = [], username = "") {
  * Las usuarias de FACTURACION validan/pre-aprueban y derivan a PENDIENTE_GERENCIA (Juan).
  */
 export function canEmitTaxOnlyToSap({ userId, role, username, endpoints = [] } = {}) {
-  const numericId = Number(userId);
-  if (!Number.isNaN(numericId) && MASTER_ADMIN_IDS.includes(numericId)) {
-    return true;
-  }
-
-  const roleUpper = String(role || "").toUpperCase().trim();
+  const authState = useAuthStore.getState?.() || {};
+  const effectiveRole =
+    role ?? authState.role ?? (typeof localStorage !== "undefined" ? localStorage.getItem("role") : "") ?? "";
+  const roleUpper = String(effectiveRole || "").toUpperCase().trim();
   if (
     roleUpper.includes("FACTUR") ||
     roleUpper.includes("VENDEDOR") ||
@@ -87,10 +120,14 @@ export function canEmitTaxOnlyToSap({ userId, role, username, endpoints = [] } =
     return false;
   }
 
+  const numericId = Number(userId);
+  if (!Number.isNaN(numericId) && numericId > 0 && MASTER_ADMIN_IDS.includes(numericId)) {
+    return true;
+  }
+
   if (
     roleUpper === "ADMIN" ||
     roleUpper === "ADMINISTRADOR" ||
-    roleUpper.startsWith("ADMIN") ||
     roleUpper.includes("GERENC") ||
     roleUpper === "MASTER"
   ) {
@@ -125,7 +162,10 @@ export function useCanEmitTaxOnlyToSap() {
  * Excluye estrictamente a Facturación (ej. Angela, Celia), Digitación, Supervisores y Ventas.
  */
 export function canForceUnlockQuote({ userId, role, username, endpoints = [] } = {}) {
-  const roleUpper = String(role || "").toUpperCase().trim();
+  const authState = useAuthStore.getState?.() || {};
+  const effectiveRole =
+    role ?? authState.role ?? (typeof localStorage !== "undefined" ? localStorage.getItem("role") : "") ?? "";
+  const roleUpper = String(effectiveRole || "").toUpperCase().trim();
   if (
     roleUpper.includes("FACTUR") ||
     roleUpper.includes("DIGIT") ||
@@ -147,7 +187,6 @@ export function canForceUnlockQuote({ userId, role, username, endpoints = [] } =
   if (
     roleUpper === "ADMIN" ||
     roleUpper === "ADMINISTRADOR" ||
-    roleUpper.startsWith("ADMIN") ||
     roleUpper.includes("GERENC") ||
     roleUpper === "MASTER"
   ) {
@@ -208,7 +247,6 @@ export function canApproveClientUpdates({ userId, role, endpoints = [] } = {}) {
   if (
     roleUpper === "ADMIN" ||
     roleUpper === "ADMINISTRADOR" ||
-    roleUpper.startsWith("ADMIN") ||
     roleUpper.includes("GERENC") ||
     roleUpper.includes("GERENT") ||
     roleUpper === "MASTER" ||
@@ -281,10 +319,23 @@ export function isDraftOwnedByUser(quote, { userId, username } = {}) {
  * - Administradores Maestros (Enrique id: 10, Misael id: 12) ven todos los borradores.
  * - Cualquier otro usuario (Facturación, Vendedores, etc.) solo ve sus propios borradores.
  */
-export function canUserViewDraft(quote, { userId, username } = {}) {
+export function canUserViewDraft(quote, userContext = {}) {
   if (!quote || typeof quote !== "object") return false;
+  const authState = useAuthStore.getState?.() || {};
+  const userId =
+    userContext.userId ?? authState.userId ?? (typeof localStorage !== "undefined" ? localStorage.getItem("userId") : null);
+  const username =
+    userContext.username ?? authState.username ?? (typeof localStorage !== "undefined" ? localStorage.getItem("username") : "");
+  const role =
+    userContext.role ?? authState.role ?? (typeof localStorage !== "undefined" ? localStorage.getItem("role") : "");
+  const endpoints = Array.isArray(userContext.endpoints)
+    ? userContext.endpoints
+    : Array.isArray(authState.endpoints)
+      ? authState.endpoints
+      : [];
+
   return (
-    isDraftMasterAdmin({ userId, username }) ||
+    isDraftMasterAdmin({ userId, username, role, endpoints }) ||
     isDraftOwnedByUser(quote, { userId, username })
   );
 }
@@ -298,8 +349,8 @@ export function useIsAdmin() {
   const role = useAuthStore((state) => state.role);
   const salesEmployeeCode = useAuthStore((state) => state.salesEmployeeCode);
 
-  const roleUpper = String(role || localStorage.getItem("role") || "").toUpperCase();
-  if (roleUpper === "ADMIN" || roleUpper === "ADMINISTRADOR" || roleUpper.startsWith("ADMIN")) {
+  const roleUpper = String(role || localStorage.getItem("role") || "").toUpperCase().trim();
+  if (roleUpper === "ADMIN" || roleUpper === "ADMINISTRADOR") {
     return true;
   }
 
@@ -339,8 +390,8 @@ export function useHasAccess() {
       endpoint.includes("/quotes/drafts") ||
       endpoint.includes("/quotes/draft") ||
       endpoint.includes("/quotes/approval-audit");
-    const roleUpper = String(role || localStorage.getItem("role") || "").toUpperCase();
-    if (!isGranularPermission && (roleUpper === "ADMIN" || roleUpper === "ADMINISTRADOR" || roleUpper.startsWith("ADMIN") || checkIsAdmin(endpoints, username))) {
+    const roleUpper = String(role || localStorage.getItem("role") || "").toUpperCase().trim();
+    if (!isGranularPermission && (roleUpper === "ADMIN" || roleUpper === "ADMINISTRADOR" || checkIsAdmin(endpoints, username))) {
       return true;
     }
 

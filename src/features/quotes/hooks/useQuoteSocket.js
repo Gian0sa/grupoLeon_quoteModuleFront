@@ -111,6 +111,7 @@ export function useQuoteSocket() {
           userId: myId,
           username: myUser,
           role: authState.role || localStorage.getItem("role"),
+          endpoints: authState.endpoints,
         });
         const isMine = isDraftOwnedByUser(quote, { userId: myId, username: myUser });
         if (!isMaster && !isMine) {
@@ -137,6 +138,7 @@ export function useQuoteSocket() {
           userId: myId,
           username: myUser,
           role: authState.role || localStorage.getItem("role"),
+          endpoints: authState.endpoints,
         });
         const isMine = isDraftOwnedByUser(quote, { userId: myId, username: myUser });
         if (!isMaster && !isMine) {

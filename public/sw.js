@@ -142,11 +142,14 @@ self.addEventListener('fetch', (event) => {
   // 1. Solo interceptar peticiones GET
   if (request.method !== 'GET') return;
 
-  // 2. Ignorar peticiones a microservicios, APIs externas y WebSockets
+  // 2. Ignorar peticiones a microservicios, APIs externas, recursos públicos subidos y WebSockets
   if (
     url.pathname.includes('/authModule/') ||
     url.pathname.includes('/quoteModule/') ||
     url.pathname.includes('/reportModule/') ||
+    url.pathname.includes('/catalogModule/') ||
+    url.pathname.includes('/api/') ||
+    url.pathname.startsWith('/public/') ||
     url.pathname.includes('/socket.io') ||
     url.origin !== self.location.origin
   ) {

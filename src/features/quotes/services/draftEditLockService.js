@@ -1,6 +1,6 @@
 import { socket } from "../../../shared/lib/socket";
 import { axiosInstance } from "../../../shared/lib/axiosInstance";
-import { resolveUserProfileTitle } from "./quoteLockService";
+import { resolveUserProfileTitle, isPublicOrUnauthenticatedContext } from "./quoteLockService";
 
 const SESSION_ID_STORAGE_KEY = "grupoLeon_draft_edit_session_id";
 const DRAFT_LOCK_TTL_MS = 3 * 60 * 1000;
@@ -148,6 +148,9 @@ bindDraftEditLockSocketListeners();
 
 export async function syncDraftEditLocksFromRest() {
   bindDraftEditLockSocketListeners();
+  if (typeof window === "undefined" || !localStorage.getItem("userId") || isPublicOrUnauthenticatedContext()) {
+    return;
+  }
   try {
     const res = await axiosInstance.get("/quoteModule/quotes/active-locks");
     if (res?.data?.draftLocks && typeof res.data.draftLocks === "object") {
@@ -236,6 +239,14 @@ export function acquireDraftEditLock({ quoteId, docNumber = null, user = {}, all
   if (socket && socket.connected) {
     socket.emit("quote:draft:lock", payload);
   }
+}
+
+export function startDraftEditLockHeartbeat(params = {}, intervalMs = 60_000) {
+  acquireDraftEditLock(params);
+  const timerId = setInterval(() => {
+    acquireDraftEditLock(params);
+  }, intervalMs);
+  return () => clearInterval(timerId);
 }
 
 export function releaseDraftEditLock({ quoteId, docNumber = null } = {}) {

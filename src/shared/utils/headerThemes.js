@@ -27,9 +27,16 @@ function normalizeIdentityValue(value) {
  * sin concatenar ambos campos ni otorgar acceso por rol ADMIN).
  */
 export function isMisaelCumapaUser(user) {
-  if (!user || typeof user !== "object") return false;
+  if (!user) return false;
+  const userObj =
+    typeof user === "string"
+      ? { username: user }
+      : typeof user === "object"
+        ? user
+        : null;
+  if (!userObj) return false;
 
-  const normalizedUsername = normalizeIdentityValue(user.username);
+  const normalizedUsername = normalizeIdentityValue(userObj.username);
   if (
     normalizedUsername &&
     normalizedUsername.includes("misael") &&
@@ -38,7 +45,7 @@ export function isMisaelCumapaUser(user) {
     return true;
   }
 
-  const normalizedEmail = normalizeIdentityValue(user.email);
+  const normalizedEmail = normalizeIdentityValue(userObj.email);
   if (normalizedEmail) {
     const localPart = normalizedEmail.split("@")[0] || "";
     const hasFullNameInEmail =

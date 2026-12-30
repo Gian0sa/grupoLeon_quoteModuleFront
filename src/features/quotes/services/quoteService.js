@@ -1,6 +1,4 @@
 import { axiosInstance } from "../../../shared/lib/axiosInstance"
-import { useAuthStore } from "../../auth/stores/useAuthStore"
-import axios from "axios"
 import { sanitizeQuotePayloadForApi, formatApiErrorMessage } from "../utils/quotePayloadSanitizer"
 
 export const getQuotes = async (filters = {}) => {
@@ -258,19 +256,8 @@ export const getIgvRate = async () => {
 export const uploadImage = async (file) => {
     const formData = new FormData();
     formData.append("image", file);
-  
-    const token = useAuthStore.getState().token;
-  
-    const response = await axios.post(
-      `${import.meta.env.VITE_API_URL}/quoteModule/images`,
-      formData,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }
-    );
-  
+
+    const response = await axiosInstance.post("/quoteModule/images", formData);
     return response.data;
   };
   
