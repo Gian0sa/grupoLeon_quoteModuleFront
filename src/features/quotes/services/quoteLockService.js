@@ -6,34 +6,97 @@ import { axiosInstance } from "../../../shared/lib/axiosInstance";
 const STORAGE_KEY = "grupoLeon_quote_locks";
 const LOCK_TTL_MS = 10 * 60 * 1000; // 10 minutos de gracia máxima
 
+const PUBLIC_SHARED_ROUTE_PREFIXES = [
+  "/c/",
+  "/cotizacion/",
+  "/s/",
+  "/statement/",
+  "/estado-cuenta/",
+];
+
 /**
- * Resuelve dinámicamente el título del perfil/rol del usuario
+ * Determina si el contexto actual es público o no autenticado:
+ * - No existe `userId` válido en localStorage, O
+ * - La ruta actual es Login ("/") o un enlace público compartido (/c/, /cotizacion/, /s/, /statement/, /estado-cuenta/).
+ */
+export function isPublicOrUnauthenticatedContext(pathname) {
+  if (typeof window === "undefined") return true;
+
+  let hasAuthenticatedUser = false;
+  try {
+    const rawUserId = localStorage.getItem("userId");
+    hasAuthenticatedUser = Boolean(
+      rawUserId && rawUserId !== "null" && rawUserId !== "undefined"
+    );
+  } catch {
+    hasAuthenticatedUser = false;
+  }
+  if (!hasAuthenticatedUser) return true;
+
+  const rawPath =
+    pathname !== undefined
+      ? pathname
+      : window.location?.pathname || "";
+  const normalizedPath = String(rawPath || "").trim().toLowerCase();
+  if (!normalizedPath || normalizedPath === "/") return true;
+
+  return PUBLIC_SHARED_ROUTE_PREFIXES.some((prefix) =>
+    normalizedPath.startsWith(prefix)
+  );
+}
+
+/**
+ * Resuelve dinámicamente el título del perfil/rol del usuario basándose en rol y permisos reales
  */
 export function resolveUserProfileTitle(role = "", endpoints = [], username = "", salesEmployeeCode = null) {
-  const normRole = String(role || "").toUpperCase().trim();
+  const authState = useAuthStore.getState?.() || {};
   const normUser = String(username || "").toLowerCase().trim();
-  const endpointsList = Array.isArray(endpoints) ? endpoints : [];
-  const salesCode = Number(salesEmployeeCode || 0);
+  const isCurrentSessionUser =
+    !normUser || normUser === String(authState.username || "").toLowerCase().trim();
+
+  const effectiveRole = role || (isCurrentSessionUser ? authState.role : "") || "";
+  const normRole = String(effectiveRole).toUpperCase().trim();
+  const endpointsList =
+    Array.isArray(endpoints) && endpoints.length > 0
+      ? endpoints
+      : isCurrentSessionUser && Array.isArray(authState.endpoints)
+        ? authState.endpoints
+        : [];
+  const salesCode = Number(
+    (salesEmployeeCode ?? (isCurrentSessionUser ? authState.salesEmployeeCode : 0)) || 0
+  );
 
   // 1. Roles administrativos y de control (Máxima prioridad)
-  if (normRole === "ADMIN" || normRole === "ADMINISTRADOR" || normRole.includes("ADMIN") || checkIsAdmin(endpointsList, normUser)) {
+  if (normRole === "ADMIN" || normRole === "ADMINISTRADOR" || checkIsAdmin(endpointsList, normUser)) {
     return "Administrador";
   }
-  if (normRole === "FACTURACION" || normRole.includes("FACTUR") || normUser.includes("factur")) {
+  if (normRole === "FACTURACION" || normRole === "CREDITOS" || normRole.includes("FACTUR")) {
     return "Facturación";
   }
   if (normRole === "SUPERVISOR" || normRole.includes("SUPERVIS")) {
     return "Supervisor";
   }
-  if (normRole === "DIGITACION" || normRole.includes("DIGIT") || normUser.includes("digit")) {
+  if (normRole === "DIGITACION" || normRole.includes("DIGIT")) {
     return "Digitación";
   }
-  if (endpointsList.includes("POST /quotes/approval") || endpointsList.includes("POST /quotations/approve") || normUser.includes("enrique")) {
+  if (
+    endpointsList.includes("POST /quotes/approval") ||
+    endpointsList.includes("POST:/quotes/approval") ||
+    endpointsList.includes("POST /quotations/approve") ||
+    endpointsList.includes("POST:/quotations/approve")
+  ) {
     return "Revisión Comercial";
   }
 
   // 2. Roles comerciales / ventas
-  if ((salesCode > 0 && salesCode !== 20) || normRole === "SELLER" || normRole === "VENDEDOR" || normRole === "ASESOR_VENTAS" || normRole.includes("VEND") || normRole.includes("ASESOR") || normUser.includes("vendedor") || normUser.includes("asdtest")) {
+  if (
+    (salesCode > 0 && salesCode !== 20) ||
+    normRole === "SELLER" ||
+    normRole === "VENDEDOR" ||
+    normRole === "ASESOR_VENTAS" ||
+    normRole.includes("VEND") ||
+    normRole.includes("ASESOR")
+  ) {
     return "Ventas";
   }
 
@@ -62,7 +125,7 @@ export function getActiveQuoteLocks() {
       const profile = String(info?.lockedByProfile || "").toLowerCase();
       const user = String(info?.lockedByUsername || "").toLowerCase();
       const isUserAdmin = checkIsAdmin([], user) || profile.includes("admin") || profile.includes("factur") || profile.includes("supervis") || profile.includes("digit") || profile.includes("revis");
-      const isSellerLock = !isUserAdmin && (profile.includes("ventas") || user.includes("asdtest") || user.includes("vendedor"));
+      const isSellerLock = !isUserAdmin && (profile.includes("ventas") || profile.includes("asesor"));
 
       if (!isStale && !isSellerLock) {
         active[key] = info;
@@ -123,7 +186,7 @@ export function checkQuoteLock(quoteId, currentUserId, currentUsername = null) {
   const profile = String(lockInfo.lockedByProfile || "").toLowerCase();
   const username = String(lockInfo.lockedByUsername || "").toLowerCase();
   const isUserAdmin = checkIsAdmin([], username) || profile.includes("admin") || profile.includes("factur") || profile.includes("supervis") || profile.includes("digit") || profile.includes("revis");
-  if (!isUserAdmin && (profile.includes("ventas") || username.includes("asdtest") || username.includes("vendedor"))) {
+  if (!isUserAdmin && (profile.includes("ventas") || profile.includes("asesor"))) {
     return { isLocked: false, isOwnLock: false, hasActiveLock: false, lockInfo: null };
   }
 
@@ -151,17 +214,22 @@ export function acquireQuoteLock(quoteId, currentUser = {}, secondaryId = null) 
 
   // 🛡️ REGLA: Un VENDEDOR nunca adquiere candado de revisión ("el vendedor solo puede verlo").
   // Los candados son EXCLUSIVOS para digitación / evaluación administrativa que valida o emite a SAP.
-  const normRole = String(currentUser.role || "").toUpperCase().trim();
-  const normUser = String(currentUser.username || "").toLowerCase().trim();
-  const endpointsList = Array.isArray(currentUser.endpoints) ? currentUser.endpoints : [];
-  const salesCode = Number(currentUser.salesEmployeeCode || 0);
+  const authState = useAuthStore.getState?.() || {};
+  const normRole = String(currentUser.role ?? authState.role ?? "").toUpperCase().trim();
+  const normUser = String(currentUser.username ?? authState.username ?? "").toLowerCase().trim();
+  const endpointsList = Array.isArray(currentUser.endpoints)
+    ? currentUser.endpoints
+    : Array.isArray(authState.endpoints)
+      ? authState.endpoints
+      : [];
+  const salesCode = Number((currentUser.salesEmployeeCode ?? authState.salesEmployeeCode) || 0);
 
   const isAdminOrFact = Boolean(
     currentUser.isAdmin ||
     normRole === "ADMIN" ||
     normRole === "ADMINISTRADOR" ||
-    normRole.includes("ADMIN") ||
     normRole === "FACTURACION" ||
+    normRole === "CREDITOS" ||
     normRole.includes("FACTUR") ||
     normRole === "SUPERVISOR" ||
     normRole.includes("SUPERVIS") ||
@@ -169,10 +237,19 @@ export function acquireQuoteLock(quoteId, currentUser = {}, secondaryId = null) 
     normRole.includes("DIGIT") ||
     checkIsAdmin(endpointsList, normUser) ||
     endpointsList.includes("POST /quotes/approval") ||
-    endpointsList.includes("POST /quotations/approve")
+    endpointsList.includes("POST:/quotes/approval") ||
+    endpointsList.includes("POST /quotations/approve") ||
+    endpointsList.includes("POST:/quotations/approve")
   );
 
-  const isSeller = !isAdminOrFact && ((salesCode > 0 && salesCode !== 20) || normRole === "SELLER" || normRole === "VENDEDOR" || normRole.includes("VEND") || normUser.includes("vendedor") || normUser.includes("asdtest"));
+  const isSeller =
+    !isAdminOrFact &&
+    ((salesCode > 0 && salesCode !== 20) ||
+      normRole === "SELLER" ||
+      normRole === "VENDEDOR" ||
+      normRole === "ASESOR_VENTAS" ||
+      normRole.includes("VEND") ||
+      normRole.includes("ASESOR"));
   const isEvaluator = isAdminOrFact && !isSeller;
 
   if (!isEvaluator) {
@@ -302,6 +379,7 @@ export function forceUnlockQuote(quoteId) {
  * Sincroniza candados activos directamente desde el backend vía REST
  */
 export async function syncActiveLocksFromRest() {
+  if (isPublicOrUnauthenticatedContext()) return;
   try {
     const res = await axiosInstance.get("/quoteModule/quotes/active-locks");
     if (res?.data?.locks && typeof res.data.locks === "object") {
@@ -325,9 +403,10 @@ const NON_QUOTE_LOCK_ROUTE_PREFIXES = [
 
 /**
  * Determina si la ruta actual requiere sincronizar candados de cotización.
- * Evita tráfico REST innecesario en rutas de campo/visitas.
+ * Evita tráfico REST en contextos no autenticados, enlaces públicos y rutas de campo/visitas.
  */
 export function isQuoteLocksRouteActive(pathname) {
+  if (isPublicOrUnauthenticatedContext(pathname)) return false;
   const raw =
     pathname !== undefined
       ? pathname

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { updateSocketAuth, socket } from '../../../shared/lib/socket';
 import { clearSessionCaches } from '../../../shared/lib/queryClient';
+import { logoutUser } from '../services/auhtService';
 
 const getSafeValue = (key) => {
   try {
@@ -44,10 +45,14 @@ const isSessionExpired = () => {
   return Date.now() - lastActivity > IDLE_TIMEOUT_MS;
 };
 
-const clearHeaderThemeStorage = () => {
+const clearHeaderThemeAndSharedSnapshots = () => {
   try {
     Object.keys(localStorage).forEach((key) => {
-      if (key.startsWith('grupoLeon_headerTheme_')) {
+      if (
+        key.startsWith('grupoLeon_headerTheme_') ||
+        key.startsWith('quote_share_') ||
+        key.startsWith('statement_share_')
+      ) {
         localStorage.removeItem(key);
       }
     });
@@ -56,17 +61,29 @@ const clearHeaderThemeStorage = () => {
 
 // Si expiró la sesión por inactividad prolongada (y no está en ruta protegida con trabajo), limpiar
 if (isSessionExpired() && !isProtectedCurrentRoute()) {
-  ['userId', 'username', 'salesEmployeeCode', 'endpoints', 'role', 'lastRoute', 'sessionLoginTime', 'lastUserActivityTime'].forEach((key) => {
+  [
+    'userId',
+    'username',
+    'salesEmployeeCode',
+    'endpoints',
+    'role',
+    'lastRoute',
+    'sessionLoginTime',
+    'lastUserActivityTime',
+    'grupoLeon_quote_locks',
+    'quote_share_index',
+    'statement_share_index',
+  ].forEach((key) => {
     try { localStorage.removeItem(key); } catch (e) {}
   });
-  clearHeaderThemeStorage();
+  clearHeaderThemeAndSharedSnapshots();
 }
 
 export const useAuthStore = create((set) => ({
   userId: (isSessionExpired() && !isProtectedCurrentRoute()) ? null : getSafeValue('userId'),
   username: (isSessionExpired() && !isProtectedCurrentRoute()) ? null : (typeof getSafeValue('username') === 'string' ? getSafeValue('username').trim() : getSafeValue('username')),
   salesEmployeeCode: (isSessionExpired() && !isProtectedCurrentRoute()) ? null : getSafeValue('salesEmployeeCode'),
-  role: (isSessionExpired() && !isProtectedCurrentRoute()) ? null : (getSafeValue('role') || 'ASESOR_VENTAS'),
+  role: ((isSessionExpired() && !isProtectedCurrentRoute()) || !getSafeValue('userId')) ? null : (getSafeValue('role') || 'ASESOR_VENTAS'),
   endpoints: (isSessionExpired() && !isProtectedCurrentRoute()) ? [] : (getSafeJsonValue('endpoints') || []),
   isAuthenticated: (!isSessionExpired() || isProtectedCurrentRoute()) && !!getSafeValue('userId'),
 
@@ -151,9 +168,15 @@ export const useAuthStore = create((set) => ({
 
     if (useAuthStore.getState().isAuthenticated && isSessionExpired()) {
       useAuthStore.getState().logout();
-      if (typeof window !== "undefined" && window.location.pathname !== "/") {
-        window.location.href = "/?reason=session_expired";
-      }
+      const redirectToLogin = () => {
+        if (typeof window !== "undefined" && window.location.pathname !== "/") {
+          window.location.href = "/?reason=session_expired";
+        }
+      };
+      Promise.race([
+        logoutUser().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1200)),
+      ]).finally(redirectToLogin);
       return true;
     }
     return false;
@@ -162,11 +185,13 @@ export const useAuthStore = create((set) => ({
   logout: () => {
     try {
       const currentUserId = useAuthStore.getState().userId || localStorage.getItem('userId');
-      if (socket && socket.connected) {
-        socket.emit('presence:logout', {
-          userId: currentUserId ? Number(currentUserId) : null,
-          timestamp: Date.now(),
-        });
+      if (socket) {
+        if (socket.connected) {
+          socket.emit('presence:logout', {
+            userId: currentUserId ? Number(currentUserId) : null,
+            timestamp: Date.now(),
+          });
+        }
         socket.disconnect();
       }
     } catch (e) {
@@ -174,10 +199,22 @@ export const useAuthStore = create((set) => ({
     }
 
     try {
-      ['userId', 'username', 'salesEmployeeCode', 'endpoints', 'lastRoute', 'sessionLoginTime', 'lastUserActivityTime', 'grupoLeon_active_draft', 'grupoLeon_local_quotes'].forEach((key) =>
-        localStorage.removeItem(key)
-      );
-      clearHeaderThemeStorage();
+      [
+        'userId',
+        'username',
+        'salesEmployeeCode',
+        'endpoints',
+        'role',
+        'lastRoute',
+        'sessionLoginTime',
+        'lastUserActivityTime',
+        'grupoLeon_active_draft',
+        'grupoLeon_local_quotes',
+        'grupoLeon_quote_locks',
+        'quote_share_index',
+        'statement_share_index',
+      ].forEach((key) => localStorage.removeItem(key));
+      clearHeaderThemeAndSharedSnapshots();
     } catch (e) {}
 
     // Limpieza profunda de memoria RAM (React Query), sessionStorage y cachés volátiles
@@ -187,6 +224,7 @@ export const useAuthStore = create((set) => ({
       userId: null,
       username: null,
       salesEmployeeCode: null,
+      role: null,
       endpoints: [],
       isAuthenticated: false,
     });

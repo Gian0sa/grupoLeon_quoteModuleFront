@@ -76,7 +76,6 @@ import { useHeaderTheme } from "../../../hooks/useHeaderTheme";
 import { getPresetServiceIds } from "../utils/permissionTreeHelper";
 import { format } from "date-fns";
 import { es } from "date-fns/locale";
-import { socket } from "../../../shared/lib/socket";
 import {
   getBillingSapCredentials,
   saveBillingSapCredentials,
@@ -682,16 +681,8 @@ export function ProfileAdmin() {
           window.dispatchEvent(new Event("permissionsUpdated"));
         }
 
-        // Emitir evento WebSocket en tiempo real para actualización inmediata en otras pestañas o usuarios
-        if (socket) {
-          socket.emit("user:permissions:updated", {
-            userId: payload.userId,
-            username: payload.username,
-            endpoints: updatedEndpoints,
-            permittedServices: payload.permittedServices,
-            role: payload.role,
-          });
-        }
+        // La emisión WebSocket "user:permissions:updated" ahora es disparada de servidor a servidor
+        // de forma autoritativa por authModule -> quoteModule (/emit-permissions-updated).
 
         // Si el rol es Facturación, sincronizar credenciales personales de SAP
         if (payload.role === "FACTURACION") {

@@ -3,10 +3,15 @@ import { sanitizeQuotePayloadForApi } from "./quotePayloadSanitizer";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+const generateCryptoHex = (byteLength = 12) => {
+  const bytes = new Uint8Array(byteLength);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+};
+
 /**
- * Genera un código corto único, dinámico y legible para la cotización
- * Formato: q-<identificador>-<randomHex>
- * Ejemplo: q-00027-a1b2, q-339-e4d8
+ * Genera un código corto único con 96 bits de entropía criptográfica (24 chars hex)
+ * Formato: q-<identificador>-<randomHex24>
  */
 export const generateShortQuoteCode = (quote) => {
   let idPart = "";
@@ -24,7 +29,7 @@ export const generateShortQuoteCode = (quote) => {
   }
   idPart = idPart ? idPart.slice(-5) : "doc";
 
-  const randomPart = Math.random().toString(36).substring(2, 6);
+  const randomPart = generateCryptoHex(12);
   return `q-${idPart}-${randomPart}`;
 };
 

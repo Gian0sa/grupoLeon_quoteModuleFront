@@ -5,6 +5,19 @@ import {useAuthStore, updateLastActivity} from "../../features/auth/stores/useAu
 let isRefreshing = false;
 let failedQueue = [];
 
+const PUBLIC_SHARED_ROUTE_PREFIXES = [
+    "/c/",
+    "/cotizacion/",
+    "/s/",
+    "/statement/",
+    "/estado-cuenta/",
+];
+
+const isPublicSharedPath = (pathname) => {
+    const normalized = String(pathname || "").trim().toLowerCase();
+    return PUBLIC_SHARED_ROUTE_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+};
+
 export const axiosInstance = axios.create({
     baseURL: import.meta.env.VITE_API_URL, withCredentials: true,
     // headers: { "Content-Type": "application/json" },
@@ -65,20 +78,30 @@ axiosInstance.interceptors.response.use((res) => res, async (error) => {
         /inactive|inactiv/i.test(String(error.response?.data?.message || ''))
     );
     if (isDeactivated) {
-        console.warn("⛔ Cuenta desactivada detectada en petición HTTP (403). Expulsando de inmediato...");
-        try {
-            sessionStorage.setItem("logoutReason", "Tu cuenta ha sido desactivada por el administrador.");
-            await logoutUser();
-        } catch (_) {}
-        authStore.logout();
-        if (typeof window !== "undefined" && window.location.pathname !== "/") {
-            window.location.href = "/?reason=deactivated";
+        const onPublicSharedRoute =
+            typeof window !== "undefined" && isPublicSharedPath(window.location.pathname);
+        if (!onPublicSharedRoute) {
+            console.warn("⛔ Cuenta desactivada detectada en petición HTTP (403). Expulsando de inmediato...");
+            try {
+                sessionStorage.setItem("logoutReason", "Tu cuenta ha sido desactivada por el administrador.");
+                await logoutUser();
+            } catch (_) {}
+            authStore.logout();
+            if (typeof window !== "undefined" && window.location.pathname !== "/") {
+                window.location.href = "/?reason=deactivated";
+            }
         }
         return Promise.reject(error);
     }
 
     // 🔹 Manejo de JWT expirada (solo en línea)
     if (isJwtAuthError && !originalRequest._retry && !isAuthRoute) {
+        const onPublicSharedRoute =
+            typeof window !== "undefined" && isPublicSharedPath(window.location.pathname);
+        if (onPublicSharedRoute) {
+            return Promise.reject(error);
+        }
+
         originalRequest._retry = true;
 
         if (isRefreshing) {
@@ -94,17 +117,19 @@ axiosInstance.interceptors.response.use((res) => res, async (error) => {
             console.error("❌ JWT refresh failed:", err);
             processQueue(err);
 
-            // 🔹 Logout automático solo si el token expiró definitivamente en el servidor (401 / 403) estando ONLINE
+            // 🔹 Logout automático solo si el token expiró definitivamente en el servidor (401 / 403) estando ONLINE y fuera de rutas públicas compartidas
             const refreshStatus = err?.response?.status;
             const stillOnline = typeof navigator !== "undefined" && navigator.onLine;
-            if (stillOnline && (refreshStatus === 401 || refreshStatus === 403)) {
+            const currentlyOnPublicSharedRoute =
+                typeof window !== "undefined" && isPublicSharedPath(window.location.pathname);
+            if (stillOnline && !currentlyOnPublicSharedRoute && (refreshStatus === 401 || refreshStatus === 403)) {
                 try {
                     await logoutUser(); // llama backend para limpiar cookies
                 } catch (logoutErr) {
                     console.warn("Logout backend failed", logoutErr);
                 }
                 authStore.logout(); // limpia Zustand + localStorage
-                if (typeof window !== "undefined" && window.location.pathname !== "/") {
+                if (typeof window !== "undefined" && window.location.pathname !== "/" && !isPublicSharedPath(window.location.pathname)) {
                     const isDeact = refreshStatus === 403 && (err?.response?.data?.deactivated || /inactive|inactiv/i.test(String(err?.response?.data?.message || '')));
                     if (isDeact) {
                         try { sessionStorage.setItem("logoutReason", "Tu cuenta ha sido desactivada por el administrador."); } catch (_) {}

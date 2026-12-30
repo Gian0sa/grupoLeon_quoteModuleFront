@@ -209,12 +209,14 @@ export const buildStatementPayload = (debtData) => {
   };
 };
 
-// Generar código corto único local
+// Generar código corto único con 96 bits de entropía criptográfica (24 chars hex)
 export const generateShortCode = (debtData) => {
   const rawCode = debtData?.clientCode || debtData?.ruc || debtData?.documents?.[0]?.CARDCODE || "0000";
   const clean = String(rawCode).replace(/\D/g, "") || "0000";
   const suffix = clean.slice(-4) || "0000";
-  const randomPart = Math.random().toString(36).substring(2, 6);
+  const bytes = new Uint8Array(12);
+  window.crypto.getRandomValues(bytes);
+  const randomPart = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   return `s-${suffix}-${randomPart}`;
 };
 
@@ -287,7 +289,7 @@ export const fetchPublicStatementByCode = async (code) => {
   
   // 1. Intentar desde el backend con timestamp para forzar siempre lectura fresca
   try {
-    const response = await axiosInstance.get(`/reportModule/statement/share/${code}?_t=${Date.now()}`, {
+    const response = await axiosInstance.get(`/reportModule/statement/share/${encodeURIComponent(code)}?_t=${Date.now()}`, {
       headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
     });
     if (response.data) {
